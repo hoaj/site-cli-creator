@@ -66,18 +66,18 @@ Install the generator.
 Claude Code:
 
 ```text
-/plugin marketplace add hoaj/plugins
+/plugin marketplace add hoaj/agent-marketplace
 /plugin install site-cli-creator@hoaj
 ```
 
 GitHub Copilot CLI:
 
 ```sh
-copilot plugin marketplace add hoaj/plugins
+copilot plugin marketplace add hoaj/agent-marketplace
 copilot plugin install site-cli-creator@hoaj
 ```
 
-Cursor: Settings, Plugins, Add marketplace, `hoaj/site-cli-creator`, then install **site-cli-creator**. Cursor's marketplaces cannot list a plugin from another repo, so this repo has its own.
+Cursor: Settings, Plugins, Add marketplace, `hoaj/site-cli-creator`, then install **site-cli-creator**.
 
 Then paste one prompt to your agent, with your site in place of the example:
 
@@ -85,7 +85,7 @@ Then paste one prompt to your agent, with your site in place of the example:
 Make me a plugin for https://www.mylogbuy.com. I want to search deals, show one shop's deal, and list the categories.
 ```
 
-The plugin gets its own repo (`new --dir`) or a folder in a marketplace repo you already have, like [hoaj/plugins](https://github.com/hoaj/plugins) (`new --into`). The agent asks which.
+The plugin gets its own repo (`new --dir`) or a folder in a marketplace repo you already have (`new --into`). The agent asks which.
 
 ## How it works
 
@@ -125,7 +125,7 @@ Every mode reads [reference/contracts.md](./skills/site-cli-creator/reference/co
 
 ## Example: logbuy
 
-[logbuy](https://github.com/hoaj/plugins/tree/main/plugins/logbuy) reads employee-benefit deals on mylogbuy.com. Its commands are `deal search`, `deal show`, `deal browse` and `category list`, plus the built-ins `login`, `check`, `doctor` and `mcp`. It lives in [hoaj/plugins](https://github.com/hoaj/plugins), and the [catalog](https://hoaj.github.io/plugins/) shows each plugin's daily check status, so you can see when a site has drifted.
+[logbuy](https://github.com/hoaj/logbuy-plugin) reads employee-benefit deals on mylogbuy.com. Its commands are `deal search`, `deal show`, `deal browse` and `category list`, plus the built-ins `login`, `check`, `doctor` and `mcp`.
 
 ## Privacy, safety and site terms
 

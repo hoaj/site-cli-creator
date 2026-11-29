@@ -47,8 +47,7 @@ describe("manifests", () => {
     });
   });
 
-  // Claude Code and Copilot install from the hoaj marketplace in hoaj/plugins. Cursor cannot
-  // list another repo's plugin, so only its marketplace stays here.
+  // The hoaj marketplace in hoaj/agent-marketplace lists the plugin; only Cursor's own stays here.
   test.skipIf(!IN_REPO)(`only Cursor's marketplace here; the README installs from the hoaj marketplace${REPO_REASON}`, () => {
     for (const p of [".claude-plugin/marketplace.json", ".github/plugin/marketplace.json"]) {
       expect(existsSync(join(REPO, p))).toBe(false);
@@ -57,7 +56,7 @@ describe("manifests", () => {
     expect(cursor.name).toBe("site-cli-creator");
     expect(cursor.plugins).toEqual([{ name: "site-cli-creator", source: "./", description: manifests[0].description }]);
     const readme = read(join(REPO, "README.md"));
-    expect(readme).toContain("/plugin marketplace add hoaj/plugins");
+    expect(readme).toContain("/plugin marketplace add hoaj/agent-marketplace");
     expect(readme).toContain("/plugin install site-cli-creator@hoaj");
     expect(readme).toContain("[site-cli-creator](./skills/site-cli-creator)");
   });

@@ -53,7 +53,7 @@ Leave out issues an open PR already fixes (its body says `Fixes #n`). When the m
 Sweep merged leftovers first: `git fetch --prune && git branch -vv | grep ': gone]'`, then `git worktree remove ../skills-<slug>` and `git branch -D <branch>` for each, but only when its tip equals its merged PR's head (`gh pr list --state merged --head <branch> --json headRefOid`). `-D` is needed because a squash-merged branch never counts as merged. Skip any other branch and anything that errors.
 
 - No open generator PR touches your files: `git worktree add ../skills-<slug> -b fix/site-cli-creator-<slug> origin/main`.
-- An open generator PR touches the same files: branch from its branch instead (`origin/<its branch>`). Still open your PR against `main` (only merges into `main` close `Fixes #n` issues); it shows the other PR's commits until that one merges and you rebase onto `main` (CLAUDE.md, step 3 **Check main first**). Say "stacked on #<pr>, merge after it" in the body.
+- An open generator PR touches the same files: branch from its branch instead (`origin/<its branch>`). Still open your PR against `main` (only merges into `main` close `Fixes #n` issues); it shows the other PR's commits until that one merges and you rebase onto `main` (AGENTS.md, step 3 **Check main first**). Say "stacked on #<pr>, merge after it" in the body.
 
 Then run the setup in the new worktree: `node_modules` is per worktree.
 
@@ -89,18 +89,18 @@ Every PR that changes the plugin bumps its version: patch for fixes, minor for f
 
 Commit one issue per commit (`site-cli-creator: <summary> (#n)`), push, open a PR titled `site-cli-creator <version>: <summary>`. The body lists each issue as `Fixes #n` with one line on what changed, the cold-read result, and **Starter code reach**: a Starter code change reaches plugins created after the release, and an existing plugin only when its maintainer runs `upgrade` (SPEC §5), so list the generated plugins whose `generated.json` `generatedWith` is older (the maintainer knows their repos; `gh search code generatedWith --owner <owner> --filename generated.json` finds the ones on GitHub) and whether they should run `upgrade` for it (after updating the generator). No Starter change: write "Starter code reach: none".
 
-Watch CI: `gh run watch <id> --repo hoaj/site-cli-creator --exit-status`. All jobs must be green. A PR runs the smoke test on linux-x64 only; the five-platform matrix runs on main and on `workflow_dispatch`. Which changes need it on the branch, and when: CLAUDE.md, step 3 (once, on the PR's head commit).
+Watch CI: `gh run watch <id> --repo hoaj/site-cli-creator --exit-status`. All jobs must be green. A PR runs the smoke test on linux-x64 only; the five-platform matrix runs on main and on `workflow_dispatch`. Which changes need it on the branch, and when: AGENTS.md, step 3 (once, on the PR's head commit).
 
-Review and merge it with the procedure in the repo's CLAUDE.md (Pull requests): it holds the maintainer's standing yes, the review loop and the merge commands.
+Review and merge it with the procedure in the repo's AGENTS.md (Pull requests): it holds the maintainer's standing yes, the review loop and the merge commands.
 
 ### 10. Relay
 
-After the merge, in the one report CLAUDE.md step 5 asks for, tell the maintainer the PR, the new version, the issues it closes, the cold-read result and the Starter code reach list. They update with `/plugin marketplace update hoaj`.
+After the merge, in the one report AGENTS.md step 5 asks for, tell the maintainer the PR, the new version, the issues it closes, the cold-read result and the Starter code reach list. They update with `/plugin marketplace update hoaj`.
 
 ## Gotchas
 
 - **Windows binaries:** `import.meta.main` is false in a binary built with the `Bun.build` API's `compile` option on Windows. The Starter `main.ts` guards with `isEntry()`. Keep it, and keep the smoke job on windows-latest green.
 - **No real site data in this repo.** Reports carry shapes only; tests use the fixture site's fake data or values they plant themselves.
-- **CI is the only Windows and Intel-Mac test bed.** A change that the repo's CLAUDE.md lists (Pull requests, step 3) is done only when the smoke job passes on all five targets on the PR's head commit (a PR runs linux-x64 only: dispatch the full matrix on the branch with `gh workflow run site-cli-creator.yml --ref <branch>`).
+- **CI is the only Windows and Intel-Mac test bed.** A change that the repo's AGENTS.md lists (Pull requests, step 3) is done only when the smoke job passes on all five targets on the PR's head commit (a PR runs linux-x64 only: dispatch the full matrix on the branch with `gh workflow run site-cli-creator.yml --ref <branch>`).
 
 A worked round (0.2.0, issues #33–#39, PR #40): [references/worked-example.md](references/worked-example.md).
