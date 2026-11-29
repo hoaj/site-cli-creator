@@ -307,6 +307,14 @@ describe("SPEC behaviours in the skills", () => {
     expect(shared).toContain("all of step 3's labels except `ci-session`, plus the label `<plugin>`");
   });
 
+  test("fix mode's re-capture shows the form without a person (#202)", () => {
+    const fix = read(join(GEN, "reference/fix.md"));
+    const recapture = fix.slice(fix.indexOf("## 2a. Drift"), fix.indexOf("2. **An `output` Fingerprint:**"));
+    expect(recapture).toContain("--script <file.ts> --headless --profile <fresh folder>");
+    expect(recapture).toContain('export default async (page) => { await page.waitForLoadState("networkidle"); };');
+    expect(recapture).toContain("add-task.md#2-capture-each-task");
+  });
+
   test("session row says auth none never exits 4", () => {
     expect(read(join(GEN, "starter/skill/SKILL.md"))).toMatch(/\| 4 \| session \|.*only skills with `login`/);
   });
