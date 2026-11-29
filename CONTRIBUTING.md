@@ -2,7 +2,7 @@
 
 ## Layout
 
-- The repo root is the plugin (manifests in `.claude-plugin/`, `.cursor-plugin/`, `.github/plugin/`). `skills/` is what ships to users: the generator skill is in `skills/site-cli-creator/` (tools, Starter code, reference docs, tests, fixture site); the generator's feedback skill is in `skills/site-cli-creator-feedback/`.
+- The repo root is the plugin (manifests in `.claude-plugin/`, `.cursor-plugin/`, `.codex-plugin/`, `.github/plugin/`). `skills/` is what ships to users: the generator skill is in `skills/site-cli-creator/` (tools, Starter code, reference docs, tests, fixture site); the generator's feedback skill is in `skills/site-cli-creator-feedback/`.
 - `.claude/skills/`: skills for changing the generator. Claude Code never loads `.claude/` from an installed plugin, so they never ship to users.
 - `SPEC.md`, `CONTEXT.md`, `ARCHITECTURE.md`: the spec, glossary and implementation contract. SPEC.md wins when they disagree.
 - `.github/workflows/site-cli-creator.yml`: the generator's CI.

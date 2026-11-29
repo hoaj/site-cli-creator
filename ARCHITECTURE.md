@@ -8,7 +8,9 @@ Glossary terms (Task, CLI skill, Feedback skill, Starter code, Capture, Operatio
 
 ```
 ./ (the repo root is the plugin root)
-  .claude-plugin/plugin.json  .cursor-plugin/plugin.json  .github/plugin/plugin.json
+  .claude-plugin/plugin.json  .cursor-plugin/plugin.json  .codex-plugin/plugin.json  .github/plugin/plugin.json
+  .claude-plugin/marketplace.json  .cursor-plugin/marketplace.json  .github/plugin/marketplace.json
+  .agents/plugins/marketplace.json   the repo is its own marketplace, as a generated plugin's is (Codex format in .agents/)
   package.json                 dev + tool dependencies (zod, playwright-core, the Starter's HTML parser (parse5, parse5-htmlparser2-tree-adapter, css-select, domutils, domhandler: the Capture's outline uses it too), typescript, @types/bun; express, @modelcontextprotocol/sdk, @types/express only for the Starter CLI the tests compile, via its symlinked node_modules)
   tsconfig.json                strict, the Starter CLI's options: tools, tests, fixtures/site, starter/plugin
   ARCHITECTURE.md              this file

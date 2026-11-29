@@ -47,14 +47,21 @@ describe("manifests", () => {
     });
   });
 
-  // The hoaj marketplace in hoaj/agent-marketplace lists the plugin; only Cursor's own stays here.
-  test.skipIf(!IN_REPO)(`only Cursor's marketplace here; the README installs from the hoaj marketplace${REPO_REASON}`, () => {
-    for (const p of [".claude-plugin/marketplace.json", ".github/plugin/marketplace.json"]) {
-      expect(existsSync(join(REPO, p))).toBe(false);
+  test("the Codex manifest is Claude Code's, with the skills folder", () => {
+    expect(JSON.parse(read(join(PLUGIN, ".codex-plugin/plugin.json")))).toEqual({ ...manifests[0], skills: "./skills/" });
+  });
+
+  // As in a generated plugin: the repo is its own marketplace on every agent host. The hoaj marketplace in hoaj/agent-marketplace lists it too.
+  test.skipIf(!IN_REPO)(`a marketplace for every agent host; the README installs from the hoaj marketplace${REPO_REASON}`, () => {
+    for (const p of [".claude-plugin/marketplace.json", ".cursor-plugin/marketplace.json", ".github/plugin/marketplace.json"]) {
+      const { description } = manifests[0];
+      expect(JSON.parse(read(join(REPO, p))), p).toEqual({ name: "site-cli-creator", owner: manifests[0].author, metadata: { description }, plugins: [{ name: "site-cli-creator", source: "./", description }] });
     }
-    const cursor = JSON.parse(read(join(REPO, ".cursor-plugin/marketplace.json")));
-    expect(cursor.name).toBe("site-cli-creator");
-    expect(cursor.plugins).toEqual([{ name: "site-cli-creator", source: "./", description: manifests[0].description }]);
+    expect(JSON.parse(read(join(REPO, ".agents/plugins/marketplace.json")))).toEqual({
+      name: "site-cli-creator",
+      interface: { displayName: "site-cli-creator" },
+      plugins: [{ name: "site-cli-creator", source: { source: "local", path: "./" }, policy: { installation: "AVAILABLE", authentication: "ON_INSTALL" }, category: "Productivity" }],
+    });
     const readme = read(join(REPO, "README.md"));
     expect(readme).toContain("/plugin marketplace add hoaj/agent-marketplace");
     expect(readme).toContain("/plugin install site-cli-creator@hoaj");
