@@ -306,9 +306,11 @@ describe("SPEC behaviours in the skills", () => {
   });
 
   test("no shipped file names hoaj/plugins, and new.md counts a shared repo's labels right (#205)", () => {
-    const shipped = ["SKILL.md", "reference", "tools", "starter"].flatMap((p) => (p.endsWith(".md") ? [p] : readdirSync(join(GEN, p), { recursive: true, encoding: "utf8" }).map((f) => join(p, f)).filter((f) => /\.(ts|md|yml|sh|json)$/.test(f) && !f.includes("node_modules"))));
+    const files = (dir: string) => readdirSync(join(PLUGIN, dir), { recursive: true, withFileTypes: true }).filter((f) => f.isFile()).map((f) => join(f.parentPath, f.name));
+    const folders = ["SKILL.md", "reference", "tools", "starter"].map((p) => `skills/site-cli-creator/${p}`).concat("skills/site-cli-creator-feedback", ".claude-plugin", ".cursor-plugin", ".codex-plugin", ".github/plugin", ".agents/plugins");
+    const shipped = [join(PLUGIN, "README.md"), ...folders.flatMap((p) => (p.endsWith(".md") ? [join(PLUGIN, p)] : files(p)))].filter((f) => !f.includes("node_modules"));
     expect(shipped.length).toBeGreaterThan(50);
-    expect(shipped.filter((f) => read(join(GEN, f)).includes("hoaj/plugins"))).toEqual([]);
+    expect(shipped.filter((f) => read(f).includes("hoaj/plugins"))).toEqual([]);
     const shared = read(join(GEN, "reference/new.md")).split("## Into a shared repo")[1]!;
     expect(shared).not.toContain("six labels");
     expect(shared).toContain("all of step 3's labels except `ci-session`, plus the label `<plugin>`");
@@ -329,6 +331,7 @@ describe("SPEC behaviours in the skills", () => {
     const order = ["bun install", "tools/regen.ts --skill-dir", "bun run typecheck", "check --writes"].map((s) => check.indexOf(s));
     expect(order).not.toContain(-1);
     expect(order).toEqual([...order].sort((a, b) => a - b));
+    expect(check).toContain("**When `regen` fails**");
   });
 
   test("contracts.md says a lines field does not split at newlines, even in <pre> (#167)", () => {
@@ -338,7 +341,7 @@ describe("SPEC behaviours in the skills", () => {
 
   test("contracts.md and call.ts say when a write that got a sign-in page is told to run again (#152)", () => {
     const hosts = read(join(GEN, "reference/contracts.md")).split("\n").find((l) => l.startsWith("- `startUrl`:")) ?? "";
-    for (const s of ["Without `refresh`", "already signed in or tried to renew", "the renewal does not succeed", "`next` names `login`"]) expect(hosts).toContain(s);
+    for (const s of ["(in remote mode, the Owner's new Session)", "Without `refresh`", "already signed in or tried to renew", "the renewal does not succeed", "`next` names `login`"]) expect(hosts).toContain(s);
     const call = read(join(GEN, "starter/skill/cli/src/runtime/call.ts"));
     expect(call).toContain("// | login: 401/403, or a read's redirect to a login host ");
     expect(call).toContain("// | login: a read's redirect to a login.paths entry, or its 2xx HTML answer showing login.signedOutSelector ");
