@@ -12,7 +12,7 @@ Use the glossary's words exactly: **Task, Capture, Operation, Contract, Effect, 
 | `skills/site-cli-creator-feedback/` | Files generator problems as issues here |
 | `.claude/skills/improve-site-cli-creator/` | The maintainer skill for changing the generator; never ships (Claude Code loads `.claude/` only from the project you work in) |
 | `SPEC.md`, `ARCHITECTURE.md` | What the generator does and why (SPEC wins on any conflict); the implementation contract (interfaces, flags, file layout) |
-| `.claude-plugin/`, `.cursor-plugin/`, `.github/plugin/` | The plugin's manifests; `.cursor-plugin/marketplace.json` is this repo's own marketplace for Cursor. The `hoaj` marketplace, in hoaj/agent-marketplace, lists the plugin |
+| `.claude-plugin/`, `.cursor-plugin/`, `.codex-plugin/`, `.github/plugin/`, `.agents/plugins/` | The plugin's manifests and this repo's own marketplace, one per agent host. The `hoaj` marketplace, in hoaj/agent-marketplace, lists the plugin |
 | `docs/agents/` | Issue tracker, triage labels and domain-doc conventions |
 
 ## What to reach for
@@ -26,7 +26,7 @@ Use the glossary's words exactly: **Task, Capture, Operation, Contract, Effect, 
 
 - **Starter code is copied, never shared.** A fix in `skills/site-cli-creator/starter/` reaches a plugin created after the release, or an existing one once its maintainer runs `upgrade` (SPEC §5); every PR says which existing plugins should take it ("Starter code reach").
 - **Starter files are templates.** They hold tokens (`__PLUGIN__`, `__REPO__`, `__PREFIX__` …) and layout lines (`#@shared` / `#@standalone`) that `new` and `add-skill` fill; one Starter serves a plugin in its own repo and one in a shared repo (`new --dir` / `new --into`).
-- **Every PR that changes the plugin bumps its version** in the three manifests (users' agents cache plugins by version); `references/bump.md` in the maintainer skill lists the pins.
+- **Every PR that changes the plugin bumps its version** in the four manifests (users' agents cache plugins by version); `references/bump.md` in the maintainer skill lists the pins.
 - **Shapes, never values.** No real site data in the repo, tests, issues or PRs: no names, ids, amounts, tokens, cookies or raw traffic. Tests use the fixture site or values they plant themselves.
 - **Windows and Intel Mac exist only in CI.** A change that [Pull requests](#pull-requests), step 3, lists is done only when the five-platform matrix is green on the PR's head commit: `gh workflow run site-cli-creator.yml --ref <branch>`.
 - **A green run without Chrome proves little:** the browser, Capture and e2e tests skip without it. Check the skip count.

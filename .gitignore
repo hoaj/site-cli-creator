@@ -2,7 +2,8 @@ docs/*
 !docs/agents/
 .claude/*
 !.claude/skills/
-.agents/
+.agents/*
+!.agents/plugins/
 .DS_Store
 
 # Throwaway scripts (e.g. a Playwright check run next to node_modules)

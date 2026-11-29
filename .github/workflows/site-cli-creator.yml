@@ -20,7 +20,9 @@ on:
       - tsconfig.json
       - .claude-plugin/**
       - .cursor-plugin/**
+      - .codex-plugin/**
       - .github/plugin/**
+      - .agents/**
       - README.md
       - .github/workflows/site-cli-creator.yml
       - .github/scripts/**
@@ -33,7 +35,9 @@ on:
       - tsconfig.json
       - .claude-plugin/**
       - .cursor-plugin/**
+      - .codex-plugin/**
       - .github/plugin/**
+      - .agents/**
       - README.md
       - .github/workflows/site-cli-creator.yml
       - .github/scripts/**

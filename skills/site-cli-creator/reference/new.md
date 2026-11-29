@@ -2,7 +2,7 @@
 
 Creates a plugin repo from the Starter code, then its first CLI skill. The person running `new` becomes the plugin's **maintainer**: they own the repo, review PRs and run `fix` with their own site account.
 
-A plugin lives in one of two places: the root of **its own repo**, which is also its own marketplace (`--dir`), or the folder `plugins/<plugin>` of a **shared repo** that holds other plugins and one marketplace, such as `hoaj/plugins` (`--into`, see [Into a shared repo](#into-a-shared-repo)). Steps 1–6 are for its own repo.
+A plugin lives in one of two places: the root of **its own repo**, which is also its own marketplace (`--dir`), or the folder `plugins/<plugin>` of a **shared repo** that holds other plugins and one marketplace (`--into`, see [Into a shared repo](#into-a-shared-repo)). Steps 1–6 are for its own repo.
 
 Done when `main` holds the plugin with at least one CLI skill whose Tasks pass `check --writes`, and the `v0.1.0` release workflow (`<plugin>-v0.1.0` in a shared repo) has started.
 
@@ -13,7 +13,7 @@ Ask in one message, with a proposal for each:
 | Value | Rule | Example |
 |---|---|---|
 | plugin name | kebab-case, usually the site's brand | `yousee` |
-| repo | `owner/name` on GitHub; public unless the user says otherwise. Or a shared marketplace repo the user already has (`hoaj/plugins`): then follow [Into a shared repo](#into-a-shared-repo) | `hoaj/yousee-plugin` |
+| repo | `owner/name` on GitHub; public unless the user says otherwise. Or a shared marketplace repo the user already has: then follow [Into a shared repo](#into-a-shared-repo) | `hoaj/yousee-plugin` |
 | description | one line, what agents can do with it | `Read your Mit YouSee subscription and bills.` |
 | maintainer | `gh api user -q .login` | `hoaj` |
 | local folder | where to clone the repo | `~/code/yousee-plugin` |
@@ -69,7 +69,7 @@ Tell the user:
 
 ## Into a shared repo
 
-For a repo that already holds other plugins and one marketplace at its root (at least one of `.claude-plugin/marketplace.json`, `.cursor-plugin/marketplace.json`, `.github/plugin/marketplace.json`, `.agents/plugins/marketplace.json`), such as `hoaj/plugins`. The plugin goes to `plugins/<plugin>/`, and from then on that folder is `<plugin>`, the plugin's root, in every mode.
+For a repo that already holds other plugins and one marketplace at its root (at least one of `.claude-plugin/marketplace.json`, `.cursor-plugin/marketplace.json`, `.github/plugin/marketplace.json`, `.agents/plugins/marketplace.json`). The plugin goes to `plugins/<plugin>/`, and from then on that folder is `<plugin>`, the plugin's root, in every mode.
 
 1. **Ask** for the plugin name, description and maintainer as in step 1. The repo is the shared one and the local folder is its clone. The name must be one the repo's marketplace does not list yet.
 2. **Clone** it (or `git pull` an existing clone), branch with `git switch -c new/<plugin>`, and run the admin check from step 2: labels, releases and merges need `ADMIN` here too.
@@ -77,7 +77,7 @@ For a repo that already holds other plugins and one marketplace at its root (at 
    ```sh
    bun <gen>/tools/new.ts --into <clone> --plugin <name> --repo <owner/name> --description "<description>" --maintainer <login>
    ```
-   It checks the same requirements as step 3 and prints the same JSON, plus `root` and `marketplaces`. It writes the plugin to `plugins/<plugin>/` with no marketplace of its own, adds one entry `{name, source: "./plugins/<plugin>", description}` to each marketplace file at the root (the rest of each file stays as it was), writes `.github/workflows/<plugin>-ci.yml` and `<plugin>-release.yml` at the root (they run only when `plugins/<plugin>/` or the workflow changes; no daily drift check, which a shared repo schedules itself), and records `pluginDir` (`plugins/<plugin>`) and `tagPrefix` (`<plugin>-v`) in the plugin's `generated.json`. Besides the six labels of step 3 it creates the label `<plugin>`, which the Feedback skill adds to every issue it files; a label `retry` works as in step 3. A Codex marketplace (`.agents/plugins/marketplace.json`) gets the entry in Codex's form, `source: {source: "local", path: "./plugins/<plugin>"}`. It refuses, and writes nothing, when the root has no marketplace file, a marketplace file is not valid JSON, has no `name` or no `plugins` list, or already lists the plugin, or `plugins/<plugin>/` or one of its workflows exists.
+   It checks the same requirements as step 3 and prints the same JSON, plus `root` and `marketplaces`. It writes the plugin to `plugins/<plugin>/` with no marketplace of its own, adds one entry `{name, source: "./plugins/<plugin>", description}` to each marketplace file at the root (the rest of each file stays as it was), writes `.github/workflows/<plugin>-ci.yml` and `<plugin>-release.yml` at the root (they run only when `plugins/<plugin>/` or the workflow changes; no daily drift check, which a shared repo schedules itself), and records `pluginDir` (`plugins/<plugin>`) and `tagPrefix` (`<plugin>-v`) in the plugin's `generated.json`. It creates all of step 3's labels except `ci-session`, plus the label `<plugin>`, which the Feedback skill adds to every issue it files; a label `retry` works as in step 3. A Codex marketplace (`.agents/plugins/marketplace.json`) gets the entry in Codex's form, `source: {source: "local", path: "./plugins/<plugin>"}`. It refuses, and writes nothing, when the root has no marketplace file, a marketplace file is not valid JSON, has no `name` or no `plugins` list, or already lists the plugin, or `plugins/<plugin>/` or one of its workflows exists.
 4. **First CLI skill:** step 4, with `--dir <clone>/plugins/<plugin>`.
 5. **Push through a PR**, since other plugins share `main`:
    ```sh

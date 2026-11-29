@@ -8,7 +8,9 @@ Glossary terms (Task, CLI skill, Feedback skill, Starter code, Capture, Operatio
 
 ```
 ./ (the repo root is the plugin root)
-  .claude-plugin/plugin.json  .cursor-plugin/plugin.json  .github/plugin/plugin.json
+  .claude-plugin/plugin.json  .cursor-plugin/plugin.json  .codex-plugin/plugin.json  .github/plugin/plugin.json
+  .claude-plugin/marketplace.json  .cursor-plugin/marketplace.json  .github/plugin/marketplace.json
+  .agents/plugins/marketplace.json   the repo is its own marketplace, as a generated plugin's is (Codex format in .agents/)
   package.json                 dev + tool dependencies (zod, playwright-core, the Starter's HTML parser (parse5, parse5-htmlparser2-tree-adapter, css-select, domutils, domhandler: the Capture's outline uses it too), typescript, @types/bun; express, @modelcontextprotocol/sdk, @types/express only for the Starter CLI the tests compile, via its symlinked node_modules)
   tsconfig.json                strict, the Starter CLI's options: tools, tests, fixtures/site, starter/plugin
   ARCHITECTURE.md              this file
@@ -53,7 +55,7 @@ The repo root also gets `.github/workflows/site-cli-creator.yml` (the generator'
 | `__OWNER__` | GitHub owner of the plugin repo | `hoaj` |
 | `__DESCRIPTION__` | one-line plugin description | |
 | `__MAINTAINER__` | GitHub login of the maintainer | `hoaj` |
-| `__GENERATOR_VERSION__` | site-cli-creator's own version | `0.25.0` |
+| `__GENERATOR_VERSION__` | site-cli-creator's own version | `0.26.0` |
 | `__ORIGIN__` | the site origin | `https://www.yousee.dk` |
 | `__AUTH__` | `login` or `none` | |
 | `__PREFIX__` | what release tags, workflow names and workflow files start with: empty in a plugin's own repo, `<plugin>-` in a shared repo | `yousee-` |
@@ -209,7 +211,7 @@ REST `path` params are written `:name` and filled from variables. `body(vars)` i
 
 ### html.ts — HTML Operations (SPEC §6)
 
-- `HtmlFields`: `Record<name, HtmlField>`; `HtmlField` is a CSS selector string (the first match's text: whitespace collapsed, `<br>` and block boundaries a space, nested scripts and styles left out; null when none), `{ css, attr?, all?, json? }` (an attribute, every match, or the text parsed as JSON), `{ css, lines: true }` (the first match's text split at `<br>` and block boundaries, each line collapsed and trimmed, empty ones left out; null when none, `[]` when it has no lines; `lines` is only ever `true`, and with `attr`, `all` or `json` a type error), or `{ each, in?, fields }` (a list; `in` is its container). `css: ":scope"` is the list item itself.
+- `HtmlFields`: `Record<name, HtmlField>`; `HtmlField` is a CSS selector string (the first match's text: whitespace collapsed, `<br>` and block boundaries a space, nested scripts and styles left out; null when none), `{ css, attr?, all?, json? }` (an attribute, every match, or the text parsed as JSON), `{ css, lines: true }` (the first match's text split at `<br>` and block boundaries (a newline in the text, even in `<pre>`, is a space), each line collapsed and trimmed, empty ones left out; null when none, `[]` when it has no lines; `lines` is only ever `true`, and with `attr`, `all` or `json` a type error), or `{ each, in?, fields }` (a list; `in` is its container). `css: ":scope"` is the list item itself.
 - `parseHtml(html)`: parse5 with the htmlparser2 tree adapter (domhandler nodes, which css-select and domutils read), so the tree is the one a browser builds (an open `<p>` ends at the next `<li>`); a text with `<!doctype html` or `<html` in its first 4 KB (after output a server printed first, a PHP notice) is a document, anything else a fragment, so a fragment's `<tr>` stays a row. `<template>` elements are removed (their content is inert), and text leaves out `<noscript>`; block elements (`p`, `li`, `section`, `article`, `td`, `header`, … `BREAKS`) are a space between texts. `tools/lib/html-outline.ts` uses it too.
 - `extractHtml(html, fields)` → `{ok: true, value}` or `{ok: false, path, code: "no_match" | "invalid_json"}`; a selector css-select cannot parse is a `ContractError` (a bug).
 - **Decoding** (#108): `readBody` reads every answer as UTF-8, as fetch does (so a JSON API labelled `text/html; charset=ISO-8859-1` reads as its frontend reads it, and a JSON string of HTML is unescaped), and keeps only its bytes beside the parsed body (`Response_.bytes`). Only an HTML Operation's page is decoded by its charset (`htmlOf` → `decodeBody()`), in a browser's order: a byte-order mark (UTF-8, UTF-16), which is dropped; the content-type's `charset` (quoted or not) when `TextDecoder` knows it; for XML or no content-type, an XML declaration's `encoding`; for HTML or no content-type, the first `<meta>` in its first 2 KB, outside scripts and then comments, with a `charset` attribute or an `http-equiv="Content-Type"` whose `content` names one that `TextDecoder` knows (UTF-16 there means UTF-8, `x-user-defined` windows-1252; an unknown one is skipped); for HTML with no declaration, UTF-8 when valid multi-byte sequences outnumber invalid bytes (`mostlyUtf8`, a tie is windows-1252), else windows-1252; anything else UTF-8. A JSON answer never reaches `decodeBody`. So an ISO-8859-1 page keeps æ, ø and å.

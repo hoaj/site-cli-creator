@@ -30,10 +30,10 @@ describe("manifests", () => {
   const paths = [".claude-plugin/plugin.json", ".cursor-plugin/plugin.json", ".github/plugin/plugin.json"];
   const manifests = paths.map((p) => JSON.parse(read(join(PLUGIN, p))));
 
-  test("version 0.25.0, both skills exist", () => {
+  test("version 0.26.0, both skills exist", () => {
     manifests.forEach((m) => {
       expect(m.name).toBe("site-cli-creator");
-      expect(m.version).toBe("0.25.0");
+      expect(m.version).toBe("0.26.0");
       expect(m.skills).toEqual(["./skills/site-cli-creator", "./skills/site-cli-creator-feedback"]);
       for (const s of m.skills) expect(existsSync(join(PLUGIN, s, "SKILL.md"))).toBe(true);
     });
@@ -47,14 +47,21 @@ describe("manifests", () => {
     });
   });
 
-  // The hoaj marketplace in hoaj/agent-marketplace lists the plugin; only Cursor's own stays here.
-  test.skipIf(!IN_REPO)(`only Cursor's marketplace here; the README installs from the hoaj marketplace${REPO_REASON}`, () => {
-    for (const p of [".claude-plugin/marketplace.json", ".github/plugin/marketplace.json"]) {
-      expect(existsSync(join(REPO, p))).toBe(false);
+  test("the Codex manifest is Claude Code's, with the skills folder", () => {
+    expect(JSON.parse(read(join(PLUGIN, ".codex-plugin/plugin.json")))).toEqual({ ...manifests[0], skills: "./skills/" });
+  });
+
+  // As in a generated plugin: the repo is its own marketplace on every agent host. The hoaj marketplace in hoaj/agent-marketplace lists it too.
+  test.skipIf(!IN_REPO)(`a marketplace for every agent host; the README installs from the hoaj marketplace${REPO_REASON}`, () => {
+    for (const p of [".claude-plugin/marketplace.json", ".cursor-plugin/marketplace.json", ".github/plugin/marketplace.json"]) {
+      const { description } = manifests[0];
+      expect(JSON.parse(read(join(REPO, p))), p).toEqual({ name: "site-cli-creator", owner: manifests[0].author, metadata: { description }, plugins: [{ name: "site-cli-creator", source: "./", description }] });
     }
-    const cursor = JSON.parse(read(join(REPO, ".cursor-plugin/marketplace.json")));
-    expect(cursor.name).toBe("site-cli-creator");
-    expect(cursor.plugins).toEqual([{ name: "site-cli-creator", source: "./", description: manifests[0].description }]);
+    expect(JSON.parse(read(join(REPO, ".agents/plugins/marketplace.json")))).toEqual({
+      name: "site-cli-creator",
+      interface: { displayName: "site-cli-creator" },
+      plugins: [{ name: "site-cli-creator", source: { source: "local", path: "./" }, policy: { installation: "AVAILABLE", authentication: "ON_INSTALL" }, category: "Productivity" }],
+    });
     const readme = read(join(REPO, "README.md"));
     expect(readme).toContain("/plugin marketplace add hoaj/agent-marketplace");
     expect(readme).toContain("/plugin install site-cli-creator@hoaj");
@@ -296,6 +303,48 @@ describe("SPEC behaviours in the skills", () => {
     expect(contracts).not.toMatch(/^needs: .*\{ value: \d/m);
     expect(contracts).toContain("A constant must fit its variable's schema");
     for (const s of ["no needs entry for", "does not fit variables"]) expect(contracts).toContain(s);
+  });
+
+  test("no shipped file names hoaj/plugins, and new.md counts a shared repo's labels right (#205)", () => {
+    const files = (dir: string) => readdirSync(join(PLUGIN, dir), { recursive: true, withFileTypes: true }).filter((f) => f.isFile()).map((f) => join(f.parentPath, f.name));
+    const folders = ["SKILL.md", "reference", "tools", "starter"].map((p) => `skills/site-cli-creator/${p}`).concat("skills/site-cli-creator-feedback", ".claude-plugin", ".cursor-plugin", ".codex-plugin", ".github/plugin", ".agents/plugins");
+    const shipped = [join(PLUGIN, "README.md"), ...folders.flatMap((p) => (p.endsWith(".md") ? [join(PLUGIN, p)] : files(p)))].filter((f) => !f.includes("node_modules"));
+    expect(shipped.length).toBeGreaterThan(50);
+    expect(shipped.filter((f) => read(f).includes("hoaj/plugins"))).toEqual([]);
+    const shared = read(join(GEN, "reference/new.md")).split("## Into a shared repo")[1]!;
+    expect(shared).not.toContain("six labels");
+    expect(shared).toContain("all of step 3's labels except `ci-session`, plus the label `<plugin>`");
+  });
+
+  test("fix mode's re-capture shows the form without a person (#202)", () => {
+    const fix = read(join(GEN, "reference/fix.md"));
+    const recapture = fix.slice(fix.indexOf("## 2a. Drift"), fix.indexOf("2. **An `output` Fingerprint:**"));
+    expect(recapture).toContain("--script <file.ts> --headless --profile <fresh folder>");
+    expect(recapture).toContain('export default async (page) => { await page.waitForLoadState("networkidle"); };');
+    expect(recapture).toContain("When the Task's Operation is missing, or the wait times out");
+    expect(recapture).toContain("add-task.md#2-capture-each-task");
+  });
+
+  test("upgrade mode runs regen after the install and before the typecheck (#177)", () => {
+    const upgrade = read(join(GEN, "reference/upgrade.md"));
+    const check = upgrade.slice(upgrade.indexOf("## 5. Check"), upgrade.indexOf("## 6."));
+    const order = ["bun install", "tools/regen.ts --skill-dir", "bun run typecheck", "check --writes"].map((s) => check.indexOf(s));
+    expect(order).not.toContain(-1);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    expect(check).toContain("**When `regen` fails**");
+  });
+
+  test("contracts.md says a lines field does not split at newlines, even in <pre> (#167)", () => {
+    const row = read(join(GEN, "reference/contracts.md")).split("\n").find((l) => l.startsWith("| `{ css, lines: true }`")) ?? "";
+    expect(row).toContain("a newline in the text is a space, even in `<pre>`");
+  });
+
+  test("contracts.md and call.ts say when a write that got a sign-in page is told to run again (#152)", () => {
+    const hosts = read(join(GEN, "reference/contracts.md")).split("\n").find((l) => l.startsWith("- `startUrl`:")) ?? "";
+    for (const s of ["(in remote mode, the Owner's new Session)", "Without `refresh`", "already signed in or tried to renew", "the renewal does not succeed", "`next` names `login`"]) expect(hosts).toContain(s);
+    const call = read(join(GEN, "starter/skill/cli/src/runtime/call.ts"));
+    expect(call).toContain("// | login: 401/403, or a read's redirect to a login host ");
+    expect(call).toContain("// | login: a read's redirect to a login.paths entry, or its 2xx HTML answer showing login.signedOutSelector ");
   });
 
   test("session row says auth none never exits 4", () => {

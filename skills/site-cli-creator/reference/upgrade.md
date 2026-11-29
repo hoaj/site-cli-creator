@@ -70,11 +70,13 @@ For each CLI skill, then the plugin:
 
 ```sh
 cd <skill>/cli && bun install                       # package.json may pin new dependencies; commit bun.lock
+bun <gen>/tools/regen.ts --skill-dir <skill>        # before the typecheck: it rewrites registry.ts for the new runtime
 cd <skill>/cli && bun run typecheck
-bun <gen>/tools/regen.ts --skill-dir <skill>
 cd <skill>/cli && SITE_CLI_NONINTERACTIVE=1 bun src/main.ts check --writes
 cd <plugin> && bun test
 ```
+
+**When `regen` fails** (it imports every command, Operation and `site.ts`, and runs `help`), its error names only the first cause: run the typecheck, ignore its errors in `registry.ts`, fix the rest (a leftover import of a deleted hand port, a `site.ts` field step 4 missed), then run the block from `regen` again. Never edit `registry.ts` by hand.
 
 Before `bun test`, run `bun install` in every folder the plugin's CI installs in (the "Install dependencies" step of `.github/workflows/ci.yml`: the plugin root, each `skills/*/cli`, and any other folder of the plugin's own with a `package.json`, such as a `server/`): a folder left uninstalled fails with `Cannot find package`, which is not the upgrade's doing.
 
