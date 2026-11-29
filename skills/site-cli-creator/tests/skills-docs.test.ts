@@ -315,6 +315,14 @@ describe("SPEC behaviours in the skills", () => {
     expect(recapture).toContain("add-task.md#2-capture-each-task");
   });
 
+  test("upgrade mode runs regen after the install and before the typecheck (#177)", () => {
+    const upgrade = read(join(GEN, "reference/upgrade.md"));
+    const check = upgrade.slice(upgrade.indexOf("## 5. Check"), upgrade.indexOf("## 6."));
+    const order = ["bun install", "tools/regen.ts --skill-dir", "bun run typecheck", "check --writes"].map((s) => check.indexOf(s));
+    expect(order).not.toContain(-1);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+  });
+
   test("session row says auth none never exits 4", () => {
     expect(read(join(GEN, "starter/skill/SKILL.md"))).toMatch(/\| 4 \| session \|.*only skills with `login`/);
   });

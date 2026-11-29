@@ -70,8 +70,8 @@ For each CLI skill, then the plugin:
 
 ```sh
 cd <skill>/cli && bun install                       # package.json may pin new dependencies; commit bun.lock
+bun <gen>/tools/regen.ts --skill-dir <skill>        # before the typecheck: it rewrites registry.ts for the new runtime
 cd <skill>/cli && bun run typecheck
-bun <gen>/tools/regen.ts --skill-dir <skill>
 cd <skill>/cli && SITE_CLI_NONINTERACTIVE=1 bun src/main.ts check --writes
 cd <plugin> && bun test
 ```
