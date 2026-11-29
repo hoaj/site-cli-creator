@@ -298,6 +298,15 @@ describe("SPEC behaviours in the skills", () => {
     for (const s of ["no needs entry for", "does not fit variables"]) expect(contracts).toContain(s);
   });
 
+  test("no shipped file names hoaj/plugins, and new.md counts a shared repo's labels right (#205)", () => {
+    const shipped = ["SKILL.md", "reference", "tools", "starter"].flatMap((p) => (p.endsWith(".md") ? [p] : readdirSync(join(GEN, p), { recursive: true, encoding: "utf8" }).map((f) => join(p, f)).filter((f) => /\.(ts|md|yml|sh|json)$/.test(f) && !f.includes("node_modules"))));
+    expect(shipped.length).toBeGreaterThan(50);
+    expect(shipped.filter((f) => read(join(GEN, f)).includes("hoaj/plugins"))).toEqual([]);
+    const shared = read(join(GEN, "reference/new.md")).split("## Into a shared repo")[1]!;
+    expect(shared).not.toContain("six labels");
+    expect(shared).toContain("all of step 3's labels except `ci-session`, plus the label `<plugin>`");
+  });
+
   test("session row says auth none never exits 4", () => {
     expect(read(join(GEN, "starter/skill/SKILL.md"))).toMatch(/\| 4 \| session \|.*only skills with `login`/);
   });

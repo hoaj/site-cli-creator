@@ -9,7 +9,7 @@ import { copyTemplate, type Layout, type Tokens } from "./template";
 export const WORKFLOWS = ".github/workflows";
 /**
  * The daily drift check (SPEC §10), as Starter paths: only a plugin in its own repo gets it, since a shared repo
- * of plugins schedules its own (hoaj/plugins' drift-check.yml) and two would file every Drift twice.
+ * of plugins schedules its own and two would file every Drift twice.
  */
 export const DRIFT_CHECK = { workflow: "__PREFIX__drift-check.yml", files: ["scripts/drift-check.ts", "tests/drift-check.test.ts"] };
 

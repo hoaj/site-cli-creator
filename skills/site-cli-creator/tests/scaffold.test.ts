@@ -497,7 +497,7 @@ describe.skipIf(!realStarterReady)("against the real Starter code", () => {
   }, 900_000);
 });
 
-// A plugin added to a repo that holds several plugins and one marketplace (hoaj/plugins): the
+// A plugin added to a repo that holds several plugins and one marketplace: the
 // plugin in plugins/<plugin>/, its workflows at the repo root, tags and labels named after it.
 describe.skipIf(!realStarterReady)("new.ts --into a shared marketplace repo", () => {
   const env = { STARTER_DIR: REAL_STARTER };
@@ -553,7 +553,7 @@ describe.skipIf(!realStarterReady)("new.ts --into a shared marketplace repo", ()
     expect(claude.repository).toBe("https://github.com/acme/plugins");
     expect(created.out.files).toContain(".github/workflows/shop-ci.yml");
     expect(created.out.files).toContain("plugins/shop/generated.json");
-    // A shared repo keeps its own schedule (hoaj/plugins' drift-check.yml): no daily check of the plugin's own (#110).
+    // A shared repo keeps its own schedule: no daily check of the plugin's own (#110).
     for (const f of [".github/workflows/shop-drift-check.yml", "plugins/shop/scripts/drift-check.ts", "plugins/shop/tests/drift-check.test.ts"]) {
       expect(created.out.files, f).not.toContain(f);
       expect(existsSync(join(root, f)), f).toBe(false);
