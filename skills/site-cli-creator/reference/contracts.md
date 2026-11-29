@@ -134,7 +134,7 @@ export default defineOperation({
 | Field | Picks |
 |---|---|
 | `"h3.title"` | the first match's text (whitespace collapsed, `<br>` a space), or null when nothing matches |
-| `{ css, lines: true }` | the first match's lines, as a list: its text split at `<br>` and block boundaries, each line collapsed and trimmed, empty ones left out; null when nothing matches, `[]` when the element has no lines. For values only `<br>` separates (a block of names or prices) |
+| `{ css, lines: true }` | the first match's lines, as a list: its text split at `<br>` and block boundaries (a newline in the text is a space, even in `<pre>` or where CSS such as `white-space: pre-line` shows it), each line collapsed and trimmed, empty ones left out; null when nothing matches, `[]` when the element has no lines. For values only `<br>` separates (a block of names or prices) |
 | `{ css, attr: "href" }` | the first match's attribute, or null |
 | `{ css, all: true }` | every match's text (or `attr`), as a list |
 | `{ css: 'script[type="application/ld+json"]', json: true }` | the first match's text parsed as JSON: inline state (`__NEXT_DATA__`, schema.org data) |

@@ -323,6 +323,11 @@ describe("SPEC behaviours in the skills", () => {
     expect(order).toEqual([...order].sort((a, b) => a - b));
   });
 
+  test("contracts.md says a lines field does not split at newlines, even in <pre> (#167)", () => {
+    const row = read(join(GEN, "reference/contracts.md")).split("\n").find((l) => l.startsWith("| `{ css, lines: true }`")) ?? "";
+    expect(row).toContain("a newline in the text is a space, even in `<pre>`");
+  });
+
   test("session row says auth none never exits 4", () => {
     expect(read(join(GEN, "starter/skill/SKILL.md"))).toMatch(/\| 4 \| session \|.*only skills with `login`/);
   });
