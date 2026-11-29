@@ -319,6 +319,7 @@ describe("SPEC behaviours in the skills", () => {
     const recapture = fix.slice(fix.indexOf("## 2a. Drift"), fix.indexOf("2. **An `output` Fingerprint:**"));
     expect(recapture).toContain("--script <file.ts> --headless --profile <fresh folder>");
     expect(recapture).toContain('export default async (page) => { await page.waitForLoadState("networkidle"); };');
+    expect(recapture).toContain("When the Task's Operation is missing, or the wait times out");
     expect(recapture).toContain("add-task.md#2-capture-each-task");
   });
 
