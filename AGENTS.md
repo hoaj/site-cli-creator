@@ -1,6 +1,6 @@
 # AGENTS.md
 
-This repo is **site-cli-creator**: a plugin for coding agents whose skill turns the calls a website's frontend makes into a plugin of compiled Bun CLIs (each also an MCP server) that agents run as the user. The plugin sits at the repo root; this repo also holds its spec and maintainer tooling. Plugins made with it live elsewhere (the maintainer's in hoaj/plugins).
+This repo is **site-cli-creator**: a plugin for coding agents whose skill turns the calls a website's frontend makes into a plugin of compiled Bun CLIs (each also an MCP server) that agents run as the user. The plugin sits at the repo root; this repo also holds its spec and maintainer tooling. Plugins made with it live elsewhere (the maintainer's in their own repos, listed in hoaj/agent-marketplace).
 
 Use the glossary's words exactly: **Task, Capture, Operation, Contract, Effect, Drift, Fingerprint, Starter code, Feedback skill** ([CONTEXT.md](CONTEXT.md)). Avoid the synonyms it lists.
 
@@ -12,7 +12,7 @@ Use the glossary's words exactly: **Task, Capture, Operation, Contract, Effect, 
 | `skills/site-cli-creator-feedback/` | Files generator problems as issues here |
 | `.claude/skills/improve-site-cli-creator/` | The maintainer skill for changing the generator; never ships (Claude Code loads `.claude/` only from the project you work in) |
 | `SPEC.md`, `ARCHITECTURE.md` | What the generator does and why (SPEC wins on any conflict); the implementation contract (interfaces, flags, file layout) |
-| `.claude-plugin/`, `.cursor-plugin/`, `.github/plugin/` | The plugin's manifests; `.cursor-plugin/marketplace.json` is a Cursor-only marketplace. Claude Code and Copilot install from the `hoaj` marketplace in hoaj/plugins |
+| `.claude-plugin/`, `.cursor-plugin/`, `.github/plugin/` | The plugin's manifests; `.cursor-plugin/marketplace.json` is this repo's own marketplace for Cursor. The `hoaj` marketplace, in hoaj/agent-marketplace, lists the plugin for every agent host |
 | `docs/agents/` | Issue tracker, triage labels and domain-doc conventions |
 
 ## What to reach for

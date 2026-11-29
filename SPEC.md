@@ -97,7 +97,7 @@ Decided in [Template command surface and SKILL.md layout](https://github.com/hoa
       src/lib/*.ts                          AGENT      code shared between commands, never registered
 ```
 
-**In a shared repo.** A plugin can instead live in `plugins/<plugin>/` of a repo that holds other plugins and one marketplace (`hoaj/plugins`), added with `new --into`. It has the layout above, minus its own marketplace: the repo's root marketplace files get one entry for it (`source: "./plugins/<plugin>"`). Its workflows sit at the repo root as `.github/workflows/<plugin>-ci.yml` and `<plugin>-release.yml`, run only when `plugins/<plugin>/` or the workflow changes, and work in that folder. Its release tags are `<plugin>-vX.Y.Z` (never the repo's "Latest" release) and its issues carry the label `<plugin>` (§9, §10). `generated.json` records `pluginDir` and `tagPrefix`, which the later modes read. One Starter serves both layouts.
+**In a shared repo.** A plugin can instead live in `plugins/<plugin>/` of a repo that holds other plugins and one marketplace, added with `new --into`. It has the layout above, minus its own marketplace: the repo's root marketplace files get one entry for it (`source: "./plugins/<plugin>"`). Its workflows sit at the repo root as `.github/workflows/<plugin>-ci.yml` and `<plugin>-release.yml`, run only when `plugins/<plugin>/` or the workflow changes, and work in that folder. Its release tags are `<plugin>-vX.Y.Z` (never the repo's "Latest" release) and its issues carry the label `<plugin>` (§9, §10). `generated.json` records `pluginDir` and `tagPrefix`, which the later modes read. One Starter serves both layouts.
 
 There is no CLI framework. Routing and flag parsing are about 30 lines in `main.ts`. Maintainer-only tooling never ships inside `skills/`, because agents load every skill folder they find.
 
@@ -381,7 +381,7 @@ Decided in [Drift classification vs other failures](https://github.com/hoaj/site
   - **Other failures:** a failing `check` (bug, input) opens `check: <plugin>:<skill>: …` with `bug`; an expired CI session `ci-session: <plugin>:<skill>: …` with `ci-session`, saying how to renew it; a site that does not answer is only in the run's summary.
   - **Login skills** are checked only with a session in the repo secret `SESSION_<PLUGIN>_<SKILL>` (and, for a CI login with several accounts, the account's id in `ACCOUNT_<PLUGIN>_<SKILL>`), made by a sign-in in a state dir of its own (as for a remote server, §7, so the CI copy and the maintainer's never spend each other's refresh token). Without it the skill is skipped with a notice and the run stays green.
   - **When it is red:** a skill it could not check at all (no released binary to install, a crash), a Drift it could not file (no Fingerprint) or an issue it could not file turns the run red; a site that refuses the runner (a bot wall) or a check that hangs is filed once as a `check:` issue, which for a wall says to turn the skill's daily check off; an issue closed in the last 14 days still stands for what it reported, one closed longer ago without a released fix does not; Drift and the other failures are told by their issues. GitHub turns a scheduled workflow off after 60 days with no repository activity; the README says how to turn it back on.
-  - **A shared repo of plugins** (`new --into`) gets no such workflow: it schedules its own (hoaj/plugins' `drift-check.yml`), and two would file every Drift twice.
+  - **A shared repo of plugins** (`new --into`) gets no such workflow: it schedules its own, and two would file every Drift twice.
 
 **The Feedback skill** (`skills/<plugin>-feedback/`, one per plugin, covering every CLI skill in it):
 - **When:** exit 3 (Drift), exit 1 (bug), a Task the plugin can't do (a feature request for `add-task`), a bot block that keeps happening (exit 5 with `blocked`: a bug, "the site blocks the CLI", keyed `<plugin>:<skill>:blocked:<blocked>`), or the user saying "report this". Never for other session, network or input failures.
@@ -403,7 +403,7 @@ Decided in [Drift classification vs other failures](https://github.com/hoaj/site
 
 - Building the generator. This spec is where the map ends.
 - Real writes during `check`.
-- Running `check` automatically on users' machines. The daily check runs in the plugin repo's own CI (§10); a shared repo of plugins schedules its own, outside the generator, as hoaj/plugins does.
+- Running `check` automatically on users' machines. The daily check runs in the plugin repo's own CI (§10); a shared repo of plugins schedules its own, outside the generator.
 - Rub-style inspection of the site's JS bundle.
 - Values a page's scripts compute with no call and no inline JSON in the page, and XML feeds: HTML Operations read only what the HTML answer itself holds (§6).
 - Private plugins installed without `gh`: a private repo's releases need `gh`, logged in, with read access. Public is the default (§9), accepting that a public plugin publishes a site's internal API shapes, never its values ([Generated plugins: install binaries over HTTPS without gh](https://github.com/hoaj/site-cli-creator/issues/78)).

@@ -2,7 +2,7 @@
   "name": "site-cli-creator",
   "owner": { "name": "Andreas Jørgensen" },
   "metadata": {
-    "description": "site-cli-creator for Cursor, whose marketplaces cannot list a plugin from another repo. Claude Code and Copilot CLI install it from the hoaj marketplace in hoaj/plugins."
+    "description": "site-cli-creator for Cursor. The hoaj marketplace in hoaj/agent-marketplace lists it for every agent host."
   },
   "plugins": [
     {
