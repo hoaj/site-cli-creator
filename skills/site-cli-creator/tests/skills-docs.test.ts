@@ -328,6 +328,14 @@ describe("SPEC behaviours in the skills", () => {
     expect(row).toContain("a newline in the text is a space, even in `<pre>`");
   });
 
+  test("contracts.md and call.ts say when a write that got a sign-in page is told to run again (#152)", () => {
+    const hosts = read(join(GEN, "reference/contracts.md")).split("\n").find((l) => l.startsWith("- `startUrl`:")) ?? "";
+    for (const s of ["Without `refresh`", "already signed in or tried to renew", "the renewal does not succeed", "`next` names `login`"]) expect(hosts).toContain(s);
+    const call = read(join(GEN, "starter/skill/cli/src/runtime/call.ts"));
+    expect(call).toContain("// | login: 401/403, or a read's redirect to a login host ");
+    expect(call).toContain("// | login: a read's redirect to a login.paths entry, or its 2xx HTML answer showing login.signedOutSelector ");
+  });
+
   test("session row says auth none never exits 4", () => {
     expect(read(join(GEN, "starter/skill/SKILL.md"))).toMatch(/\| 4 \| session \|.*only skills with `login`/);
   });
