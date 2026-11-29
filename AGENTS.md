@@ -12,7 +12,7 @@ Use the glossary's words exactly: **Task, Capture, Operation, Contract, Effect, 
 | `skills/site-cli-creator-feedback/` | Files generator problems as issues here |
 | `.claude/skills/improve-site-cli-creator/` | The maintainer skill for changing the generator; never ships (Claude Code loads `.claude/` only from the project you work in) |
 | `SPEC.md`, `ARCHITECTURE.md` | What the generator does and why (SPEC wins on any conflict); the implementation contract (interfaces, flags, file layout) |
-| `.claude-plugin/`, `.cursor-plugin/`, `.github/plugin/` | The plugin's manifests; `.cursor-plugin/marketplace.json` is this repo's own marketplace for Cursor. The `hoaj` marketplace, in hoaj/agent-marketplace, lists the plugin for every agent host |
+| `.claude-plugin/`, `.cursor-plugin/`, `.github/plugin/` | The plugin's manifests; `.cursor-plugin/marketplace.json` is this repo's own marketplace for Cursor. The `hoaj` marketplace, in hoaj/agent-marketplace, lists the plugin |
 | `docs/agents/` | Issue tracker, triage labels and domain-doc conventions |
 
 ## What to reach for
@@ -38,7 +38,7 @@ Bun 1.4.3 (as CI), then `bun install --frozen-lockfile` at the root. The green g
 
 ## Pull requests
 
-You have the maintainer's standing yes to merge: review and merge every PR you open in this repo yourself. This is the merge procedure; the `improve-site-cli-creator` skill points here.
+In Claude Code, you have the maintainer's standing yes to merge: review and merge every PR you open in this repo yourself. In any other agent you don't: open the PR and stop. This is the merge procedure; the `improve-site-cli-creator` skill points here.
 
 1. **Wait for green:** wait for the PR's checks. When its changed files all fall outside the `paths:` filter of `.github/workflows/site-cli-creator.yml`, CI never runs and there is nothing to wait for. Check that against the filter, never from an empty `gh pr checks`.
 2. **Review:** one round, `/code-review medium <pr>`. There is no second round. Note the head it ran on (`git rev-parse HEAD`): the reviewed commit, which steps 3.3 and 5 name.
