@@ -208,11 +208,15 @@ export function planIssues(s: Skill, o: Outcome, open: Issue[], runUrl: string |
     const blocked = o.kind === "blocked"
       ? ` The site refuses requests from the CI runner (a bot wall or a blocked address), which no Contract change fixes: set \`dailyCheck: false\` in \`skills/${s.skill}/cli/src/site.ts\` to leave the skill out, or try \`transport: "browser"\` there if Chrome gets through.`
       : "";
+    // Its check would pass locally: only the CI session is wrong, and `detail` says how (names, never a value).
+    const what = o.kind === "secret"
+      ? `The daily check of \`${s.plugin}\` ${s.version}, skill \`${s.skill}\`, has no session to run with: ${o.detail} (README: Daily drift check).`
+      : `The daily \`check\` of \`${s.plugin}\` ${s.version}, skill \`${s.skill}\`, failed with kind \`${o.kind}\` instead of passing or reporting Drift.${blocked} Run it locally (\`skills/${s.skill}/bin/${s.skill} check\`) to see the envelope.`;
     return [{
       title,
       labels: ["bug"],
       existing: standing(title),
-      body: `The daily \`check\` of \`${s.plugin}\` ${s.version}, skill \`${s.skill}\`, failed with kind \`${o.kind}\` instead of passing or reporting Drift.${blocked} Run it locally (\`skills/${s.skill}/bin/${s.skill} check\`) to see the envelope. Filed by the daily drift check.${run}`,
+      body: `${what} Filed by the daily drift check.${run}`,
     }];
   }
   if (o.result === "session") {
@@ -281,7 +285,7 @@ export function checkSkill(s: Skill, secrets: Record<string, string>, exec: Exec
     if (secrets[secretName(s)]?.trim()) return { result: "error", detail: `the secret ${secretName(s)} holds no session.json (raw JSON or base64)`, drifts: [], kind: "secret" };
     // Actions passes a secret that is not set as "": a variable that is not there is one drift-check.yml does not pass.
     if (env.GITHUB_ACTIONS === "true" && env[secretName(s)] === undefined) {
-      return { result: "error", detail: `drift-check.yml does not pass the skill's session: add \`${secretLine(secretName(s))}\` to the check step's env`, drifts: [], kind: "secret" };
+      return { result: "error", detail: `drift-check.yml does not pass the skill's session: add \`${secretLine(secretName(s))}\` (and \`${secretLine(accountName(s))}\`) to the check step's env`, drifts: [], kind: "secret" };
     }
     return { result: "no-session", detail: `skipped: no ${secretName(s)} secret`, drifts: [] };
   }

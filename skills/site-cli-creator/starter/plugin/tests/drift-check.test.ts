@@ -154,6 +154,12 @@ describe("planIssues", () => {
     expect(p!.body).toContain("dailyCheck: false");
   });
 
+  test("a secret the workflow does not pass, or one with no session in it, is said in the issue itself", () => {
+    const [issue] = planIssues(SKILL, { result: "error", detail: "drift-check.yml does not pass the skill's session", drifts: [], kind: "secret" }, [], undefined, [], "acme/shop-plugin");
+    expect(issue!.body).toContain("drift-check.yml does not pass the skill's session");
+    expect(issue!.body).not.toContain("Run it locally");
+  });
+
   test("ok, network, no-session and install file nothing", () => {
     for (const result of ["ok", "network", "no-session", "install", "off"] as const) {
       expect(planIssues(SKILL, { result, detail: "", drifts: [] }, [], undefined, [], "acme/shop-plugin")).toEqual([]);
