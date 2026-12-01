@@ -15,8 +15,8 @@
 //
 // A skill whose site.ts says `dailyCheck: false` (the maintainer's answer when add-skill asked) is left out.
 // A login skill is checked only when the secret SESSION_<PLUGIN>_<SKILL> holds its session.json
-// (raw JSON or base64); the workflow passes all secrets as SECRETS_JSON. Without it the skill is
-// skipped with a notice. The check's output carries shapes and type names only, never site values,
+// (raw JSON or base64); the workflow passes it by name, with ACCOUNT_<PLUGIN>_<SKILL>. Without it the skill is
+// skipped with a notice, and one the workflow does not pass is an error. The check's output carries shapes and type names only, never site values,
 // and this script prints none of it beyond the Fingerprints and type-only diffs the issues hold.
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -31,7 +31,7 @@ export type Drift = { operation: string; fingerprint: string; diff: unknown[] };
 /** `unfiled`: Drift entries with no Fingerprint to file under (they turn the run red). */
 export type Outcome = { result: Result; detail: string; drifts: Drift[]; kind?: string; unfiled?: number };
 export type Issue = { number: number; title: string; state: "OPEN" | "CLOSED"; closedAt?: string; labels?: { name: string }[] };
-/** `isolated`: the child sees none of this job's secrets (SECRETS_JSON, SESSION_*, GH_TOKEN, GITHUB_TOKEN). */
+/** `isolated`: the child sees none of this job's secrets (SESSION_*, ACCOUNT_*, GH_TOKEN, GITHUB_TOKEN, and SECRETS_JSON, which older workflows set). */
 export type Exec = (cmd: string[], opts?: { cwd?: string; env?: Record<string, string>; stdin?: string; timeoutMs?: number; isolated?: boolean }) => { code: number; stdout: string; stderr: string };
 
 /** Every CLI skill of the plugin: a skills/<skill>/ folder with install.sh and cli/src/site.ts (not the Feedback or Deploy skill). */
@@ -67,6 +67,9 @@ export function secretName(s: Pick<Skill, "plugin" | "skill">): string {
 export function accountName(s: Pick<Skill, "plugin" | "skill">): string {
   return secretName(s).replace(/^SESSION_/, "ACCOUNT_");
 }
+
+/** The line that passes a secret to the check step, under its own name. */
+export const secretLine = (name: string) => `${name}: \${{ secrets.${name} }}`;
 
 /** session.json text from a secret holding the raw JSON or its base64. Null when it is neither. */
 export function sessionText(secret: string | undefined): string | null {
@@ -276,6 +279,10 @@ export function checkSkill(s: Skill, secrets: Record<string, string>, exec: Exec
   if (s.auth === "login" && !sessionText(secrets[secretName(s)])) {
     // Set but not session.json (a path, a truncated paste): never mistaken for a skill nobody set up yet.
     if (secrets[secretName(s)]?.trim()) return { result: "error", detail: `the secret ${secretName(s)} holds no session.json (raw JSON or base64)`, drifts: [], kind: "secret" };
+    // Actions passes a secret that is not set as "": a variable that is not there is one drift-check.yml does not pass.
+    if (env.GITHUB_ACTIONS === "true" && env[secretName(s)] === undefined) {
+      return { result: "error", detail: `drift-check.yml does not pass the skill's session: add \`${secretLine(secretName(s))}\` to the check step's env`, drifts: [], kind: "secret" };
+    }
     return { result: "no-session", detail: `skipped: no ${secretName(s)} secret`, drifts: [] };
   }
   // install.sh falls back to `gh release download` for a private repo: it gets the job's read-only token, the
@@ -341,12 +348,7 @@ export function main(argv: string[], exec: Exec = realExec, env: Record<string, 
   const repo = flag(argv, "--repo") ?? env.GITHUB_REPOSITORY ?? "__REPO__";
   const runUrl = flag(argv, "--run-url");
   const dryRun = argv.includes("--dry-run");
-  let secrets: Record<string, string> = {};
-  try {
-    secrets = JSON.parse(env.SECRETS_JSON || "{}");
-  } catch {
-    console.error("SECRETS_JSON is not JSON; checking without sessions");
-  }
+  const secrets: Record<string, string> = {};
   for (const [k, v] of Object.entries(env)) if ((k.startsWith("SESSION_") || k.startsWith("ACCOUNT_")) && v) secrets[k] = v;
 
   const summary: string[] = ["| Skill | Version | Result | Detail | Issues |", "|---|---|---|---|---|"];

@@ -250,6 +250,38 @@ describe("upgrade, a CLI skill with Starter code newer than the plugin's", () =>
     expect(result.out.newerBases).toEqual({});
   }, 60_000);
 
+  test("the daily drift check stops passing every secret, and passes each login skill's by name (#184)", () => {
+    const past = join(work, "to-json");
+    const old = join(past, OLD);
+    cpSync(REAL_STARTER, old, { recursive: true, filter: (src) => !src.split(sep).includes("node_modules") });
+    const starterWorkflow = join(old, "plugin/.github/workflows/__PREFIX__drift-check.yml");
+    writeFileSync(starterWorkflow, read(starterWorkflow).replace(/^ +# CI sessions:.*$/m, "          SECRETS_JSON: ${{ toJSON(secrets) }}"));
+    const dir = makePlugin({ dir: join(work, "wired") }, old);
+    setGeneratedWith(dir, OLD);
+    initRepo(dir);
+    const workflow = join(dir, ".github/workflows/drift-check.yml");
+    expect(read(workflow)).toContain("toJSON(secrets) }}");
+    const result = run(UPGRADE, ["--dir", dir, "--starters", past], REAL_STARTER);
+    expect(result.code).toBe(0);
+    expect(result.out.updated).toContain(".github/workflows/drift-check.yml");
+    expect(read(workflow)).not.toContain("toJSON(secrets) }}");
+    expect(read(workflow)).toBe(read(join(makePlugin({ dir: join(work, "wired-fresh") }, REAL_STARTER), ".github/workflows/drift-check.yml")));
+    expect(read(workflow)).toContain("SESSION_DEMO_BANK: ${{ secrets.SESSION_DEMO_BANK }}");
+  }, 60_000);
+
+  test("a drift-check workflow add-skill wrote a login skill's lines into is not an edited file (#184)", () => {
+    const past = join(work, "wired-past");
+    const old = join(past, OLD);
+    cpSync(REAL_STARTER, old, { recursive: true, filter: (src) => !src.split(sep).includes("node_modules") });
+    edit(join(old, "plugin/.github/workflows/__PREFIX__drift-check.yml"), "timeout-minutes:", "timeout-minutes: 1 #");
+    const dir = makePlugin({ dir: join(work, "wired-old") }, old);
+    setGeneratedWith(dir, OLD);
+    initRepo(dir);
+    const result = run(UPGRADE, ["--dir", dir, "--starters", past], REAL_STARTER);
+    expect(result.out.updated).toContain(".github/workflows/drift-check.yml");
+    expect(read(join(dir, ".github/workflows/drift-check.yml"))).toContain("SESSION_DEMO_BANK: ${{ secrets.SESSION_DEMO_BANK }}");
+  }, 60_000);
+
   test("add-skill records the Starter version it copied when it is not the plugin's generatedWith", () => {
     const dir = makePlugin({ dir: join(work, "record") }, base);
     setGeneratedWith(dir, OLD);

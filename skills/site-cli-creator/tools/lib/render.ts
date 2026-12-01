@@ -1,7 +1,8 @@
 // How the Starter code becomes a plugin's files: shared by new and add-skill, which write a plugin,
 // and by upgrade, which renders two Starter versions the same way to merge between them (SPEC §5).
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
+import { accountName, secretLine, secretName } from "../../starter/plugin/scripts/drift-check";
 import { fail } from "./output";
 import { setPackageVersion, setSiteVersion, setSkillMdVersion } from "./scaffold";
 import { copyTemplate, type Layout, type Tokens } from "./template";
@@ -41,6 +42,29 @@ export function copyPluginStarter(starter: string, root: string, dir: string, to
     if (existsSync(skillMd)) setSkillMdVersion(skillMd, version);
   }
   return files;
+}
+
+/** The line in drift-check.yml below which each login skill's secrets are passed, one line each. */
+const CI_SESSIONS = /^( *)# CI sessions:.*\n((?: *(?:SESSION|ACCOUNT)_\w+: .*\n)*)/m;
+
+/** The lines that pass a login skill's CI session, and its account, to the daily drift check. */
+export const sessionEnv = (plugin: string, skill: string): string[] => [accountName, secretName].map((name) => secretLine(name({ plugin, skill })));
+
+/**
+ * Passes the login skills' secrets to the daily drift check, keeping the lines that are there. False when the
+ * workflow has no CI_SESSIONS line to put them under; a repo without the workflow has nothing to pass them to.
+ */
+export function wireSessions(root: string, plugin: string, skills: string[]): boolean {
+  const path = join(root, WORKFLOWS, DRIFT_CHECK.workflow.replace("__PREFIX__", ""));
+  if (skills.length === 0 || !existsSync(path)) return true;
+  const text = readFileSync(path, "utf8");
+  const found = CI_SESSIONS.exec(text);
+  if (!found) return false;
+  const [block, indent, lines] = found as unknown as [string, string, string];
+  const all = new Set([...lines.split("\n").map((l) => l.trim()).filter(Boolean), ...skills.flatMap((s) => sessionEnv(plugin, s))]);
+  const marker = block.slice(0, block.length - lines.length);
+  writeFileSync(path, text.replace(block, () => marker + [...all].sort().map((l) => `${indent}${l}\n`).join("")));
+  return true;
 }
 
 /**

@@ -3,7 +3,8 @@
 # Fingerprint and labelled drift, as the Feedback skill files it, so `fix` picks it up and a user's
 # report of the same Drift lands on the same issue; a failing check opens a bug, an expired CI
 # session a ci-session issue. A login skill is checked only with its session in the secret
-# SESSION_<PLUGIN>_<SKILL> (README: Daily drift check); without it the skill is skipped with a notice.
+# SESSION_<PLUGIN>_<SKILL>, which the check step passes by name (README: Daily drift check); without it the
+# skill is skipped with a notice.
 # Only for a plugin in its own repo: a shared repo of plugins schedules its own check.
 name: __PREFIX__drift-check
 
@@ -45,7 +46,9 @@ jobs:
       - name: Check every CLI skill
         env:
           GH_TOKEN: ${{ github.token }}
-          SECRETS_JSON: ${{ toJSON(secrets) }}
+          # Each login skill's secrets go in by name. Never all of them (toJSON of secrets): GitHub holds a run that
+          # hands a job every secret until someone approves it, so the check never ran (site-cli-creator#184).
+          # CI sessions: add-skill and upgrade write a login skill's two lines below this one.
           SITE_CLI_CHROME: /usr/bin/google-chrome
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         # xvfb-run: a skill with browserWindow: true opens a Chrome window, which needs a display.

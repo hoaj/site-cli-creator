@@ -10,6 +10,9 @@ import { cleanEnv, runTool, toolPath, type ToolResult } from "./tool";
 
 const NEW = toolPath("new");
 const ADD_SKILL = toolPath("add-skill");
+
+/** The secrets a drift-check workflow passes to the check, by name. */
+const sessionLines = (workflow: string) => [...workflow.matchAll(/^ +((?:SESSION|ACCOUNT)_\w+: .*)$/gm)].map((m) => m[1]);
 const REAL_STARTER = join(SKILL_ROOT, "starter");
 
 let work: string;
@@ -420,12 +423,38 @@ describe.skipIf(!realStarterReady)("against the real Starter code", () => {
       expect(driftCheck, name).toContain(`add ${name} ${label[1]} "${label[2]}"`);
     }
     expect(driftCheck).not.toMatch(/gh label create[^\n]*--force/);
+    // GitHub holds a run that hands a job every secret for approval, so the check never ran (#184): each login skill's by name.
+    expect(driftCheck).not.toMatch(/\$\{\{\s*toJSON\(secrets\)/);
+    expect(sessionLines(driftCheck)).toEqual(["ACCOUNT_SHOP_SHOP: ${{ secrets.ACCOUNT_SHOP_SHOP }}", "SESSION_SHOP_SHOP: ${{ secrets.SESSION_SHOP_SHOP }}"]);
     expect(readFileSync(join(dir, "README.md"), "utf8")).toContain("gh secret set SESSION_<PLUGIN>_<SKILL> --repo acme/shop-plugin");
     expect(findTokens(dir)).toEqual([]);
     expect(readFileSync(join(dir, "skills/shop/Dockerfile"), "utf8")).toContain("/out/shop");
     const deploy = readFileSync(join(dir, "skills/shop-deploy/SKILL.md"), "utf8");
     expect(deploy).toContain("name: shop-deploy");
     expect(deploy).toMatch(/^---\n[\s\S]*?\n---\n<!-- version: 0\.1\.0 -->\n/);
+  });
+
+  test("add-skill wires a login skill's session into the daily drift check, and says when it cannot (#184)", () => {
+    const dir = join(work, "wired");
+    const env = { STARTER_DIR: REAL_STARTER };
+    const add = (skill: string, auth: string) => run(ADD_SKILL, ["--dir", dir, "--skill", skill, "--origin", "https://www.shop.example", "--auth", auth, "--daily-check", "off"], env);
+    const workflow = join(dir, ".github/workflows/drift-check.yml");
+    expect(run(NEW, newArgs(dir, ["--no-labels"]), env).code).toBe(0);
+    expect(sessionLines(readFileSync(workflow, "utf8"))).toEqual([]);
+    // An auth none skill has no secret to pass; a login skill's are there whatever the answer, so turning the check on later works.
+    expect(add("open", "none").out.warnings).toBeUndefined();
+    expect(sessionLines(readFileSync(workflow, "utf8"))).toEqual([]);
+    expect(add("my-bank", "login").out.warnings).toBeUndefined();
+    expect(add("atm", "login").code).toBe(0);
+    const names = ["ACCOUNT_SHOP_ATM", "ACCOUNT_SHOP_MY_BANK", "SESSION_SHOP_ATM", "SESSION_SHOP_MY_BANK"];
+    expect(sessionLines(readFileSync(workflow, "utf8"))).toEqual(names.map((n) => `${n}: \${{ secrets.${n} }}`));
+    // A workflow from before 0.30.0, or one the maintainer changed there.
+    writeFileSync(workflow, readFileSync(workflow, "utf8").replace(/^ +# CI sessions:.*\n/m, ""));
+    const before = readFileSync(workflow, "utf8");
+    const late = add("late", "login");
+    expect(late.code).toBe(0);
+    expect(late.out.warnings).toEqual([expect.stringContaining("SESSION_SHOP_LATE: ${{ secrets.SESSION_SHOP_LATE }}")]);
+    expect(readFileSync(workflow, "utf8")).toBe(before);
   });
 
   test("the generated skill's runtime tests pass once the placeholders are filled", () => {

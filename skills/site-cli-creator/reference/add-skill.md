@@ -91,4 +91,4 @@ git add -A && git commit -m "add-skill: <skill>" && git push -u origin HEAD
 gh pr create --title "add-skill: <skill>" --body "<Tasks, Operations, check result>"
 ```
 
-Review and merge it: [merge.md](merge.md). For a plugin in its own repo, an `auth: login` skill with the daily check on and no CI session yet: tell the maintainer it is skipped until its session is stored as a secret (the README's "Daily drift check").
+Review and merge it: [merge.md](merge.md). For a plugin in its own repo, an `auth: login` skill with the daily check on and no CI session yet: tell the maintainer it is skipped until its session is stored as a secret (the README's "Daily drift check"). `add-skill.ts` wrote the two lines in `drift-check.yml` that pass it; when its output has `warnings` instead (a workflow from before generator 0.30.0), add the lines it names, in the same PR.

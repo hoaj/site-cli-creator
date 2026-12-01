@@ -9,7 +9,7 @@ import { dirname, join, relative, sep } from "node:path";
 import { MARKETPLACES, readJson } from "./manifests";
 import { fail } from "./output";
 import { generatedPath, layoutOf, pluginTokens, readGenerated, readManifest, SEMVER } from "./plugin-files";
-import { copyPluginStarter, copySkillStarter } from "./render";
+import { copyPluginStarter, copySkillStarter, wireSessions } from "./render";
 import { repoFromManifest } from "./scaffold";
 import { isBinary, layoutTokens, type Layout, type Tokens } from "./template";
 
@@ -129,6 +129,7 @@ export function renderStarter(starter: string, out: string, state: PluginState, 
   const tokens: Tokens = { ...state.tokens, GENERATOR_VERSION: generatorVersion };
   const dir = join(out, state.pluginDir);
   copyPluginStarter(starter, out, dir, tokens, state.layout, state.version);
+  wireSessions(out, state.plugin, state.layout === "standalone" ? state.skills.filter((s) => s.auth === "login").map((s) => s.name) : []);
   for (const skill of state.skills) {
     const skillTokens: Tokens = { ...tokens, SKILL: skill.name, ORIGIN: skill.origin, AUTH: skill.auth };
     copySkillStarter(join(starter, "skill"), join(dir, "skills", skill.name), skillTokens, state.layout, state.version);

@@ -184,6 +184,17 @@ describe("checkSkill", () => {
     expect(calls).toEqual([]);
   });
 
+  // The workflow passes each secret by name, an unset one as "": a variable that is not there at all was never passed.
+  test("in GitHub Actions, a login skill whose secret the workflow does not pass is an error, never skipped in silence (#184)", () => {
+    calls.length = 0;
+    const missing = checkSkill(SKILL, {}, exec({}), { GITHUB_ACTIONS: "true" });
+    expect(missing).toMatchObject({ result: "error", kind: "secret" });
+    expect(missing.detail).toContain("SESSION_SHOP_SHOP: ${{ secrets.SESSION_SHOP_SHOP }}");
+    expect(checkSkill(SKILL, {}, exec({}), { GITHUB_ACTIONS: "true", SESSION_SHOP_SHOP: "" }).result).toBe("no-session");
+    expect(checkSkill({ ...SKILL, dailyCheck: false }, {}, exec({}), { GITHUB_ACTIONS: "true" }).result).toBe("off");
+    expect(calls).toEqual([]);
+  });
+
   test("install.sh gets the job's read-only GH_TOKEN (a private repo's release needs gh); the check never does (review 1)", () => {
     const seen: { cmd: string[]; env?: Record<string, string> }[] = [];
     const tokenExec: Exec = (cmd, opts) => {

@@ -10,7 +10,7 @@ import { addSkillToManifests, readJson, writeJson } from "./lib/manifests";
 import { fail, runTool } from "./lib/output";
 import { generatorVersion, starterDir, toolCommand } from "./lib/paths";
 import { generatedPath, layoutOf, pluginTokens, readGenerated, readManifest } from "./lib/plugin-files";
-import { copySkillStarter } from "./lib/render";
+import { copySkillStarter, sessionEnv, wireSessions } from "./lib/render";
 import { parseOrigin, repoFromManifest, requireDir } from "./lib/scaffold";
 import { assertNoTokens, type Tokens } from "./lib/template";
 
@@ -80,6 +80,9 @@ await runTool(async () => {
     writeJson(genPath, { ...current, skills: { ...skills, [skill]: starterVersion } });
   }
 
+  const wired = values.auth !== "login" || layoutOf(repoPath) !== "standalone" || wireSessions(pluginDir, plugin, [skill]);
+  const unwired = `.github/workflows/drift-check.yml has no "# CI sessions:" line, so the daily check does not get this skill's session: add ${sessionEnv(plugin, skill).map((l) => `\`${l}\``).join(" and ")} to its check step's env, or run upgrade`;
+
   return {
     skillDir,
     plugin,
@@ -90,6 +93,7 @@ await runTool(async () => {
     version,
     files: files.sort(),
     manifests,
+    ...(wired ? {} : { warnings: [unwired] }),
     next: `${toolCommand("capture")} --skill-dir ${skillDir} --task <slug> --url <start>`,
   };
 });
