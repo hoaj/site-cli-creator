@@ -71,6 +71,16 @@ export type FixtureSite = {
   stop(): void;
 };
 
+/** Runs `body` with a drift switched on; normal behaviour is back afterwards, whatever it did. */
+export async function whileDrifted<T>(site: FixtureSite, drift: Drift, body: () => Promise<T>): Promise<T> {
+  site.setDrift(drift);
+  try {
+    return await body();
+  } finally {
+    site.setDrift(null);
+  }
+}
+
 const SESSION_COOKIE = "shop_sid";
 const HINT_COOKIE = "shop_hint";
 const CSRF_COOKIE = "csrf_token";

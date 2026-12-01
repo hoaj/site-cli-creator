@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { copyExpected, OPERATION_NAMES } from "../fixtures/expected/copy";
 import { ACCOUNT, INVOICES, newStore, NOTICES, SUBSCRIPTIONS, USER } from "../fixtures/site/data";
-import { startFixtureSite, type Drift, type FixtureSite } from "../fixtures/site/server";
+import { startFixtureSite, whileDrifted, type Drift, type FixtureSite } from "../fixtures/site/server";
 import { findChrome } from "../starter/skill/cli/src/runtime/chrome";
 import { generatorVersion, SKILL_ROOT } from "../tools/lib/paths";
 import { withFreePort } from "../starter/skill/cli/tests/helpers";
@@ -221,14 +221,7 @@ for (const auth of ["none", "login"] as const) {
       }
     }
 
-    const withDrift = async <T,>(drift: Drift, body: () => Promise<T>): Promise<T> => {
-      site.setDrift(drift);
-      try {
-        return await body();
-      } finally {
-        site.setDrift(null);
-      }
-    };
+    const withDrift = <T,>(drift: Drift, body: () => Promise<T>) => whileDrifted(site, drift, body);
 
     const writesSeen = () => site.requests().filter((r) => r.operationName === "addNote").length;
 
