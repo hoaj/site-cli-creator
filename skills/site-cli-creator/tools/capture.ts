@@ -12,8 +12,9 @@ import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { chromium, type BrowserContext, type Page, type Request } from "playwright-core";
+import type { BrowserContext, Page, Request } from "playwright-core";
 import { parseFlags, requireKebab } from "./lib/args";
+import { captureHints } from "./lib/capture-hints";
 import { writeJson } from "./lib/manifests";
 import { fail, firstLine, progress, runTool } from "./lib/output";
 import { toolCommand } from "./lib/paths";
@@ -91,6 +92,8 @@ async function siteHints(skillDir: string): Promise<SiteHints> {
 }
 
 async function launch(profile: string, headless: boolean): Promise<BrowserContext> {
+  // Loaded only here: --help and a bad flag need no Playwright.
+  const { chromium } = await import("playwright-core");
   mkdirSync(profile, { recursive: true, mode: 0o700 });
   const executablePath = process.env.SITE_CLI_CHROME;
   try {
@@ -214,9 +217,24 @@ function clearPreviousCapture(dir: string): void {
   for (const f of captureFiles(dir)) rmSync(join(dir, f));
 }
 
-await runTool(async () => {
+type Options = {
+  skillDir: string;
+  explore: boolean;
+  task: string;
+  startUrl: string;
+  script?: (page: Page) => Promise<void>;
+  origin: string;
+  loginHosts: string[];
+  write: boolean;
+  writeOp?: string;
+  allowRead: string[];
+  profile: string;
+  headless: boolean;
+};
+
+async function parseOptions(argv: string[]): Promise<Options> {
   const { values } = parseFlags(
-    process.argv.slice(2),
+    argv,
     {
       "skill-dir": { type: "string", required: true, help: "the CLI skill's folder; the Capture goes to <skill-dir>/captures/<task>/" },
       task: { type: "string", help: "the Task's slug, kebab-case (subscription-show); required unless --explore" },
@@ -260,21 +278,54 @@ await runTool(async () => {
   const origin = values.origin ? parseOrigin(values.origin) : (site.origin ?? new URL(startUrl).origin);
   const loginHosts = [...site.loginHosts, ...values["login-host"]].map(loginHostName);
   if (values["write-op"] && !values.write) fail("--write-op needs --write");
-  const recorder = new CaptureRecorder({
+  return {
+    skillDir,
+    explore,
+    task,
+    startUrl,
+    script,
     origin,
     loginHosts,
-    allowWrite: values.write,
+    write: values.write,
     writeOp: values["write-op"],
     allowRead: values["allow-read"],
-  });
+    profile: resolve(values.profile ?? join(homedir(), ".site-cli-creator", "profile")),
+    headless: values.headless,
+  };
+}
 
-  const profile = resolve(values.profile ?? join(homedir(), ".site-cli-creator", "profile"));
-  const context = await launch(profile, values.headless);
+/** Whether a request is a tab's own page load, not a frame's. */
+function isPageLoad(req: Request): boolean {
+  try {
+    return req.isNavigationRequest() && req.frame() === req.frame().page().mainFrame();
+  } catch {
+    return false; // a service worker's request has no frame
+  }
+}
 
+/** The tab's page the request was sent from; a page load belongs to the page it loads. */
+function pageUrl(req: Request): string | undefined {
+  if (isPageLoad(req)) return req.url();
+  try {
+    return req.frame().page().url();
+  } catch {
+    return undefined; // a service worker's request has no frame
+  }
+}
+
+type Recording = {
+  loadLog: LoadLog;
+  /** Hosts a write was aborted on that may be sign-in hosts (recorder.signInSuspect), each named on stderr once. */
+  suspects: ReadonlySet<string>;
+  /** Waits for the requests still under way, up to SETTLE_MS, and records nothing more after that. */
+  settle(): Promise<void>;
+};
+
+/** Sends every request the context makes through the recorder, aborting the writes it refuses. */
+async function attachRecorder(context: BrowserContext, recorder: CaptureRecorder): Promise<Recording> {
   const plans = new WeakMap<Request, Planned | null>();
   /** Paths of server actions already explained on stderr. */
   const hintedActions = new Set<string>();
-  /** Hosts a write was aborted on that may be sign-in hosts (recorder.signInSuspect), each named on stderr once. */
   const suspects = new Set<string>();
   const aborted = new WeakSet<Request>();
   const pending = new Set<Promise<void>>();
@@ -321,23 +372,6 @@ await runTool(async () => {
       );
     }
   });
-  const isPageLoad = (req: Request): boolean => {
-    try {
-      return req.isNavigationRequest() && req.frame() === req.frame().page().mainFrame();
-    } catch {
-      return false; // a service worker's request has no frame
-    }
-  };
-  /** The tab's page the request was sent from; a page load belongs to the page it loads. */
-  function pageUrl(req: Request): string | undefined {
-    if (isPageLoad(req)) return req.url();
-    try {
-      return req.frame().page().url();
-    } catch {
-      return undefined; // a service worker's request has no frame
-    }
-  }
-
   context.on("request", (req) => {
     // Here, not in the route handler: a page load that follows a redirect (a site handing sign-in to its
     // login host) never reaches the route handler, and a write aborted there later is a sign-in suspect.
@@ -401,8 +435,25 @@ await runTool(async () => {
     }),
   );
 
-  const page = context.pages()[0] ?? (await context.newPage());
-  const stop = watchStop(context, page, (url) => recorder.inScope(url), !script);
+  return {
+    loadLog,
+    suspects,
+    async settle() {
+      // fetch() resolves on headers, so a script can end before its bodies arrive.
+      const deadline = Date.now() + SETTLE_MS;
+      while ((inflight.size > 0 || pending.size > 0) && Date.now() < deadline) await Bun.sleep(50);
+      open = false;
+      for (const req of inflight) {
+        const plan = planOf(req);
+        if (plan) recorder.record(plan, { headers: req.headers() });
+      }
+      await loadLog.settle();
+    },
+  };
+}
+
+/** Opens the start page and waits for the Capture's end: the script resolving, or what watchStop saw. */
+async function drive(page: Page, stop: Stop, { startUrl, script, explore }: Options): Promise<{ stoppedBy: string; scriptError?: Error }> {
   let scriptError: Error | undefined;
   let stoppedBy: string;
   try {
@@ -433,33 +484,38 @@ await runTool(async () => {
     progress(`${what}, then close the Task window or press Enter here. Capture pid ${process.pid}: kill -INT ${process.pid} stops it cleanly too.`);
     stoppedBy = await stop.reason;
   }
+  return { stoppedBy, scriptError };
+}
+
+await runTool(async () => {
+  const options = await parseOptions(process.argv.slice(2));
+  const { skillDir, explore, task, startUrl, origin, loginHosts } = options;
+  const recorder = new CaptureRecorder({ origin, loginHosts, allowWrite: options.write, writeOp: options.writeOp, allowRead: options.allowRead });
+  const context = await launch(options.profile, options.headless);
+  const recording = await attachRecorder(context, recorder);
+  const page = context.pages()[0] ?? (await context.newPage());
+  const stop = watchStop(context, page, (url) => recorder.inScope(url), !options.script);
+  const { stoppedBy, scriptError } = await drive(page, stop, options);
   stop.dispose();
   // Windows on other sites still open when the last one on the site closed (a shop the page opened): closed with the browser.
   const closedWindows = stoppedBy === "task window closed" ? context.pages().filter((p) => !p.isClosed()).length : 0;
   if (closedWindows) progress(`closing ${closedWindows} other window${closedWindows === 1 ? "" : "s"} still open`);
 
-  // fetch() resolves on headers, so a script can end before its bodies arrive.
-  const deadline = Date.now() + SETTLE_MS;
-  while ((inflight.size > 0 || pending.size > 0) && Date.now() < deadline) await Bun.sleep(50);
-  open = false;
-  for (const req of inflight) {
-    const plan = planOf(req);
-    if (plan) recorder.record(plan, { headers: req.headers() });
-  }
-  await loadLog.settle();
+  await recording.settle();
   await context.close().catch(() => {});
   process.stdin.pause();
 
   const operations = recorder.operations();
   const dir = join(skillDir, "captures", task);
   // A sign-in stalled on an aborted write often ends in a failed --script: say which flag to try in the error too.
-  const suspectNote = suspects.size
-    ? ` A write was aborted on ${[...suspects].sort().join(", ")}, which the sign-in may go through: if signing in stalled, capture again with ${[...suspects].sort().map((h) => `--login-host ${h}`).join(" ")}.`
+  const suspects = [...recording.suspects].sort();
+  const suspectNote = suspects.length
+    ? ` A write was aborted on ${suspects.join(", ")}, which the sign-in may go through: if signing in stalled, capture again with ${suspects.map((h) => `--login-host ${h}`).join(" ")}.`
     : "";
-  const refusal = loadLog.refusal();
+  const refusal = recording.loadLog.refusal();
   // A refused Capture never replaces an earlier Capture of the Task (#158): it keeps it and fails.
   const kept = refusal !== undefined && captureFiles(dir).length > 0;
-  const refused = refusal ? refusedPage(refusal, values.headless, kept) : undefined;
+  const refused = refusal ? refusedPage(refusal, options.headless, kept) : undefined;
   const refusedNote = refused ? ` ${refused}` : "";
   const why = scriptError ? `--script failed: ${firstLine(scriptError.message)}; ` : "";
   if (operations.length === 0) fail(`${why}no calls to ${origin} were recorded, so ${dir} was left as it was.${suspectNote}${refusedNote}`);
@@ -489,7 +545,7 @@ await runTool(async () => {
     task,
     ...(explore ? { explore: true } : {}),
     startPath: recorder.redactValues(redactPath(new URL(startUrl).pathname)),
-    write: values.write,
+    write: options.write,
     ...(recorder.wrote ? { wrote: recorder.wrote } : {}),
     ...(signInHosts.length ? { loginHosts: signInHosts } : {}),
     ...(pages ? { pages } : {}),
@@ -499,52 +555,18 @@ await runTool(async () => {
 
   if (scriptError) fail(`--script failed: ${firstLine(scriptError.message)} (shapes so far written to ${dir}).${suspectNote}${refusedNote}`);
   const blockedElsewhere = [...recorder.blockedElsewhere].sort();
-  const hints: string[] = [];
-  if (refused) hints.push(refused);
-  if (values.write && !recorder.wrote) {
-    hints.push(
-      "No write went through: none came after a click, key press or submit" +
-        (values["write-op"] ? ` and matched --write-op ${values["write-op"]}` : "") +
-        ". Check the aborted writes below and capture again (with --write-op <operation> to name the Task's write).",
-    );
-  }
-  if (operations.some((op) => op.effectUnknown && !op.serverAction)) {
-    hints.push("effectUnknown: a persisted GraphQL query (hash only) was treated as a write and aborted. If it only reads, capture again with --allow-read <operationName>.");
-  }
-  if (operations.some((op) => op.serverAction || op.rsc)) {
-    hints.push(
-      "Next.js: serverAction (a POST with a next-action header) and rsc (a text/x-component stream) are never Operations. If an aborted server action broke the page, capture again with --allow-read <its path>. Look for the JSON /api route the page also calls (reference/add-task.md, Next.js sites).",
-    );
-  }
-  // A site whose data arrives in no JSON call (#102): say where it is instead of leaving only page loads to drop.
-  const data = operations.filter((op) => !op.loginFlow && !op.serverAction && !op.rsc);
-  const plainJson = data.some((op) => !op.html && op.responses.some((r) => r.status >= 200 && r.status < 300 && r.body.kind === "json"));
-  if (!plainJson && data.some((op) => op.html)) {
-    hints.push(
-      "No call answered plain JSON, and some answered HTML (html: true): the data is in the HTML. Keep the page load or fragment that holds it as an HTML Operation, whose Contract picks values with CSS selectors from the shape file's outline (reference/contracts.md, HTML Operations).",
-    );
-  }
-  const declared = new Set(loginHosts);
-  const undeclared = signInHosts.filter((h) => !declared.has(h));
-  if (undeclared.length > 0) {
-    hints.push(
-      `Sign-in went through ${undeclared.join(", ")} (loginHosts): add ${undeclared.length === 1 ? "it" : "them"} to site.ts login.hosts (host names, no port), or pass ${undeclared.map((h) => `--login-host ${h}`).join(" ")} until then. Leave out a host that only served a token to the site's own pages.`,
-    );
-  }
-  const suspected = [...suspects].filter((h) => !undeclared.includes(h)).sort();
-  if (suspected.length > 0) {
-    hints.push(
-      `A write was aborted on ${suspected.join(", ")}, where a tab loaded a page or that is named like a sign-in host. If signing in stalled there, capture again with ${suspected.map((h) => `--login-host ${h}`).join(" ")} and add ${suspected.length === 1 ? "it" : "them"} to site.ts login.hosts.`,
-    );
-  }
-  if (blockedElsewhere.length > 0) {
-    hints.push("Writes to hosts outside the recorded scope were aborted (blockedElsewhere). A sign-in host among them: add --login-host <host>. The site's own API: pass --origin <url>.");
-  }
-  if (explore) {
-    hints.push(
-      "Explore: propose a Task per page (or per group of calls) from pages, let the user pick, then copy each chosen read Task's Operations into its own Capture with split-capture.ts (reference/explore.md). A write Task still needs its own Capture: capture.ts --task <slug> --write.",
-    );
-  }
+  const hints = captureHints({
+    refused,
+    write: options.write,
+    writeOp: options.writeOp,
+    wrote: recorder.wrote,
+    operations,
+    loginHosts,
+    signInHosts,
+    suspects,
+    blockedElsewhere,
+    explore,
+  });
   return {
     task,
     ...(explore ? { explore: true } : {}),
