@@ -1,8 +1,8 @@
 # Mode: upgrade
 
-Brings a plugin's Starter code (runtime, `install.sh`, `build.ts`, workflows, scripts, Feedback and Deploy skills) up to this generator's version, as a PR the maintainer merges. Use it when the maintainer asks for it, or when a Starter code fix or feature they want (such as the daily drift check, `.github/workflows/drift-check.yml`) came after the plugin was made: `generated.json`'s `generatedWith` is older than this generator's version (`.claude-plugin/plugin.json` two levels above `<gen>`). The site's own code (`site.ts`, `registry.ts`, `operations/`, `commands/`, `lib/`, `captures/`) is never touched, except the `generatedWith` line in each `site.ts`, which the tool moves to the new version.
+Brings a plugin's Starter code (runtime, `install.sh`, `build.ts`, workflows, scripts, Feedback and Deploy skills) up to this generator's version, as a PR. Use it when the maintainer asks for it, or when a Starter code fix or feature they want (such as the daily drift check, `.github/workflows/drift-check.yml`) came after the plugin was made: `generated.json`'s `generatedWith` is older than this generator's version (`.claude-plugin/plugin.json` two levels above `<gen>`). The site's own code (`site.ts`, `registry.ts`, `operations/`, `commands/`, `lib/`, `captures/`) is never touched, except the `generatedWith` line in each `site.ts`, which the tool moves to the new version.
 
-Done when the PR is open with a minor bump, no conflict marker is left, `bun test` and every skill's `check --writes` passed, and the body states each conflict decision. The maintainer merges; an upgrade never merges itself.
+Done when no conflict marker is left, `bun test` and every skill's `check --writes` passed, and the PR, with a minor bump and a body that states each conflict decision, is reviewed and merged ([merge.md](merge.md)).
 
 ## 1. Branch
 
@@ -94,4 +94,4 @@ A failure the upgrade caused is fixed in this branch. A `check` that fails becau
 - the `check` result per skill;
 - for a plugin in its own repo that just got `.github/workflows/drift-check.yml`: that it checks every CLI skill each morning, and that a login skill needs its CI session stored first (README: Daily drift check).
 
-Leave it for the maintainer to merge.
+Review and merge it: [merge.md](merge.md). Ask the maintainer about each file "Left for the maintainer" first.

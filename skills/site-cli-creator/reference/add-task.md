@@ -2,7 +2,7 @@
 
 Adds one command per Task to an existing CLI skill, reusing its Operations. Triggered by a `feature: <skill>: <Task>` issue or by the maintainer.
 
-Done when every Task is a command that returns the card's output from source, `check --writes` exits 0, and (outside `new` / `add-skill`) the PR is open with a minor bump.
+Done when every Task is a command that returns the card's output from source, `check --writes` exits 0, and (outside `new` / `add-skill`) the PR, with a minor bump, is reviewed and merged ([merge.md](merge.md)).
 
 ## 1. State the Tasks
 
@@ -139,4 +139,4 @@ gh pr create --title "add-task: <skill>: <noun> <verb>" --body "<the card, kept/
 Fixes #<n>"
 ```
 
-The maintainer merges.
+Review and merge it: [merge.md](merge.md).

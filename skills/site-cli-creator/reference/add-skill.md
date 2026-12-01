@@ -2,7 +2,7 @@
 
 Adds `skills/<skill>/` for one site with one login or none. Run it for a new site, or for the same site under a second kind of login (each login is its own CLI skill).
 
-Done when the skill's Tasks pass `check --writes`, and (outside `new`) the PR is open with a minor bump.
+Done when the skill's Tasks pass `check --writes`, and (outside `new`) the PR, with a minor bump, is reviewed and merged ([merge.md](merge.md)).
 
 ## 1. Ask
 
@@ -91,4 +91,4 @@ git add -A && git commit -m "add-skill: <skill>" && git push -u origin HEAD
 gh pr create --title "add-skill: <skill>" --body "<Tasks, Operations, check result>"
 ```
 
-The maintainer merges. For a plugin in its own repo, an `auth: login` skill with the daily check on and no CI session yet: tell the maintainer it is skipped until its session is stored as a secret (the README's "Daily drift check").
+Review and merge it: [merge.md](merge.md). For a plugin in its own repo, an `auth: login` skill with the daily check on and no CI session yet: tell the maintainer it is skipped until its session is stored as a secret (the README's "Daily drift check").
