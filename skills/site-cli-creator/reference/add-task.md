@@ -139,4 +139,4 @@ gh pr create --title "add-task: <skill>: <noun> <verb>" --body "<the card, kept/
 Fixes #<n>"
 ```
 
-The maintainer merges.
+Review and merge it: [merge.md](merge.md).
