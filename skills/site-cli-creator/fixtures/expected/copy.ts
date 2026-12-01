@@ -1,7 +1,8 @@
 // Copies the expected agent-written code for one auth mode into a generated
-// skill's cli/src/, filling the same placeholders add-skill fills.
+// skill's cli/src/, filling the same placeholders add-skill fills. login/ holds every
+// file; none/ holds only those that differ without a login.
 
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { loginOriginFor } from "../site/hosts";
 
@@ -45,16 +46,20 @@ export function fillTokens(text: string, tokens: ExpectedTokens): string {
 
 /** Writes site.ts, operations/*.ts and commands/*.ts into `srcDir`; returns the written paths relative to it. */
 export function copyExpected(auth: "login" | "none", srcDir: string, tokens: ExpectedTokens): string[] {
-  const from = join(EXPECTED_DIR, auth);
+  const base = join(EXPECTED_DIR, "login");
+  const source = (rel: string) => {
+    const own = join(EXPECTED_DIR, auth, rel);
+    return existsSync(own) ? own : join(base, rel);
+  };
   const written: string[] = [];
   const copy = (rel: string) => {
-    writeFileSync(join(srcDir, rel), fillTokens(readFileSync(join(from, rel), "utf8"), tokens));
+    writeFileSync(join(srcDir, rel), fillTokens(readFileSync(source(rel), "utf8"), tokens));
     written.push(rel);
   };
   copy("site.ts");
   for (const dir of ["operations", "commands"]) {
     mkdirSync(join(srcDir, dir), { recursive: true });
-    for (const file of readdirSync(join(from, dir)).filter((f) => f.endsWith(".ts")).sort()) copy(join(dir, file));
+    for (const file of readdirSync(join(base, dir)).filter((f) => f.endsWith(".ts")).sort()) copy(join(dir, file));
   }
   return written;
 }

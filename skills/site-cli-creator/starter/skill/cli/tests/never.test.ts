@@ -52,6 +52,16 @@ const anyOrderAction = defineOperation({
   response: z.unknown(),
 });
 
+/** A read whose built request a rule on /api/orders/secret forbids. */
+const forbiddenRead = defineOperation({
+  name: "GET /api/orders/:orderId",
+  effect: "read",
+  rest: { method: "GET", path: "/api/orders/:orderId" },
+  variables: z.object({ orderId: z.string() }),
+  response: z.unknown(),
+  needs: { orderId: { value: "secret" } },
+});
+
 const homes: Array<() => void> = [];
 afterEach(() => homes.splice(0).forEach((c) => c()));
 const home = () => {
@@ -338,14 +348,6 @@ describe("review round 1", () => {
 
   test("check keeps the Drift it found when a later read's built request is one site.never forbids", async () => {
     const drifting = defineOperation({ name: "GET /api/a", effect: "read", rest: { method: "GET", path: "/api/a" }, variables: z.object({}), response: z.object({ x: z.number() }) });
-    const forbiddenRead = defineOperation({
-      name: "GET /api/orders/:orderId",
-      effect: "read",
-      rest: { method: "GET", path: "/api/orders/:orderId" },
-      variables: z.object({ orderId: z.string() }),
-      response: z.unknown(),
-      needs: { orderId: { value: "secret" } },
-    });
     const s = makeSite({ never: [{ path: "/api/orders/secret", why: "w" }] });
     const f = fakeFetch(() => json({ x: "not a number" }));
     const e = await check(new Client(s, makeDeps(f.fetch, home()).deps), [drifting, forbiddenRead], {}).catch((x) => x);
@@ -516,14 +518,6 @@ describe("review round 1", () => {
   });
 
   test("review 2: check's own refusal gets the plain bug next, not the user's 'do it on the site'", async () => {
-    const forbiddenRead = defineOperation({
-      name: "GET /api/orders/:orderId",
-      effect: "read",
-      rest: { method: "GET", path: "/api/orders/:orderId" },
-      variables: z.object({ orderId: z.string() }),
-      response: z.unknown(),
-      needs: { orderId: { value: "secret" } },
-    });
     const app: App = { site: makeSite({ never: [{ path: "/api/orders/secret", why: "w" }] }), operations: [forbiddenRead], commands: [], deps: makeDeps(fakeFetch(() => json({})).fetch, home()).deps };
     const r = await run(["check"], app);
     expect(r.code).toBe(1);

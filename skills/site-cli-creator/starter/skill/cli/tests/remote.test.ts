@@ -13,7 +13,7 @@ import { hashPassword, remoteConfig, type RemoteConfig } from "../src/runtime/re
 import { OwnerProvider, OAuthStore } from "../src/runtime/owner-auth";
 import { serveHttp } from "../src/runtime/remote";
 import { saveSession } from "../src/runtime/session";
-import { CLAUDE_CB, authorizePage, fakeFetch, happySite, makeApp, makeDeps, makeSite, pkce, postLogin, register, tempHome, token, withFreePort } from "./helpers";
+import { CLAUDE_CB, authorizePage, codeOf, fakeFetch, happySite, makeApp, makeDeps, makeSite, mcpRequest, pkce, postLogin, register, requestIdOf, signInOwner, tempHome, textOf, token, withFreePort } from "./helpers";
 
 const PW = "correct horse battery";
 
@@ -43,44 +43,14 @@ async function startOn(port: number, opts: Start) {
   return { port, base: `http://127.0.0.1:${port}`, app, deps: d.deps, calls: f.calls, notes, server, config };
 }
 
-const requestIdOf = (html: string) => html.match(/name="request" value="([^"]+)"/)?.[1];
-
-function codeOf(html: string): { code: string; state: string | null } {
-  const raw = html.match(/http-equiv="refresh" content="0;url=([^"]+)"/)?.[1];
-  if (!raw) throw new Error(`no redirect in sign-in answer:\n${html}`);
-  const url = new URL(raw.replaceAll("&amp;", "&"));
-  return { code: url.searchParams.get("code")!, state: url.searchParams.get("state") };
-}
-
-/** The whole Server sign-in, as a client like claude.ai does it. */
+/** The whole Server sign-in with this server's password. */
 async function signIn(base: string, opts: { redirect?: string; password?: string } = {}) {
-  const redirect = opts.redirect ?? CLAUDE_CB;
-  const client = await (await register(base, redirect)).json();
-  const { verifier, challenge } = pkce();
-  const page = await (await authorizePage(base, client.client_id, challenge, { redirect })).text();
-  const done = await (await postLogin(base, requestIdOf(page)!, opts.password ?? PW)).text();
-  const { code, state } = codeOf(done);
+  const { client, tokens, state } = await signInOwner(base, opts.password ?? PW, opts.redirect);
   expect(state).toBe("st-1");
-  const res = await token(base, { grant_type: "authorization_code", code, code_verifier: verifier, client_id: client.client_id, redirect_uri: redirect, resource: `${base}/mcp` });
-  expect(res.status).toBe(200);
-  return { client, tokens: await res.json() };
+  return { client, tokens };
 }
 
-let rpcId = 1;
-async function mcp(base: string, accessToken: string | null, method: string, params?: unknown, headers: Record<string, string> = {}) {
-  return fetch(`${base}/mcp`, {
-    method: "POST",
-    headers: {
-      ...(accessToken && { authorization: `Bearer ${accessToken}` }),
-      "content-type": "application/json",
-      accept: "application/json, text/event-stream",
-      ...headers,
-    },
-    body: JSON.stringify({ jsonrpc: "2.0", id: rpcId++, method, ...(params !== undefined && { params }) }),
-  });
-}
-
-const textOf = (result: any) => JSON.parse(result.content[0].text);
+const mcp = (base: string, accessToken: string | null, method: string, params?: unknown, headers?: Record<string, string>) => fetch(`${base}/mcp`, mcpRequest(accessToken, method, params, headers));
 
 describe("remoteConfig", () => {
   test("needs an Owner password from the environment", () => {

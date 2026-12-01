@@ -4,10 +4,10 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { GENERATOR_ROOT, generatorVersion, SKILL_ROOT } from "../tools/lib/paths";
 import { commandsTable, helpCommands, registrySource, replaceCommandsBlock, setNeedsChrome } from "../tools/lib/regen";
+import { runTool, toolPath } from "./tool";
 
-const REGEN = join(SKILL_ROOT, "tools", "regen.ts");
-const NEW = join(SKILL_ROOT, "tools", "new.ts");
-const ADD_SKILL = join(SKILL_ROOT, "tools", "add-skill.ts");
+const NEW = toolPath("new");
+const ADD_SKILL = toolPath("add-skill");
 const REAL_STARTER = join(SKILL_ROOT, "starter");
 const EXPECTED = join(SKILL_ROOT, "fixtures", "expected", "copy.ts");
 
@@ -81,14 +81,7 @@ function fakeSkill(name: string, auth: "login" | "none", ops: Record<string, str
   return skill;
 }
 
-function regen(skillDir: string, env: Record<string, string> = {}) {
-  const proc = Bun.spawnSync([process.execPath, REGEN, "--skill-dir", skillDir], {
-    env: { ...process.env, ...env },
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  return { code: proc.exitCode, out: JSON.parse(proc.stdout.toString()), stderr: proc.stderr.toString() };
-}
+const regen = (skillDir: string, env: Record<string, string> = {}) => runTool(toolPath("regen"), ["--skill-dir", skillDir], env);
 
 beforeAll(() => {
   work = mkdtempSync(join(tmpdir(), "regen-test-"));
@@ -394,13 +387,12 @@ describe.skipIf(!realStarterReady)("against the real Starter code and the fixtur
   for (const auth of ["login", "none"] as const) {
     test(`auth ${auth}`, async () => {
       const plugin = join(work, `real-${auth}`);
-      const env = { ...process.env, STARTER_DIR: REAL_STARTER };
-      const spawn = (args: string[]) => {
-        const p = Bun.spawnSync([process.execPath, ...args], { env, stdout: "pipe", stderr: "pipe" });
-        expect(p.exitCode, p.stdout.toString() + p.stderr.toString()).toBe(0);
+      const spawn = (tool: string, args: string[]) => {
+        const r = runTool(tool, args, { STARTER_DIR: REAL_STARTER });
+        expect(r.code, JSON.stringify(r.out) + r.stderr).toBe(0);
       };
-      spawn([NEW, "--dir", plugin, "--plugin", "shop", "--repo", "acme/shop", "--description", "d", "--maintainer", "octo", "--no-labels", "--skip-checks"]);
-      spawn([ADD_SKILL, "--dir", plugin, "--skill", "shop", "--origin", "http://127.0.0.1:9", "--auth", auth, "--daily-check", "on"]);
+      spawn(NEW, ["--dir", plugin, "--plugin", "shop", "--repo", "acme/shop", "--description", "d", "--maintainer", "octo", "--no-labels", "--skip-checks"]);
+      spawn(ADD_SKILL, ["--dir", plugin, "--skill", "shop", "--origin", "http://127.0.0.1:9", "--auth", auth, "--daily-check", "on"]);
       const skill = join(plugin, "skills", "shop");
       symlinkSync(join(GENERATOR_ROOT, "node_modules"), join(skill, "cli", "node_modules"));
       const { copyExpected } = await import(EXPECTED);

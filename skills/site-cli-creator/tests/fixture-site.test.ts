@@ -15,7 +15,7 @@ import { extractHtml } from "../starter/skill/cli/src/runtime/html";
 import { ACCOUNT, INVOICES, NOTICES, USER } from "../fixtures/site/data";
 import { loginOriginFor } from "../fixtures/site/hosts";
 import { noticesPage } from "../fixtures/site/pages";
-import { DRIFTS, startFixtureSite, type Drift, type FixtureSite } from "../fixtures/site/server";
+import { DRIFTS, startFixtureSite, whileDrifted, type Drift, type FixtureSite } from "../fixtures/site/server";
 import { Client } from "../starter/skill/cli/src/runtime/call";
 import type { Site } from "../starter/skill/cli/src/runtime/site";
 
@@ -649,7 +649,7 @@ async function loadExpected(auth: "login" | "none", origin: string) {
   symlinkSync(join(PLUGIN_ROOT, "node_modules"), join(dir, "node_modules"));
   const src = join(dir, "src");
   mkdirSync(join(src, "runtime"), { recursive: true });
-  for (const name of ["site", "operation", "command"]) {
+  for (const name of ["site", "operation"]) {
     const fn = `define${name[0]!.toUpperCase()}${name.slice(1)}`;
     writeFileSync(join(src, "runtime", `${name}.ts`), `export const ${fn} = <T>(x: T): T => x;\n`);
   }
@@ -973,14 +973,7 @@ describe.skipIf(!HAS_CHROME)("expected code on the Starter runtime against the f
         throw new Error("expected a failure");
       };
 
-      const withDrift = async <T,>(drift: Drift, body: () => Promise<T>): Promise<T> => {
-        site.setDrift(drift);
-        try {
-          return await body();
-        } finally {
-          site.setDrift(null);
-        }
-      };
+      const withDrift = <T,>(drift: Drift, body: () => Promise<T>) => whileDrifted(site, drift, body);
 
       /** No value from the site may appear in a failure. */
       const valueFree = (f: Failure) => {
@@ -1115,7 +1108,14 @@ describe.skipIf(!HAS_CHROME)("expected code on the Starter runtime against the f
         const before = site.notes().length;
         const shape = await withDrift("write-shape", () => failure(rt.check(client(), ops, { op: "addNote" })));
         expect(shape.drifts!.map((d) => d.fingerprint)).toEqual([`${prefix}addNote:request:text:invalid_type`]);
-        const ui = await withDrift("ui-change", () => failure(rt.check(client(), ops, { op: "addNote" })));
+        // The form is gone for good: no need to wait check's 15 s for it (a page load keeps its time).
+        const impatient = async (page: Page) => {
+          page.setDefaultTimeout(1_500);
+          page.setDefaultNavigationTimeout(15_000);
+          await x.ops.addNote.trigger(page);
+        };
+        const uiOps = ops.map((op) => (op === x.ops.addNote ? { ...op, trigger: impatient } : op));
+        const ui = await withDrift("ui-change", () => failure(rt.check(client(), uiOps, { op: "addNote" })));
         expect(ui.kind).toBe("drift");
         expect(ui.drifts!.map((d) => d.fingerprint)).toEqual([`${prefix}addNote:trigger:getByLabel('Ny note'):TimeoutError`]);
         expect(site.notes().length).toBe(before);
@@ -1134,6 +1134,40 @@ describe.skipIf(!HAS_CHROME)("frontend in headless Chrome", () => {
   }, 60_000);
   afterAll(() => browser?.close());
 
+  type Mode = { auth: "login" | "none"; drift?: Drift };
+
+  /** One test's own site, with `drift` switched on if given, stopped when the test is done. */
+  const withSite = async ({ auth, drift }: Mode, body: (site: FixtureSite) => Promise<void>) => {
+    const site = startFixtureSite({ auth });
+    site.setDrift(drift ?? null);
+    try {
+      await body(site);
+    } finally {
+      site.stop();
+    }
+  };
+
+  /** withSite, with the expected code for that site. */
+  const withExpected = (mode: Mode, body: (site: FixtureSite, x: Awaited<ReturnType<typeof loadExpected>>) => Promise<void>) =>
+    withSite(mode, async (site) => {
+      const x = await loadExpected(mode.auth, site.url);
+      try {
+        await body(site, x);
+      } finally {
+        rmSync(x.dir, { recursive: true, force: true });
+      }
+    });
+
+  /** Adds a note in the page's form; the request that sent it. */
+  const submitNote = async (page: Page, text: string) => {
+    await page.getByLabel("Ny note").fill(text);
+    const [request] = await Promise.all([
+      page.waitForRequest((r) => r.url().endsWith("/graphql") && r.postDataJSON()?.operationName === "addNote"),
+      page.getByRole("button", { name: "Tilføj note" }).click(),
+    ]);
+    return request;
+  };
+
   const open = async (site: FixtureSite) => {
     const context = await browser.newContext();
     const page = await context.newPage();
@@ -1143,9 +1177,8 @@ describe.skipIf(!HAS_CHROME)("frontend in headless Chrome", () => {
   };
 
   for (const auth of ["none", "login"] as const) {
-    test(`loads account data and adds a note through the mutation (auth ${auth})`, async () => {
-      const site = startFixtureSite({ auth });
-      try {
+    test(`loads account data and adds a note through the mutation (auth ${auth})`, () =>
+      withSite({ auth }, async (site) => {
         const { context, page } = await open(site);
         expect(page.url()).toBe(`${site.url}/`);
         expect(await page.textContent("#account-name")).toBe(ACCOUNT.name);
@@ -1163,24 +1196,16 @@ describe.skipIf(!HAS_CHROME)("frontend in headless Chrome", () => {
           expect(paths).toContain("/api/me");
         }
 
-        await page.getByLabel("Ny note").fill("Ring efter kl. 17");
-        const [request] = await Promise.all([
-          page.waitForRequest((r) => r.url().endsWith("/graphql") && r.postDataJSON()?.operationName === "addNote"),
-          page.getByRole("button", { name: "Tilføj note" }).click(),
-        ]);
+        const request = await submitNote(page, "Ring efter kl. 17");
         expect(request.postDataJSON().variables).toEqual({ accountId: ACCOUNT.id, text: "Ring efter kl. 17" });
         await page.waitForSelector("#notes li:has-text('Ring efter kl. 17')");
         expect(site.notes().at(-1)!.text).toBe("Ring efter kl. 17");
         await context.close();
-      } finally {
-        site.stop();
-      }
-    }, 30_000);
+      }), 30_000);
 
     if (auth === "login") {
-      test("later page loads reuse the cached token; a revoked one is replaced by signing in again", async () => {
-        const site = startFixtureSite({ auth });
-        try {
+      test("later page loads reuse the cached token; a revoked one is replaced by signing in again", () =>
+        withSite({ auth }, async (site) => {
           const { context, page } = await open(site);
           const tokenRequests = () => site.requests().filter((r) => r.path === "/oauth/token" || r.path === "/api/session/post-login").length;
           expect(tokenRequests()).toBe(2);
@@ -1196,16 +1221,11 @@ describe.skipIf(!HAS_CHROME)("frontend in headless Chrome", () => {
           await page.waitForSelector("body[data-state=loaded]", { timeout: 10_000 });
           expect(tokenRequests()).toBe(6);
           await context.close();
-        } finally {
-          site.stop();
-        }
-      }, 30_000);
+        }), 30_000);
     }
 
-    test(`the expected addNote trigger reaches the write, which can be intercepted (auth ${auth})`, async () => {
-      const site = startFixtureSite({ auth });
-      const x = await loadExpected(auth, site.url);
-      try {
+    test(`the expected addNote trigger reaches the write, which can be intercepted (auth ${auth})`, () =>
+      withExpected({ auth }, async (site, x) => {
         // check --writes runs triggers with relative URLs resolved against the site origin.
         const context = await browser.newContext({ baseURL: site.url });
         const page = await context.newPage();
@@ -1225,24 +1245,13 @@ describe.skipIf(!HAS_CHROME)("frontend in headless Chrome", () => {
         expect(() => x.ops.addNote.variables.parse((seen[0] as any).variables)).not.toThrow();
         expect(site.notes().length).toBe(before);
         await context.close();
-      } finally {
-        site.stop();
-        rmSync(x.dir, { recursive: true, force: true });
-      }
-    }, 30_000);
+      }), 30_000);
   }
 
-  test("write-shape: the frontend sends the note as `body`, which the Contract's variables reject", async () => {
-    const site = startFixtureSite({ auth: "none" });
-    site.setDrift("write-shape");
-    const x = await loadExpected("none", site.url);
-    try {
+  test("write-shape: the frontend sends the note as `body`, which the Contract's variables reject", () =>
+    withExpected({ auth: "none", drift: "write-shape" }, async (site, x) => {
       const { context, page } = await open(site);
-      await page.getByLabel("Ny note").fill("ny form");
-      const [request] = await Promise.all([
-        page.waitForRequest((r) => r.url().endsWith("/graphql") && r.postDataJSON()?.operationName === "addNote"),
-        page.getByRole("button", { name: "Tilføj note" }).click(),
-      ]);
+      const request = await submitNote(page, "ny form");
       const variables = request.postDataJSON().variables;
       expect(Object.keys(variables).sort()).toEqual(["accountId", "body"]);
       const parsed = x.ops.addNote.variables.safeParse(variables);
@@ -1250,17 +1259,10 @@ describe.skipIf(!HAS_CHROME)("frontend in headless Chrome", () => {
       expect(parsed.error!.issues.map((i: any) => `${i.path.join(".")}:${i.code}`)).toEqual(["text:invalid_type"]);
       await page.waitForSelector("#notes li:has-text('ny form')");
       await context.close();
-    } finally {
-      site.stop();
-      rmSync(x.dir, { recursive: true, force: true });
-    }
-  }, 30_000);
+    }), 30_000);
 
-  test("ui-change: the old trigger no longer finds the note form", async () => {
-    const site = startFixtureSite({ auth: "none" });
-    site.setDrift("ui-change");
-    const x = await loadExpected("none", site.url);
-    try {
+  test("ui-change: the old trigger no longer finds the note form", () =>
+    withExpected({ auth: "none", drift: "ui-change" }, async (site, x) => {
       const context = await browser.newContext({ baseURL: site.url });
       context.setDefaultTimeout(1_500);
       context.setDefaultNavigationTimeout(10_000);
@@ -1269,24 +1271,15 @@ describe.skipIf(!HAS_CHROME)("frontend in headless Chrome", () => {
       expect(error?.name).toBe("TimeoutError");
       expect(await page.getByLabel("Skriv en besked").count()).toBe(1);
       await context.close();
-    } finally {
-      site.stop();
-      rmSync(x.dir, { recursive: true, force: true });
-    }
-  }, 30_000);
+    }), 30_000);
 
-  test("the frontend shows an error instead of data when the site rejects it", async () => {
-    const site = startFixtureSite({ auth: "none" });
-    site.setDrift("server-error");
-    try {
+  test("the frontend shows an error instead of data when the site rejects it", () =>
+    withSite({ auth: "none", drift: "server-error" }, async (site) => {
       const context = await browser.newContext();
       const page = await context.newPage();
       await page.goto(`${site.url}/`);
       await page.waitForSelector("body[data-state=error]", { timeout: 10_000 });
       expect(await page.locator("#subscriptions tr").count()).toBe(0);
       await context.close();
-    } finally {
-      site.stop();
-    }
-  }, 30_000);
+    }), 30_000);
 });

@@ -8,7 +8,7 @@ import { ContractError } from "../src/runtime/envelope";
 import { toolResult } from "../src/runtime/mcp";
 import { defineOperation } from "../src/runtime/operation";
 import { assertOutputSchema, checkOutput, outputJsonSchema, outputShape } from "../src/runtime/output";
-import { fakeFetch, json, makeApp, makeDeps, makeSite, tempHome, type Recorded } from "./helpers";
+import { callTool, errorOf as err, fakeFetch, getItem, json, listTools, makeApp, makeDeps, makeSite, quiet, renameItem, tempHome, textOf, type Recorded } from "./helpers";
 
 let home: ReturnType<typeof tempHome>;
 beforeEach(() => (home = tempHome()));
@@ -16,23 +16,8 @@ afterEach(() => home.cleanup());
 
 const ITEM = { id: "I1", total: 5 };
 const site = (req: Recorded) => (req.method === "PATCH" ? json({ ok: true }) : json(ITEM));
-const err = (o: unknown) => (o as { error: Record<string, any> }).error;
 const NAMES = { plugin: "acme", skill: "shop" };
 
-const getItem = defineOperation({
-  name: "GET /api/items/:id",
-  effect: "read",
-  rest: { method: "GET", path: "/api/items/:id" },
-  variables: z.object({ id: z.string() }),
-  response: z.object({ id: z.string(), total: z.number().optional() }),
-});
-const renameItem = defineOperation({
-  name: "PATCH /api/items/:id",
-  effect: "write",
-  rest: { method: "PATCH", path: "/api/items/:id", body: (v) => ({ name: v.name }) },
-  variables: z.object({ id: z.string(), name: z.string() }),
-  response: z.object({ ok: z.boolean() }),
-});
 const gqlWrite = defineOperation({
   name: "addThing",
   effect: "write",
@@ -55,8 +40,6 @@ const rename = (output: z.ZodType) =>
     output,
     run: async ({ name }, { call }) => ({ renamed: (await call(renameItem, { id: "I1", name })).ok, name }),
   });
-
-const quiet = (name: string, output: z.ZodType, result: () => unknown) => defineCommand({ name, summary: "x", args: z.object({}), uses: [], output, run: async () => result() as never });
 
 describe("a bad schema is refused before anything is sent", () => {
   test("a write with a value-changing output schema sends nothing and ends as the bug envelope", async () => {
@@ -102,8 +85,7 @@ describe("a command that prints nothing", () => {
       const { app } = appOf([quiet("item none", output, () => undefined)], site, []);
       expect((await run(["check"], app)).code).toBe(0);
       expect((await run(["item", "none"], app)).code).toBe(0);
-      const listed: any = await mcpServer(app).handle({ jsonrpc: "2.0", id: 1, method: "tools/list" });
-      expect("outputSchema" in listed.result.tools.find((t: any) => t.name === "item_none")).toBe(false);
+      expect("outputSchema" in (await listTools(mcpServer(app))).find((t: any) => t.name === "item_none")).toBe(false);
     }
     expect(() => assertOutputSchema({ name: "item none", output: z.object({ a: z.undefined() }) })).toThrow(ContractError);
   });
@@ -119,7 +101,7 @@ describe("what is checked is what prints", () => {
   });
 
   test("through MCP: an error result, never structuredContent", async () => {
-    const r: any = ((await mcpServer(appOf([unknownField()]).app).handle({ jsonrpc: "2.0", id: 93, method: "tools/call", params: { name: "item_show", arguments: {} } })) as any).result;
+    const r: any = await callTool(mcpServer(appOf([unknownField()]).app), "item_show");
     expect(r.isError).toBe(true);
     expect(r.structuredContent).toBeUndefined();
   });
@@ -212,8 +194,8 @@ describe("writeSent covers every failure after an accepted write", () => {
 
   test("through MCP, for a non-drift kind too", async () => {
     const server = mcpServer(appOf([writeThen(async () => (undefined as any).boom)]).app);
-    const r: any = ((await server.handle({ jsonrpc: "2.0", id: 94, method: "tools/call", params: { name: "item_rename", arguments: { name: "N", confirm: true } } })) as any).result;
-    const e = JSON.parse(r.content[0].text).error;
+    const r: any = await callTool(server, "item_rename", { name: "N", confirm: true });
+    const e = textOf(r).error;
     expect(e.writeSent).toBe(true);
     expect(e.next).toStartWith(PREFIX);
   });
