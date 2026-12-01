@@ -1,7 +1,8 @@
 // How the Starter code becomes a plugin's files: shared by new and add-skill, which write a plugin,
 // and by upgrade, which renders two Starter versions the same way to merge between them (SPEC §5).
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
+import { accountName, secretLine, secretName } from "../../starter/plugin/scripts/drift-check";
 import { fail } from "./output";
 import { setPackageVersion, setSiteVersion, setSkillMdVersion } from "./scaffold";
 import { copyTemplate, type Layout, type Tokens } from "./template";
@@ -41,6 +42,46 @@ export function copyPluginStarter(starter: string, root: string, dir: string, to
     if (existsSync(skillMd)) setSkillMdVersion(skillMd, version);
   }
   return files;
+}
+
+/** The line in drift-check.yml below which each login skill's secrets are passed, one line each, and those lines. */
+const CI_SESSIONS = /^( *)# CI sessions:.*\n((?: *(?:SESSION|ACCOUNT)_\w+: .*\n)*)/m;
+
+/** The lines that pass a login skill's CI session, and its account, to the daily drift check. */
+export const sessionEnv = (plugin: string, skill: string): string[] => [accountName, secretName].map((name) => secretLine(name({ plugin, skill })));
+
+/** The drift-check workflow of a plugin in its own repo (a shared repo has none). */
+export const DRIFT_CHECK_FILE = `${WORKFLOWS}/${DRIFT_CHECK.workflow.replace("__PREFIX__", "")}`;
+
+/** What to do about session lines wireSessions could not place. */
+export const unwiredSessions = (lines: string[]) =>
+  `${DRIFT_CHECK_FILE} has no "# CI sessions:" line, so the daily check does not get a login skill's session: add ${lines.map((l) => `\`${l}\``).join(" and ")} to the env of its "Check every CLI skill" step, beside GH_TOKEN`;
+
+/** The session lines a plugin's drift-check workflow has below CI_SESSIONS. */
+export function wiredSessions(root: string): string[] {
+  const path = join(root, DRIFT_CHECK_FILE);
+  const lines = existsSync(path) ? CI_SESSIONS.exec(readFileSync(path, "utf8"))?.[2] : undefined;
+  return (lines ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
+}
+
+/**
+ * Adds session lines to the drift-check workflow, sorted among those below CI_SESSIONS, leaving out a variable the file
+ * sets anywhere: a key twice is a workflow GitHub refuses. False when one has nowhere to go: the workflow has no
+ * CI_SESSIONS line. A repo without the workflow has nothing to pass them to.
+ */
+export function wireSessions(root: string, lines: string[]): boolean {
+  const path = join(root, DRIFT_CHECK_FILE);
+  if (!existsSync(path)) return true;
+  const text = readFileSync(path, "utf8");
+  const missing = lines.filter((l) => !new RegExp(`^ *${l.split(":")[0]}:`, "m").test(text));
+  if (missing.length === 0) return true;
+  const found = CI_SESSIONS.exec(text);
+  if (!found) return false;
+  const [block, indent, there] = found as unknown as [string, string, string];
+  const all = [...there.split("\n").map((l) => l.trim()).filter(Boolean), ...missing].sort();
+  const marker = block.slice(0, block.length - there.length);
+  writeFileSync(path, text.replace(block, () => marker + all.map((l) => `${indent}${l}\n`).join("")));
+  return true;
 }
 
 /**

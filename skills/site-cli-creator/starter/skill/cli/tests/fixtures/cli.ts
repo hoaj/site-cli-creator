@@ -5,13 +5,16 @@ import { main } from "../../src/main";
 import { defineCommand } from "../../src/runtime/command";
 import { crashCommand, getCustomer, getOrder, listProducts, makeSite, orderRename, productsShow, renameOrder } from "../helpers";
 
-/** A result far above the 64 KB a pipe takes in one write. */
+/** A large result, in a process whose stdout pipe is non-blocking: what touching process.stdout does, as loading Playwright also does. */
 const bigList = defineCommand({
   name: "big list",
   summary: "Returns a large result",
   args: z.object({ rows: z.number().int() }),
   uses: [],
-  run: async ({ rows }) => Array.from({ length: rows }, (_, i) => ({ i, pad: "x".repeat(40) })),
+  run: async ({ rows }) => {
+    void process.stdout;
+    return Array.from({ length: rows }, (_, i) => ({ i, pad: "x".repeat(40) }));
+  },
 });
 
 await main(process.argv.slice(2), {

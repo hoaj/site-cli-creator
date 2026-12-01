@@ -250,6 +250,79 @@ describe("upgrade, a CLI skill with Starter code newer than the plugin's", () =>
     expect(result.out.newerBases).toEqual({});
   }, 60_000);
 
+  test("the daily drift check stops passing every secret, and passes each login skill's by name (#184)", () => {
+    const past = join(work, "to-json");
+    const old = join(past, OLD);
+    cpSync(REAL_STARTER, old, { recursive: true, filter: (src) => !src.split(sep).includes("node_modules") });
+    const starterWorkflow = join(old, "plugin/.github/workflows/__PREFIX__drift-check.yml");
+    writeFileSync(starterWorkflow, read(starterWorkflow).replace(/^ +# CI sessions:.*$/m, "          SECRETS_JSON: ${{ toJSON(secrets) }}"));
+    const dir = makePlugin({ dir: join(work, "wired") }, old);
+    setGeneratedWith(dir, OLD);
+    initRepo(dir);
+    const workflow = join(dir, ".github/workflows/drift-check.yml");
+    expect(read(workflow)).toContain("toJSON(secrets) }}");
+    const result = run(UPGRADE, ["--dir", dir, "--starters", past], REAL_STARTER);
+    expect(result.code).toBe(0);
+    expect(result.out.updated).toContain(".github/workflows/drift-check.yml");
+    expect(read(workflow)).not.toContain("toJSON(secrets) }}");
+    expect(read(workflow)).toBe(read(join(makePlugin({ dir: join(work, "wired-fresh") }, REAL_STARTER), ".github/workflows/drift-check.yml")));
+    expect(read(workflow)).toContain("SESSION_DEMO_BANK: ${{ secrets.SESSION_DEMO_BANK }}");
+  }, 60_000);
+
+  test("a drift-check workflow add-skill wrote a login skill's lines into is not an edited file (#184)", () => {
+    const past = join(work, "wired-past");
+    const old = join(past, OLD);
+    cpSync(REAL_STARTER, old, { recursive: true, filter: (src) => !src.split(sep).includes("node_modules") });
+    edit(join(old, "plugin/.github/workflows/__PREFIX__drift-check.yml"), "timeout-minutes:", "timeout-minutes: 1 #");
+    const dir = makePlugin({ dir: join(work, "wired-old") }, old);
+    setGeneratedWith(dir, OLD);
+    initRepo(dir);
+    const result = run(UPGRADE, ["--dir", dir, "--starters", past], REAL_STARTER);
+    expect(result.out.updated).toContain(".github/workflows/drift-check.yml");
+    expect(read(join(dir, ".github/workflows/drift-check.yml"))).toContain("SESSION_DEMO_BANK: ${{ secrets.SESSION_DEMO_BANK }}");
+  }, 60_000);
+
+  test("session lines the maintainer put elsewhere are not added twice, and lost ones come back (review of #184)", () => {
+    const past = join(work, "twice");
+    const old = join(past, OLD);
+    cpSync(REAL_STARTER, old, { recursive: true, filter: (src) => !src.split(sep).includes("node_modules") });
+    const starterWorkflow = join(old, "plugin/.github/workflows/__PREFIX__drift-check.yml");
+    writeFileSync(starterWorkflow, read(starterWorkflow).replace(/^ +# CI sessions:.*$/m, "          SECRETS_JSON: ${{ toJSON(secrets) }}"));
+    const line = (name: string) => `          ${name}: \${{ secrets.${name} }}\n`;
+    const count = (text: string, s: string) => text.split(s).length - 1;
+
+    // As add-skill's warning said, in a workflow from before the marker.
+    const dir = makePlugin({ dir: join(work, "twice-own") }, old);
+    const workflow = join(dir, ".github/workflows/drift-check.yml");
+    edit(workflow, "          RUN_URL:", `${line("SESSION_DEMO_BANK")}${line("ACCOUNT_DEMO_BANK")}          RUN_URL:`);
+    setGeneratedWith(dir, OLD);
+    initRepo(dir);
+    expect(run(UPGRADE, ["--dir", dir, "--starters", past], REAL_STARTER).code).toBe(0);
+    for (const name of ["SESSION_DEMO_BANK:", "ACCOUNT_DEMO_BANK:"]) expect(count(read(workflow), `          ${name}`), name).toBe(1);
+
+    // Made with the marker, then the lines were deleted (or the skill became a login skill).
+    const lost = makePlugin({ dir: join(work, "twice-lost") }, REAL_STARTER);
+    const lostWorkflow = join(lost, ".github/workflows/drift-check.yml");
+    writeFileSync(lostWorkflow, read(lostWorkflow).replace(/^ +(SESSION|ACCOUNT)_DEMO_BANK: .*\n/gm, ""));
+    setGeneratedWith(lost, OLD);
+    initRepo(lost);
+    const result = run(UPGRADE, ["--dir", lost, "--starters", past], REAL_STARTER);
+    expect(count(read(lostWorkflow), "SESSION_DEMO_BANK:")).toBe(1);
+    expect(result.out.warnings).toBeUndefined();
+
+    // No marker left to put them under: said, and the file left as it is.
+    const gone = makePlugin({ dir: join(work, "twice-gone") }, REAL_STARTER);
+    const goneWorkflow = join(gone, ".github/workflows/drift-check.yml");
+    writeFileSync(goneWorkflow, read(goneWorkflow).replace(/^ +# CI sessions:.*\n( +(SESSION|ACCOUNT)_.*\n)*/m, ""));
+    cpSync(REAL_STARTER, join(work, "same", OLD), { recursive: true, filter: (src) => !src.split(sep).includes("node_modules") });
+    setGeneratedWith(gone, OLD);
+    initRepo(gone);
+    const text = read(goneWorkflow);
+    const said = run(UPGRADE, ["--dir", gone, "--starters", join(work, "same")], REAL_STARTER);
+    expect(said.out.warnings).toEqual([expect.stringContaining("SESSION_DEMO_BANK: ${{ secrets.SESSION_DEMO_BANK }}")]);
+    expect(read(goneWorkflow)).toBe(text);
+  }, 60_000);
+
   test("add-skill records the Starter version it copied when it is not the plugin's generatedWith", () => {
     const dir = makePlugin({ dir: join(work, "record") }, base);
     setGeneratedWith(dir, OLD);

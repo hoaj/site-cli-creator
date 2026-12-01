@@ -42,6 +42,25 @@ const MAX_DEPTH = 60;
 const MAX_NODES = 4000;
 const SAFE_TYPE = /^[a-z0-9.+/-]{1,40}$/i;
 
+const CHROME_TAGS = new Set(["nav", "header", "footer", "aside"]);
+const CHROME_CLASS = /(?:^|[-_])(?:menu|nav|navbar|navigation|breadcrumbs?|footer|header|pager|pagination)(?:$|[-_])/i;
+/** What is chrome even inside the content: a list item or an article may have a header and a footer of its own. */
+const MENU_CLASS = /(?:^|[-_])(?:menu|nav|navbar|navigation|breadcrumbs?|pager|pagination)(?:$|[-_])/i;
+
+/** A menu, a breadcrumb or a pager, by tag or by a class that names one. */
+export function isMenuElement(tag: string, classes: string[] = []): boolean {
+  return tag === "nav" || (tag !== "html" && tag !== "body" && classes.some((c) => MENU_CLASS.test(c)));
+}
+
+/**
+ * The site's own chrome: navigation, header and footer, by tag or by a class that names one. Never `html` or `body`,
+ * which hold the content too, whatever their classes say (a theme's `header-width-full`).
+ */
+export function isChromeElement(tag: string, classes: string[] = []): boolean {
+  if (tag === "html" || tag === "body") return false;
+  return CHROME_TAGS.has(tag) || classes.some((c) => CHROME_CLASS.test(c));
+}
+
 /** An HTML string, as a JSON field can carry one: starts with a tag and closes one. */
 export function looksLikeHtml(text: string): boolean {
   return /^\s*<(?:[a-z][\w-]*|!doctype)[\s>/]/i.test(text) && /<\/[a-z][\w-]*\s*>\s*$/i.test(text);

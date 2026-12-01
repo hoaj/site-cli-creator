@@ -285,6 +285,21 @@ describe("over stdio", () => {
     expect(docs[2].result.tools.map((t: any) => t.name)).toContain("big_list");
   });
 
+  test("`mcp` sends a result above a pipe's 64 KB once (hoaj/cph-activities#99)", async () => {
+    const proc = Bun.spawn(["bash", "-o", "pipefail", "-c", '"$@" | cat', "bash", process.execPath, join(import.meta.dir, "fixtures", "cli.ts"), "mcp"], {
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "ignore",
+      env: { ...process.env, SITE_CLI_HOME: home.dir },
+    });
+    proc.stdin.write(JSON.stringify(request("tools/call", { name: "big_list", arguments: { rows: 900 } })) + "\n");
+    await proc.stdin.end();
+    const lines = (await new Response(proc.stdout).text()).trim().split("\n");
+    expect(await proc.exited).toBe(0);
+    expect(lines).toHaveLength(1);
+    expect(JSON.parse(JSON.parse(lines[0]!).result.content[0].text)).toHaveLength(900);
+  });
+
   test("`mcp` takes no flags, global ones included", async () => {
     const f = fakeFetch(happySite);
     const app = makeApp(makeSite(), makeDeps(f.fetch, home.dir).deps);

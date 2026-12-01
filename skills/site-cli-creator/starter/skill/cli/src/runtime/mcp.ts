@@ -3,7 +3,7 @@
 // commands the CLI runs, so a tool result is exactly what the command prints: its result, a
 // dry run, or an error envelope. Nothing else may reach stdout; progress stays on stderr.
 import { z } from "zod";
-import { render } from "./envelope";
+import { render, writeStdout } from "./envelope";
 
 /** Protocol versions this server speaks, newest first. A client asking for another gets the first. */
 const PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
@@ -116,7 +116,7 @@ export type McpServer = ReturnType<typeof createMcpServer>;
 export async function serveStdio(
   server: McpServer,
   input: ReadableStream<Uint8Array> = Bun.stdin.stream(),
-  write: (line: string) => Promise<unknown> = (line) => Bun.write(Bun.stdout, line),
+  write: (line: string) => Promise<unknown> = writeStdout,
 ): Promise<void> {
   const decoder = new TextDecoder();
   let buffered = "";

@@ -64,6 +64,8 @@ Before going on, `grep -rn '^<<<<<<< ' <plugin>` must find nothing, and each `bi
 
 **The daily drift check.** When `added` holds `.github/workflows/drift-check.yml` (a plugin in its own repo), it checks every CLI skill each morning unless its `site.ts` says `dailyCheck: false`. Ask the maintainer, for each CLI skill whose `site.ts` has no `dailyCheck` line, the question `add-skill` asks ([add-skill.md](add-skill.md), daily check), and write the answer as `dailyCheck: true` or `false` in its `site.ts`. Without an answer (the maintainer said to go on without them), leave the line out, which means on, and list those skills in the PR.
 
+A plugin from before generator 0.30.0 whose workflow passes every secret (`toJSON(secrets)`) has a check that never runs in a public repo: GitHub holds each run as `action_required`. The new workflow passes each login skill's secrets by name, and `upgrade` writes those lines (when its output has `warnings`, add the ones it names by hand). In a conflict there, keep the new lines. After the merge, start it once (`gh workflow run drift-check.yml`) and see that it runs.
+
 ## 5. Check
 
 For each CLI skill, then the plugin:

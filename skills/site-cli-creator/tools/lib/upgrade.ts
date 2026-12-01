@@ -9,7 +9,7 @@ import { dirname, join, relative, sep } from "node:path";
 import { MARKETPLACES, readJson } from "./manifests";
 import { fail } from "./output";
 import { generatedPath, layoutOf, pluginTokens, readGenerated, readManifest, SEMVER } from "./plugin-files";
-import { copyPluginStarter, copySkillStarter } from "./render";
+import { copyPluginStarter, copySkillStarter, DRIFT_CHECK_FILE, sessionEnv, unwiredSessions, wiredSessions, wireSessions } from "./render";
 import { repoFromManifest } from "./scaffold";
 import { isBinary, layoutTokens, type Layout, type Tokens } from "./template";
 
@@ -28,6 +28,8 @@ export type PluginState = {
   skillVersions: Record<string, string>;
   tokens: Tokens;
   skills: PluginSkill[];
+  /** The lines of the plugin's drift-check workflow that pass its login skills' sessions. */
+  sessionLines: string[];
 };
 
 export function compareVersions(a: string, b: string): number {
@@ -114,7 +116,7 @@ export function readPlugin(dir: string): PluginState {
         .map((d) => readSkill(dir, d.name))
         .sort((a, b) => a.name.localeCompare(b.name))
     : [];
-  return { root, pluginDir, layout, plugin, version, generatedWith, skillVersions, tokens, skills };
+  return { root, pluginDir, layout, plugin, version, generatedWith, skillVersions, tokens, skills, sessionLines: wiredSessions(root) };
 }
 
 /** Paths in a CLI skill that hold the site's own code or what regen writes: the merge never touches them. */
@@ -129,6 +131,7 @@ export function renderStarter(starter: string, out: string, state: PluginState, 
   const tokens: Tokens = { ...state.tokens, GENERATOR_VERSION: generatorVersion };
   const dir = join(out, state.pluginDir);
   copyPluginStarter(starter, out, dir, tokens, state.layout, state.version);
+  wireSessions(out, state.sessionLines); // add-skill's lines are no edit of the file
   for (const skill of state.skills) {
     const skillTokens: Tokens = { ...tokens, SKILL: skill.name, ORIGIN: skill.origin, AUTH: skill.auth };
     copySkillStarter(join(starter, "skill"), join(dir, "skills", skill.name), skillTokens, state.layout, state.version);
@@ -322,4 +325,19 @@ export function mergeStarter(
     (conflict ? report.conflicts : report.merged).push(rel);
   }
   return report;
+}
+
+/**
+ * After the merge: the plugin's drift-check workflow passes every login skill's session. The file is reported as merged
+ * when this changed it. Returns what the maintainer must add when the lines have nowhere to go.
+ */
+export function wireLoginSessions(state: PluginState, report: MergeReport): string | undefined {
+  if (state.layout !== "standalone") return undefined;
+  const lines = state.skills.filter((s) => s.auth === "login").flatMap((s) => sessionEnv(state.plugin, s.name));
+  const path = join(state.root, DRIFT_CHECK_FILE);
+  const before = existsSync(path) ? readFileSync(path, "utf8") : "";
+  if (!wireSessions(state.root, lines)) return unwiredSessions(lines.filter((l) => !before.includes(`${l.split(":")[0]}:`)));
+  const touched = [report.added, report.updated, report.merged, report.conflicts].some((list) => list.includes(DRIFT_CHECK_FILE));
+  if (!touched && existsSync(path) && readFileSync(path, "utf8") !== before) report.merged.push(DRIFT_CHECK_FILE);
+  return undefined;
 }

@@ -154,6 +154,12 @@ describe("planIssues", () => {
     expect(p!.body).toContain("dailyCheck: false");
   });
 
+  test("a secret the workflow does not pass, or one with no session in it, is said in the issue itself", () => {
+    const [issue] = planIssues(SKILL, { result: "error", detail: "drift-check.yml does not pass the skill's session", drifts: [], kind: "secret" }, [], undefined, [], "acme/shop-plugin");
+    expect(issue!.body).toContain("drift-check.yml does not pass the skill's session");
+    expect(issue!.body).not.toContain("Run it locally");
+  });
+
   test("ok, network, no-session and install file nothing", () => {
     for (const result of ["ok", "network", "no-session", "install", "off"] as const) {
       expect(planIssues(SKILL, { result, detail: "", drifts: [] }, [], undefined, [], "acme/shop-plugin")).toEqual([]);
@@ -180,7 +186,18 @@ describe("checkSkill", () => {
 
   test("a login skill without its secret is skipped before anything is installed", () => {
     calls.length = 0;
-    expect(checkSkill(SKILL, {}, exec({})).result).toBe("no-session");
+    expect(checkSkill(SKILL, {}, exec({}), {}).result).toBe("no-session");
+    expect(calls).toEqual([]);
+  });
+
+  // The workflow passes each secret by name, an unset one as "": a variable that is not there at all was never passed.
+  test("in GitHub Actions, a login skill whose secret the workflow does not pass is an error, never skipped in silence (#184)", () => {
+    calls.length = 0;
+    const missing = checkSkill(SKILL, {}, exec({}), { GITHUB_ACTIONS: "true" });
+    expect(missing).toMatchObject({ result: "error", kind: "secret" });
+    expect(missing.detail).toContain("SESSION_SHOP_SHOP: ${{ secrets.SESSION_SHOP_SHOP }}");
+    expect(checkSkill(SKILL, {}, exec({}), { GITHUB_ACTIONS: "true", SESSION_SHOP_SHOP: "" }).result).toBe("no-session");
+    expect(checkSkill({ ...SKILL, dailyCheck: false }, {}, exec({}), { GITHUB_ACTIONS: "true" }).result).toBe("off");
     expect(calls).toEqual([]);
   });
 

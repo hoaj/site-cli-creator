@@ -17,7 +17,7 @@ import { fail, progress, runTool } from "./lib/output";
 import { GENERATOR_ROOT, generatorVersion, starterDir } from "./lib/paths";
 import { generatedPath } from "./lib/plugin-files";
 import { repoFromManifest, requireDir } from "./lib/scaffold";
-import { compareVersions, isSiteCode, localStarters, mergeStarter, pickBase, readPlugin, renderStarter, skillOf, type PluginState, type Render, type StarterSource } from "./lib/upgrade";
+import { compareVersions, isSiteCode, localStarters, mergeStarter, pickBase, readPlugin, renderStarter, skillOf, wireLoginSessions, type PluginState, type Render, type StarterSource } from "./lib/upgrade";
 
 /** How many past versions are downloaded at once. */
 const DOWNLOADS = 5;
@@ -158,6 +158,8 @@ await runTool(async () => {
       (v) => [state.plugin, `starter v${v}`, `starter v${to}`],
       (rel) => isSiteCode(rel, state),
     );
+    // A login skill whose session the workflow does not pass (add-skill could not write its lines, or they went).
+    const unwired = wireLoginSessions(state, report);
     // site.ts is the site's code, but its generatedWith line is the generator's (add-skill fills it; doctor falls back to it).
     for (const skill of state.skills) {
       const site = join(dir, "skills", skill.name, "cli", "src", "site.ts");
@@ -183,6 +185,7 @@ await runTool(async () => {
       compare: `https://github.com/${repo}/compare/v${oldest}...${head}`,
       ...report,
       siteTemplateDiff: siteDiff.out.trim() || null,
+      ...(unwired ? { warnings: [unwired] } : {}),
       workflowsChanged: touched.some((f) => f.startsWith(".github/workflows/")),
     };
   } finally {

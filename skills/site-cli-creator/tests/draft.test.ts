@@ -396,6 +396,13 @@ describe("draftOperation", () => {
     expect(source).toContain('each: "li.event"');
   });
 
+  test("a <body> class naming the header does not make every list chrome (#125)", () => {
+    const head = `<header class="site"><div class="row">${Array.from({ length: 4 }, (_, i) => `<div><a href="/${i}" title="t">M${i}</a><a href="/x${i}" title="t">N</a><span>s</span><b>b</b></div>`).join("")}</div></header>`;
+    const events = [1, 2, 3].map((i) => `<article class="event"><h2 class="title">E${i}</h2></article>`).join("");
+    const { source } = draftOperation(htmlCapture(`${ORIGIN}/events`, `<!doctype html><html><body class="header-width-full">${head}<main>${events}</main></body></html>`, "text/html"));
+    expect(source).toContain('each: "article.event"');
+  });
+
   test("HTML inside JSON drafts from the richest HTML string, not the first (review 2)", () => {
     const rows = Array.from({ length: 8 }, (_, i) => `<li class="r"><h3>T${i}</h3></li>`).join("");
     const body = { messages: '<div class="msg">ok</div>', content: `<ul class="results">${rows}</ul>` };

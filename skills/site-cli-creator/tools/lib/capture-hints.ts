@@ -9,6 +9,8 @@ export type CaptureFacts = {
   /** The write that went through with --write. */
   wrote?: string;
   operations: OperationShape[];
+  /** slugHint()'s sentence, when a path may still hold a title's slug. */
+  slugs?: string;
   /** The login hosts named in site.ts or with --login-host. */
   loginHosts: string[];
   /** The hosts sign-in steps went to, sorted. */
@@ -45,6 +47,7 @@ export function captureHints(c: CaptureFacts): string[] {
       "No call answered plain JSON, and some answered HTML (html: true): the data is in the HTML. Keep the page load or fragment that holds it as an HTML Operation, whose Contract picks values with CSS selectors from the shape file's outline (reference/contracts.md, HTML Operations).",
     );
   }
+  if (c.slugs) hints.push(c.slugs);
   const declared = new Set(c.loginHosts);
   const undeclared = c.signInHosts.filter((h) => !declared.has(h));
   if (undeclared.length > 0) {
