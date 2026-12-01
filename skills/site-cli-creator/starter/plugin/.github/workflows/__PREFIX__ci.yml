@@ -55,7 +55,7 @@ jobs:
             fi
           done
       - name: Test
-        run: bun test
+        run: bun test --parallel=3
       - name: Version above the base branch
         env:
           BASE_REF: ${{ github.base_ref }}

@@ -1,6 +1,12 @@
 import type { Shape } from "./shape";
 
-const IDENT = /^[A-Za-z_$][\w$]*$/;
+export const IDENT = /^[A-Za-z_$][\w$]*$/;
+
+/** Words as one camelCase identifier, behind `prefix` when it would not start like one. */
+export function camelCase(words: string[], prefix: string): string {
+  const name = words.map((w, i) => (i === 0 ? w.toLowerCase() : w[0]!.toUpperCase() + w.slice(1).toLowerCase())).join("");
+  return /^[A-Za-z_$]/.test(name) ? name : `${prefix}${name}`;
+}
 
 export function propertyKey(key: string): string {
   return IDENT.test(key) ? key : JSON.stringify(key);

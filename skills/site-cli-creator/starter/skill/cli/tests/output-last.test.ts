@@ -8,22 +8,14 @@ import { ContractError } from "../src/runtime/envelope";
 import { defineOperation } from "../src/runtime/operation";
 import { assertOutputSchema, outputJsonSchema } from "../src/runtime/output";
 import { saveSession } from "../src/runtime/session";
-import { fakeFetch, json, loginSite, makeApp, makeDeps, makeSite, tempHome, type Recorded } from "./helpers";
+import { callTool, errorOf as err, fakeFetch, json, loginSite, makeApp, makeDeps, makeSite, quiet, renameItem, tempHome, textOf, type Recorded } from "./helpers";
 
 let home: ReturnType<typeof tempHome>;
 beforeEach(() => (home = tempHome()));
 afterEach(() => home.cleanup());
 
-const err = (o: unknown) => (o as { error: Record<string, any> }).error;
 const PREFIX = "The write was sent and the site answered with success, so it may have taken effect. Check on the site before running it again.";
 
-const renameItem = defineOperation({
-  name: "PATCH /api/items/:id",
-  effect: "write",
-  rest: { method: "PATCH", path: "/api/items/:id", body: (v) => ({ name: v.name }) },
-  variables: z.object({ id: z.string(), name: z.string() }),
-  response: z.object({ ok: z.boolean() }),
-});
 const gqlWrite = defineOperation({
   name: "addThing",
   effect: "write",
@@ -37,7 +29,6 @@ const appOf = (commands: ReturnType<typeof defineCommand>[], handler: (req: Reco
   const d = makeDeps(f.fetch, home.dir);
   return { f, d, app: makeApp(site, d.deps, { commands, operations }) };
 };
-const quiet = (name: string, output: z.ZodType, result: () => unknown) => defineCommand({ name, summary: "x", args: z.object({}), uses: [], output, run: async () => result() as never });
 
 describe("no site value in an error", () => {
   test("a refinement that throws with the value in its message gives a bug naming the command and the error's name only", async () => {
@@ -51,7 +42,7 @@ describe("no site value in an error", () => {
     expect(err(r.output).message).not.toMatch(/async|promise/i);
     expect(JSON.stringify(r.output)).not.toContain("tok_planted");
     const server = mcpServer(appOf([quiet("item show", schema, () => ({ a: SECRET }))]).app);
-    const m: any = ((await server.handle({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "item_show", arguments: {} } })) as any).result;
+    const m: any = await callTool(server, "item_show");
     expect(JSON.stringify(m)).not.toContain("tok_planted");
   });
 });
@@ -77,8 +68,8 @@ describe("what is said about a sent write", () => {
     expect(err(cli.output).writeSent).toBe(true);
     expect(err(cli.output).next).toStartWith(PREFIX);
     const server = mcpServer(appOf([throwsString]).app);
-    const m: any = ((await server.handle({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "item_rename", arguments: { name: "N", confirm: true } } })) as any).result;
-    const e = JSON.parse(m.content[0].text).error;
+    const m: any = await callTool(server, "item_rename", { name: "N", confirm: true });
+    const e = textOf(m).error;
     expect(e.writeSent).toBe(true);
     expect(e.next).toStartWith(PREFIX);
   });
@@ -208,7 +199,7 @@ describe("with neverResend from main 0.20.0", () => {
 describe("a write not sent again keeps WRITE_NOT_RESENT whatever fails after it (#149)", () => {
   const NOT_RESENT = "Tell the user the write may already have taken effect and was not sent again";
   const toLoginHost = () => new Response(null, { status: 303, headers: { location: "https://login.example.test/authorize" } });
-  // renew's own request is one site.never forbids: renew throws the refusal while neverResend renews.
+  // renew's own request is one site.never forbids: renew throws the refusal while refuseResend renews.
   const refusingRenew = () =>
     loginSite({
       never: [{ path: "/oauth/revoke", why: "Revoking every sign-in" }],
@@ -233,8 +224,8 @@ describe("a write not sent again keeps WRITE_NOT_RESENT whatever fails after it 
   test("MCP: the same, on the tool's error", async () => {
     withRefresh();
     const server = mcpServer(appOf([rename], () => toLoginHost(), [renameItem], refusingRenew()).app);
-    const m: any = ((await server.handle({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "item_rename", arguments: { confirm: true } } })) as any).result;
-    const e = JSON.parse(m.content[0].text).error;
+    const m: any = await callTool(server, "item_rename", { confirm: true });
+    const e = textOf(m).error;
     expect(e.writeNotResent).toBe(true);
     expect(e.next).toStartWith(NOT_RESENT);
   });
@@ -257,7 +248,7 @@ describe("a write not sent again keeps WRITE_NOT_RESENT whatever fails after it 
     expect(err(r.output).writeNotResent).toBeUndefined();
   });
 
-  // A fallback: the command catches the session failure neverResend throws and returns success.
+  // A fallback: the command catches the session failure refuseResend throws and returns success.
   const swallowing = defineCommand({
     name: "item rename",
     summary: "x",
@@ -288,9 +279,9 @@ describe("a write not sent again keeps WRITE_NOT_RESENT whatever fails after it 
   test("MCP: the same, and a renewal there is kept in the failure it ends with (#194, #195)", async () => {
     withRefresh();
     const server = mcpServer(appOf([swallowing], () => toLoginHost(), [renameItem], renewing()).app);
-    const m: any = ((await server.handle({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "item_rename", arguments: { confirm: true } } })) as any).result;
+    const m: any = await callTool(server, "item_rename", { confirm: true });
     expect(m.isError).toBe(true);
-    const e = JSON.parse(m.content[0].text).error;
+    const e = textOf(m).error;
     expect(e.kind).toBe("session");
     expect(e.writeNotResent).toBe(true);
     expect(e.signInRenewed).toBe(true);

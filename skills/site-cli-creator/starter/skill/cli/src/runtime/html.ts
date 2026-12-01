@@ -135,9 +135,12 @@ function value(scope: Doc | Element, field: { css: string; attr?: string; all?: 
   return read(first(scope, field.css));
 }
 
+/** A content-type header's media type, without its parameters; "" when there is none. */
+export const mediaType = (contentType: string | null | undefined) => (contentType ?? "").split(";")[0]!.trim().toLowerCase();
+
 /** Whether a content-type header names HTML: `text/html` or `application/xhtml+xml` (parameters ignored). */
 export function isHtmlType(contentType: string | null | undefined): boolean {
-  const type = (contentType ?? "").split(";")[0]!.trim().toLowerCase();
+  const type = mediaType(contentType);
   return type === "text/html" || type === "application/xhtml+xml";
 }
 

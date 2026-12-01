@@ -6,7 +6,7 @@ import { selectOne } from "css-select";
 import type { AnyNode, Element } from "domhandler";
 import { parseHtml } from "../../starter/skill/cli/src/runtime/html";
 import type { HtmlNode } from "./html-outline";
-import { zodSource } from "./zod-source";
+import { camelCase, IDENT, zodSource } from "./zod-source";
 
 /** Attributes a field reads instead of text: where a link goes, a machine-readable date, an image. */
 const VALUE_ATTRS = ["href", "datetime", "src", "content", "value"];
@@ -16,10 +16,15 @@ const TAG_NAMES: Record<string, string> = { a: "link", img: "image", h1: "headin
 
 type Field = { name: string; source: string; zod: string };
 
+const isValueAttr = (attr: string) => VALUE_ATTRS.includes(attr) || attr.startsWith("data-");
+
 function camel(words: string[]): string {
-  const parts = words.flatMap((w) => w.split(/[^A-Za-z0-9]+/)).filter(Boolean);
-  const name = parts.map((w, i) => (i === 0 ? w.toLowerCase() : w[0]!.toUpperCase() + w.slice(1).toLowerCase())).join("");
-  return /^[A-Za-z_$]/.test(name) ? name : `f${name}`;
+  return camelCase(words.flatMap((w) => w.split(/[^A-Za-z0-9]+/)).filter(Boolean), "f");
+}
+
+/** Every node of an outline, children included. */
+function descendants(nodes: HtmlNode[]): HtmlNode[] {
+  return nodes.flatMap((n) => [n, ...descendants(n.children ?? [])]);
 }
 
 /** `ul.events`, `li#main.event`: tag, a stable id, classes. */
@@ -47,7 +52,7 @@ function leaves(root: HtmlNode): { node: HtmlNode; path: HtmlNode[] }[] {
     for (const c of n.children ?? []) {
       // A repeated element with values inside it is a nested list of its own; a repeated leaf (tags) is one field of all its matches.
       if (c.many && c !== root && leaves(c).length > 0) continue;
-      if (c.text || (c.attrs ?? []).some((a) => VALUE_ATTRS.includes(a) || a.startsWith("data-")) || c.json) out.push({ node: c, path: [...path, c] });
+      if (c.text || (c.attrs ?? []).some(isValueAttr) || c.json) out.push({ node: c, path: [...path, c] });
       walk(c, [...path, c]);
     }
   };
@@ -139,12 +144,15 @@ class Skeleton {
   }
 }
 
+/** `verified`: it picks its element on the skeleton. */
+type Selector = { css: string; verified: boolean };
+
 /**
  * A selector for `path`'s last node, run from `scope`: the first of its own selector, the nearest named ancestor's
  * with it, and the child path, that picks it on the skeleton. Never a position (`:nth-of-type`): the outline
- * collapses repeated siblings, so it cannot know one. With none, the child path, with a TODO for the agent.
+ * collapses repeated siblings, so it cannot know one. With none, the child path, unverified.
  */
-function verifiedSelector(path: HtmlNode[], sk: Skeleton, scope: HtmlNode | null, pool: HtmlNode[], anchored = false): string {
+function verifiedSelector(path: HtmlNode[], sk: Skeleton, scope: HtmlNode | null, pool: HtmlNode[], anchored = false): Selector {
   const target = path.at(-1)!;
   const own = selectorOf(target);
   const named = [...path.slice(0, -1)].reverse().find((n) => !isPlain(n));
@@ -157,7 +165,11 @@ function verifiedSelector(path: HtmlNode[], sk: Skeleton, scope: HtmlNode | null
   // A container that is a bare tag (`ul`) breaks as soon as the page gains an earlier one: anchor it to a named ancestor first.
   const candidates = anchored && isPlain(target) ? [...withNamed, own, child, ...negated] : [own, ...withNamed, ...negated, child];
   const found = candidates.find((css) => sk.picks(css, scope, target));
-  return found ? JSON.stringify(found) : `${JSON.stringify(child)} /* TODO: an earlier element matches this too: make it specific */`;
+  return { css: found ?? child, verified: found !== undefined };
+}
+
+function selectorSource({ css, verified }: Selector): string {
+  return `${JSON.stringify(css)}${verified ? "" : " /* TODO: an earlier element matches this too: make it specific */"}`;
 }
 
 function uniqueName(name: string, used: Set<string>): string {
@@ -172,17 +184,15 @@ function fieldsOf(root: HtmlNode, used: Set<string>, ownAttrs: boolean, sk: Skel
   const fields: Field[] = [];
   if (ownAttrs) {
     for (const a of root.attrs ?? []) {
-      if (!a.startsWith("data-") && !VALUE_ATTRS.includes(a)) continue;
+      if (!isValueAttr(a)) continue;
       fields.push({ name: uniqueName(attrName(a), used), source: `{ css: ":scope", attr: ${JSON.stringify(a)} }`, zod: "z.string().nullable()" });
     }
   }
   const found = leaves(root);
-  const pool: HtmlNode[] = [];
-  const gather = (n: HtmlNode) => (n.children ?? []).forEach((c) => (pool.push(c), gather(c)));
-  gather(root);
+  const pool = descendants(root.children ?? []);
   for (const { node, path } of found) {
     if (fields.length >= MAX_FIELDS) break;
-    const css = verifiedSelector(path, sk, scope, pool);
+    const css = selectorSource(verifiedSelector(path, sk, scope, pool));
     const base = camel([node.classes?.[0] ?? (node.id !== ":id" ? node.id : undefined) ?? TAG_NAMES[node.tag] ?? node.tag].filter((x): x is string => !!x));
     if (node.json) {
       const type = node.type ? `[type=${JSON.stringify(node.type)}]` : "";
@@ -203,7 +213,7 @@ function fieldsOf(root: HtmlNode, used: Set<string>, ownAttrs: boolean, sk: Skel
     if (node.text && lines) fields.push({ name: uniqueName(base, used), source: `{ css: ${css}, lines: true }`, zod: "z.array(z.string()).nullable()" });
     else if (node.text) fields.push({ name: uniqueName(base, used), source: (node.many ? `{ css: ${css}${all} }` : css) + brTodo, zod: valueZod });
     for (const a of node.attrs ?? []) {
-      if (!VALUE_ATTRS.includes(a) && !a.startsWith("data-")) continue;
+      if (!isValueAttr(a)) continue;
       const name = node.text || base === (TAG_NAMES[node.tag] ?? node.tag) ? `${base}${attrName(a)[0]!.toUpperCase()}${attrName(a).slice(1)}` : base;
       fields.push({ name: uniqueName(name, used), source: `{ css: ${css}, attr: ${JSON.stringify(a)}${all} }`, zod: node.many ? "z.array(z.string().nullable())" : valueZod });
     }
@@ -230,16 +240,13 @@ export function draftHtml(outline: HtmlNode[], from?: string): string[] {
   if (list) {
     const parent = list.above.at(-1);
     // The container is the first element its selector matches on the page (a nav's ul comes first): verified.
-    const everything: HtmlNode[] = [];
-    const gatherAll = (ns: HtmlNode[]) => ns.forEach((n) => (everything.push(n), gatherAll(n.children ?? [])));
-    gatherAll(outline);
-    const container = parent ? verifiedSelector(list.above, sk, null, everything, true) : undefined;
+    const container = parent ? verifiedSelector(list.above, sk, null, descendants(outline), true) : undefined;
     // `each` must match every item, not just the first: the item's own selector, never narrowed to one element.
     const each = JSON.stringify(selectorOf(list.item));
     const listName = camel([parent?.classes?.[0] ?? (parent?.id !== ":id" ? parent?.id : undefined) ?? "items"].filter((x): x is string => !!x));
     const itemFields = fieldsOf(list.item, new Set(), true, sk, list.item);
     const name = uniqueName(listName === parent?.tag ? "items" : listName, used);
-    const inPart = container ? `, in: ${container}` : "";
+    const inPart = container ? `, in: ${selectorSource(container)}` : "";
     fieldsSource = [
       `      ${name}: {`,
       `        each: ${each}${inPart},`,
@@ -250,7 +257,7 @@ export function draftHtml(outline: HtmlNode[], from?: string): string[] {
     ].join("\n");
     responseSource = [`  response: z.object({`, `    ${name}: z.array(`, "      z.object({", objectLines(itemFields, 4, "zod"), "      }),", "    ),", "  }),"].join("\n");
     lines.push(`  // The page answers HTML: html.fields picks the values with CSS selectors (the outline is in the shape`);
-    lines.push(`  // file). Drafted: the repeated ${selectorOf(list.item)} as the list${container ? `, in its container ${JSON.parse(container.split(" /*")[0]!)}, which must be on` : "; give it a container (`in`) that is on"}`);
+    lines.push(`  // file). Drafted: the repeated ${selectorOf(list.item)} as the list${container ? `, in its container ${container.css}, which must be on` : "; give it a container (`in`) that is on"}`);
     lines.push(`  // the page even when the list is empty, so a changed layout is Drift instead of an empty list.`);
   } else {
     const fields = fieldsOf({ tag: "#root", children: outline }, used, false, sk, null);
@@ -279,7 +286,7 @@ export function draftHtml(outline: HtmlNode[], from?: string): string[] {
 export function fromSource(path: string): string {
   // The answer is itself one HTML string (a JSON-encoded fragment).
   if (path === "") return "(body: any) => body";
-  const access = (key: string) => (/^[A-Za-z_$][\w$]*$/.test(key) ? `?.${key}` : `?.[${JSON.stringify(key)}]`);
+  const access = (key: string) => (IDENT.test(key) ? `?.${key}` : `?.[${JSON.stringify(key)}]`);
   const keys = path.split(".");
   if (keys.every((k) => k && k !== "{}" && !k.includes("[]"))) return `(body: any) => body${keys.map(access).join("")}`;
   // The longest string at that key: the outline (and so the fields) came from the richest one (Drupal's `insert`

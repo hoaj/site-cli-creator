@@ -8,14 +8,11 @@ import { defineCommand } from "../src/runtime/command";
 import { Failure } from "../src/runtime/envelope";
 import { serveStdio } from "../src/runtime/mcp";
 import { saveSession } from "../src/runtime/session";
-import { fakeFetch, happySite, json, loginSite, makeApp, makeDeps, makeSite, tempHome } from "./helpers";
+import { callTool, fakeFetch, happySite, json, listTools as tools, loginSite, makeApp, makeDeps, makeSite, rpc as request, tempHome, textOf } from "./helpers";
 
 let home: ReturnType<typeof tempHome>;
 beforeEach(() => (home = tempHome()));
 afterEach(() => home.cleanup());
-
-let nextId = 1;
-const request = (method: string, params?: unknown) => ({ jsonrpc: "2.0", id: nextId++, method, ...(params !== undefined && { params }) });
 
 async function serverFor(site = makeSite(), handler = happySite, logins: Array<Record<string, string> | null> = []) {
   const f = fakeFetch(handler);
@@ -25,18 +22,6 @@ async function serverFor(site = makeSite(), handler = happySite, logins: Array<R
   await server.handle(request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "0" } }));
   return { server, ...f, ...d };
 }
-
-async function tools(server: ReturnType<typeof mcpServer>) {
-  const res: any = await server.handle(request("tools/list"));
-  return res.result.tools as any[];
-}
-
-async function callTool(server: ReturnType<typeof mcpServer>, name: string, args: Record<string, unknown> = {}) {
-  const res: any = await server.handle(request("tools/call", { name, arguments: args }));
-  return res.result;
-}
-
-const textOf = (result: any) => JSON.parse(result.content[0].text);
 
 describe("initialize", () => {
   test("answers with tools capability, server info and instructions", async () => {

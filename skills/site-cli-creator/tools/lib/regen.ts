@@ -129,7 +129,7 @@ export function missingOutputHint(commands: HelpCommand[], runtimeChecksOutput: 
   if (missing.length === 0) return undefined;
   // A plugin made before 0.21.0 has no runtime/output.ts: it did not forget a schema, and an `output` there would not even typecheck.
   if (!runtimeChecksOutput) {
-    return "this plugin's Starter runtime predates output schemas (no runtime/output.ts), so its commands cannot have an `output`: do not add one (the older Command type rejects it). Tell the user, and offer to port runtime/output.ts and runTask from the Starter code (starter/skill/cli/src/runtime/output.ts, runTask and the AfterWrite marks in main.ts, and the output, writeSent and outputSchema parts of runtime/command.ts, help.ts, envelope.ts, call.ts, mcp.ts and remote.ts) as a separate change; do not port unasked.";
+    return "this plugin's Starter runtime predates output schemas (no runtime/output.ts), so its commands cannot have an `output`: do not add one (the older Command type rejects it). Tell the user, and offer to port runtime/output.ts and runTask from the Starter code (starter/skill/cli/src/runtime/output.ts, runTask and the AfterWrite marks in runtime/task.ts, and the output, writeSent and outputSchema parts of runtime/command.ts, help.ts, envelope.ts, call.ts, mcp.ts, mcp-tools.ts and remote.ts, with the files these import that the plugin lacks, such as runtime/zod-schema.ts) as a separate change; do not port unasked.";
   }
   return `no output schema on: ${missing.join(", ")}. An \`output\` Zod schema (what the command prints, with .min(1) or .positive() where a value cannot be empty) turns a renamed field that now prints null or 0 into Drift, and shows agents the shape in help and MCP. Add one to each (add-task step 5, fix).`;
 }
@@ -160,13 +160,18 @@ export function commandsTable(skill: string, commands: HelpCommand[]): string {
   return rows.join("\n");
 }
 
+/** `text` with what stands between two markers replaced by `lines`; undefined when they are not both there, in order. */
+function replaceBetween(text: string, startMarker: string, endMarker: string, lines: string[]): string | undefined {
+  const start = text.indexOf(startMarker);
+  const end = text.indexOf(endMarker);
+  if (start === -1 || end === -1 || end < start) return undefined;
+  return `${text.slice(0, start + startMarker.length)}\n${lines.map((l) => `${l}\n`).join("")}${text.slice(end)}`;
+}
+
 export function replaceCommandsBlock(skillMd: string, table: string): string {
-  const start = skillMd.indexOf(COMMANDS_START);
-  const end = skillMd.indexOf(COMMANDS_END);
-  if (start === -1 || end === -1 || end < start) {
-    fail(`SKILL.md needs ${COMMANDS_START} and ${COMMANDS_END} around the command table`);
-  }
-  return `${skillMd.slice(0, start + COMMANDS_START.length)}\n${table}\n${skillMd.slice(end)}`;
+  const replaced = replaceBetween(skillMd, COMMANDS_START, COMMANDS_END, [table]);
+  if (replaced === undefined) fail(`SKILL.md needs ${COMMANDS_START} and ${COMMANDS_END} around the command table`);
+  return replaced;
 }
 
 /**
@@ -174,14 +179,11 @@ export function replaceCommandsBlock(skillMd: string, table: string): string {
  * per rule; undefined when SKILL.md has no such markers (a plugin made before 0.16.0).
  */
 export function replaceNeverBlock(skillMd: string, never: { request: string; why: string }[]): string | undefined {
-  const start = skillMd.indexOf(NEVER_START);
-  const end = skillMd.indexOf(NEVER_END);
-  if (start === -1 || end === -1 || end < start) return undefined;
   const lines = never.map((n) => {
     const why = n.why.trim().replace(/\s*\n\s*/g, " ");
     return `- ${/[.!?]$/.test(why) ? why : `${why}.`} The CLI never sends \`${n.request}\`; the user does it on the site.`;
   });
-  return `${skillMd.slice(0, start + NEVER_START.length)}\n${lines.map((l) => `${l}\n`).join("")}${skillMd.slice(end)}`;
+  return replaceBetween(skillMd, NEVER_START, NEVER_END, lines);
 }
 
 export function cliPaths(skillDir: string) {

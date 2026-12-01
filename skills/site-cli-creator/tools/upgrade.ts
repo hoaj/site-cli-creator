@@ -12,18 +12,22 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseFlags } from "./lib/args";
-import { readJson, writeJson } from "./lib/manifests";
+import { MANIFESTS, readJson, writeJson } from "./lib/manifests";
 import { fail, progress, runTool } from "./lib/output";
 import { GENERATOR_ROOT, generatorVersion, starterDir } from "./lib/paths";
+import { generatedPath } from "./lib/plugin-files";
 import { repoFromManifest, requireDir } from "./lib/scaffold";
-import { compareVersions, isSiteCode, localStarters, mergeStarter, pickBase, readPlugin, renderStarter, skillOf, type StarterSource } from "./lib/upgrade";
+import { compareVersions, isSiteCode, localStarters, mergeStarter, pickBase, readPlugin, renderStarter, skillOf, type PluginState, type Render, type StarterSource } from "./lib/upgrade";
+
+/** How many past versions are downloaded at once. */
+const DOWNLOADS = 5;
 
 const USAGE = "bun tools/upgrade.ts --dir <plugin> [--starters <folder>]";
 const OFFLINE = "or pass --starters <folder> holding a <X.Y.Z>/ copy of each version's skills/site-cli-creator/starter/";
 
 /** The generator's own GitHub repo, where its version tags are. */
 function generatorRepo(): string {
-  return repoFromManifest(readJson<{ repository?: unknown }>(join(GENERATOR_ROOT, ".claude-plugin", "plugin.json")).repository);
+  return repoFromManifest(readJson(join(GENERATOR_ROOT, MANIFESTS.claude)).repository);
 }
 
 function run(args: string[], cwd?: string): { ok: boolean; out: string; err: string } {
@@ -66,6 +70,25 @@ function githubStarters(repo: string, scratch: string): StarterSource {
   };
 }
 
+type Floor = { version: string; approximate: boolean };
+
+/** The version each CLI skill's Starter code was copied from. */
+function skillFloors(state: PluginState, past: string[], pluginBase: Floor, to: string) {
+  const out: Record<string, { version: string; from: "generated.json" | "generatedWith"; approximate?: true }> = {};
+  for (const skill of state.skills) {
+    const want = state.skillVersions[skill.name];
+    if (want && compareVersions(want, to) >= 0) {
+      out[skill.name] = { version: to, from: "generated.json" };
+      continue;
+    }
+    // A skill with no record (added before add-skill kept one) is only known to be no older than the plugin.
+    const b = want ? pickBase(past, want) : pluginBase;
+    if (!b) fail(`no Starter code at or below ${want} (skills/${skill.name} in generated.json), ${OFFLINE}`);
+    out[skill.name] = { version: b.version, from: want ? "generated.json" : "generatedWith", ...(b.approximate ? { approximate: true as const } : {}) };
+  }
+  return out;
+}
+
 await runTool(async () => {
   const { values } = parseFlags(
     process.argv.slice(2),
@@ -102,26 +125,23 @@ await runTool(async () => {
     // A plugin already at this version keeps its own files; only a skill a record holds back is merged.
     const pluginBase = compareVersions(from, to) === 0 ? { version: to, approximate: false } : pickBase(past, from);
     if (!pluginBase) fail(`no Starter code at or below ${from} (the plugin's generatedWith) in ${values.starters ?? `${repo}'s tags`}, ${OFFLINE}`);
-    const skillBases: Record<string, { version: string; from: "generated.json" | "generatedWith"; approximate?: true }> = {};
-    for (const skill of state.skills) {
-      const want = state.skillVersions[skill.name];
-      if (want && compareVersions(want, to) >= 0) {
-        skillBases[skill.name] = { version: to, from: "generated.json" };
-        continue;
-      }
-      // A skill with no record (added before add-skill kept one) is only known to be no older than the plugin.
-      const b = want ? pickBase(past, want) : pluginBase;
-      if (!b) fail(`no Starter code at or below ${want} (skills/${skill.name} in generated.json), ${OFFLINE}`);
-      skillBases[skill.name] = { version: b.version, from: want ? "generated.json" : "generatedWith", ...(b.approximate ? { approximate: true as const } : {}) };
-    }
+    const skillBases = skillFloors(state, past, pluginBase, to);
     const floors = [pluginBase.version, ...Object.values(skillBases).map((b) => b.version)];
     const oldest = floors.sort(compareVersions)[0]!;
 
-    const renders = [];
-    for (const v of past.filter((v) => compareVersions(v, oldest) >= 0)) {
-      const dir = join(scratch, "renders", v);
-      renderStarter(await source.get(v), dir, state, from);
-      renders.push({ version: v, dir });
+    const wanted = past.filter((v) => compareVersions(v, oldest) >= 0);
+    const renders: Render[] = [];
+    // Downloaded a few at a time, oldest first; of the failures in a batch the oldest version's is the one reported.
+    for (let i = 0; i < wanted.length; i += DOWNLOADS) {
+      const batch = wanted.slice(i, i + DOWNLOADS);
+      const starters = await Promise.allSettled(batch.map((v) => source.get(v)));
+      batch.forEach((version, n) => {
+        const starter = starters[n]!;
+        if (starter.status === "rejected") throw starter.reason;
+        const dir = join(scratch, "renders", version);
+        renderStarter(starter.value, dir, state, from);
+        renders.push({ version, dir });
+      });
     }
     progress(`merging the Starter code of v${oldest}…v${to} into ${state.plugin}`);
     const target = starterDir();
@@ -146,7 +166,7 @@ await runTool(async () => {
       if (next !== text) writeFileSync(site, next);
     }
     // Every part is at this version now, so the per-skill record goes.
-    const genPath = join(dir, "generated.json");
+    const genPath = generatedPath(dir);
     const { skills: _skills, ...generated } = readJson<Record<string, unknown>>(genPath);
     writeJson(genPath, { ...generated, generatedWith: to });
 

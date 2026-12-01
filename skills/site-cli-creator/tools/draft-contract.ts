@@ -11,8 +11,8 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { parseFlags } from "./lib/args";
 import { draftOperation, operationFileName } from "./lib/draft";
+import { EXPLORE, mergeOperation, type OperationShape } from "./lib/operation-shape";
 import { fail, runTool } from "./lib/output";
-import { mergeOperation, type OperationShape } from "./lib/recorder";
 import { parseJson } from "./lib/shape";
 
 const USAGE = "bun tools/draft-contract.ts <shape.json> [--name <op>] [--out <file.ts>]";
@@ -50,7 +50,7 @@ function sameOperationElsewhere(path: string, shape: OperationShape): { files: s
   const shapes: OperationShape[] = [];
   for (const task of readdirSync(captures, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort()) {
     const dir = join(captures, task);
-    if (dir === taskDir || task === "explore") continue;
+    if (dir === taskDir || task === EXPLORE) continue;
     for (const f of readdirSync(dir).filter((n) => n.endsWith(".shape.json")).sort()) {
       const other = parseShape(join(dir, f));
       if (other && other.operation === shape.operation && other.kind === shape.kind && other.host === shape.host) {

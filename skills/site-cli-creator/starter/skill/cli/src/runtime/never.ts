@@ -4,9 +4,9 @@
 // regen refuses the Contract, and tests/never-sent.test.ts fails the plugin's CI.
 import { ContractError, type Surface } from "./envelope";
 import { stripNoise, topLevelDefinitions } from "./graphql";
+import { onSiteDomain, siteDomain } from "./hosts";
 import type { Method, Operation } from "./operation";
-// A cycle with site.ts (it imports neverListProblems): these are used only at call time, never at load.
-import { onSiteDomain, siteDomain, type Fetch, type NeverRule, type Site } from "./site";
+import type { Fetch, NeverRule, Site } from "./site";
 
 const METHODS: string[] = ["GET", "POST", "PUT", "PATCH", "DELETE"] satisfies Method[];
 const GRAPHQL_NAME = /^[_A-Za-z][_0-9A-Za-z]*$/;
@@ -40,7 +40,7 @@ export function neverRuleLabel(rule: NeverRule): string {
   return rule.method ? `${rule.method} ${rule.path}` : rule.path!;
 }
 
-const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+export const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 const globs = new Map<string, RegExp>();
 
@@ -48,7 +48,7 @@ const globs = new Map<string, RegExp>();
 function globRe(path: string): RegExp {
   let re = globs.get(path);
   if (!re) {
-    re = new RegExp(`^${path.replace(/\/+$/, "").split("*").map(escape).join(".*")}/?$`, "i");
+    re = new RegExp(`^${path.replace(/\/+$/, "").split("*").map(escapeRegExp).join(".*")}/?$`, "i");
     globs.set(path, re);
   }
   return re;
@@ -74,6 +74,8 @@ function normalPath(pathname: string): string {
 
 const methodMatches = (rule: NeverRule, method: string) => !rule.method || rule.method === method.toUpperCase();
 const nameMatches = (rule: NeverRule, names: string[]) => rule.graphql !== undefined && names.some((n) => n.toLowerCase() === rule.graphql!.toLowerCase());
+const ruleMatches = (rule: NeverRule, method: string, path: string, names: string[]) =>
+  rule.path !== undefined ? methodMatches(rule, method) && globRe(rule.path).test(path) : nameMatches(rule, names);
 
 /**
  * The root fields of every mutation in a GraphQL document, aliases resolved: `placeOrder` in
@@ -184,7 +186,7 @@ export function forbiddenRequest(site: Site, req: { method: string; url: string;
     if (query) names.push(...graphqlNames({ query }));
     if (req.body) names.push(...bodyNames(req.body));
   }
-  return list.find((r) => (r.path !== undefined ? methodMatches(r, req.method) && globRe(r.path).test(path) : nameMatches(r, names)));
+  return list.find((r) => ruleMatches(r, req.method, path, names));
 }
 
 /**
@@ -200,11 +202,11 @@ export function forbiddenOperation(site: Site, op: Operation): NeverRule | undef
   if (op.graphql !== undefined) {
     const names = [op.name, ...graphqlNames({ query: op.graphql })];
     const path = site.graphqlPath ?? "/graphql";
-    return list.find((r) => (r.path !== undefined ? methodMatches(r, "POST") && globRe(r.path).test(path) : nameMatches(r, names)));
+    return list.find((r) => ruleMatches(r, "POST", path, names));
   }
   if (!op.rest) return undefined;
   const { method, path } = op.rest;
-  return list.find((r) => r.path !== undefined && methodMatches(r, method) && globRe(r.path).test(path));
+  return list.find((r) => ruleMatches(r, method, path, []));
 }
 
 const describeRule = (rule: NeverRule) => `${neverRuleLabel(rule)} (${rule.why})`;
@@ -268,7 +270,7 @@ export function neverInSource(site: Site, files: { path: string; text: string }[
     return list
       .filter((rule) => {
         if (rule.path === undefined) {
-          const name = escape(rule.graphql!);
+          const name = escapeRegExp(rule.graphql!);
           return new RegExp(`\\b(?:query|mutation|subscription)\\s+${name}(?![\\w$])|\\boperationName["']?\\s*:\\s*["'\`]${name}["'\`]`, "i").test(f.text);
         }
         const glob = globRe(rule.path);
@@ -294,12 +296,6 @@ export class NeverSent extends ContractError {
   }
 }
 
-/** Throws NeverSent when site.never forbids this request. */
-export function refuseNever(site: Site, req: { method: string; url: string; body?: string }, what?: string): void {
-  const rule = forbiddenRequest(site, req);
-  if (rule) throw new NeverSent(rule, what);
-}
-
 /** A request body as text, for matching: strings, forms, FormData's text fields, Blobs and buffers. A stream is not read. */
 async function bodyText(body: RequestInit["body"], request: Request | undefined): Promise<string | undefined> {
   if (body === undefined || body === null) return request ? request.clone().text().catch(() => undefined) : undefined;
@@ -317,6 +313,7 @@ async function bodyText(body: RequestInit["body"], request: Request | undefined)
 
 const MAX_HOPS = 20;
 const GUARDED = Symbol("site.never guard");
+const isGuarded = (f: Fetch) => (f as { [GUARDED]?: true })[GUARDED] === true;
 
 /** Headers that describe a body: dropped when a redirect turns the request into a GET, as fetch does. */
 const BODY_HEADERS = ["content-type", "content-length", "content-encoding", "content-language", "content-location"];
@@ -324,7 +321,7 @@ const BODY_HEADERS = ["content-type", "content-length", "content-encoding", "con
 
 /** `to` (a fetch that only adds headers around `from`) is as guarded as `from` is, so guardFetch leaves it as it is. */
 export function keepGuard(from: Fetch, to: Fetch): Fetch {
-  if ((from as { [GUARDED]?: true })[GUARDED]) Object.defineProperty(to, GUARDED, { value: true });
+  if (isGuarded(from)) Object.defineProperty(to, GUARDED, { value: true });
   return to;
 }
 
@@ -342,7 +339,7 @@ export function keepGuard(from: Fetch, to: Fetch): Fetch {
  * (its domain keeps the session's headers). A fetch already guarded is returned as it is.
  */
 export function guardFetch(site: Site, fetch: Fetch, onRefuse?: (refused: NeverSent) => void, origin: string = site.origin): Fetch {
-  if (rules(site).length === 0 || (fetch as { [GUARDED]?: true })[GUARDED]) return fetch;
+  if (rules(site).length === 0 || isGuarded(fetch)) return fetch;
   const refuse = (req: { method: string; url: string; body?: string }) => {
     const rule = forbiddenRequest(site, req);
     if (!rule) return;

@@ -8,13 +8,11 @@ import { defineCommand } from "../src/runtime/command";
 import { EXIT, Failure, ProfileUnavailable } from "../src/runtime/envelope";
 import { flagSpecs } from "../src/runtime/help";
 import { loadSession, saveSession } from "../src/runtime/session";
-import { fakeFetch, happySite, json, loginSite, makeApp, makeDeps, makeSite, tempHome } from "./helpers";
+import { errorOf, fakeFetch, happySite, json, loginSite, makeApp, makeDeps, makeSite, tempHome } from "./helpers";
 
 let home: ReturnType<typeof tempHome>;
 beforeEach(() => (home = tempHome()));
 afterEach(() => home.cleanup());
-
-const errorOf = (o: unknown) => (o as { error: Record<string, any> }).error;
 
 function inputError(fn: () => unknown): string {
   try {

@@ -7,12 +7,12 @@ import { z } from "zod";
 import { checkSession, mcpTools, type App } from "../src/main";
 import { defineCommand } from "../src/runtime/command";
 import { Failure, SIGN_IN_RENEWED, WRITE_NOT_RESENT } from "../src/runtime/envelope";
-import { BUILTIN_FLAGS } from "../src/runtime/help";
+import { BUILTINS } from "../src/runtime/help";
 import { remoteConfig } from "../src/runtime/remote-config";
 import { serveHttp } from "../src/runtime/remote";
 import { persistenceWarning, readStatus, statusFile, writeStatus } from "../src/runtime/setup";
 import { sessionFile } from "../src/runtime/session";
-import { CLAUDE_CB, authorizePage, fakeFetch, getCustomer, getOrder, happySite, listProducts, json, loginSite, makeApp, makeDeps, makeSite, pkce, postLogin, register, renameOrder, tempHome, token, withFreePort, type Recorded } from "./helpers";
+import { fakeFetch, getCustomer, getOrder, happySite, json, listProducts, loginSite, makeApp, makeDeps, makeSite, mcpRequest, renameOrder, signInOwner, tempHome, textOf, withFreePort, type Recorded } from "./helpers";
 
 const PW = "correct horse battery";
 const GOOD = "GOOD-SESSION-VALUE";
@@ -92,33 +92,14 @@ const stored = () => readFileSync(sessionFile(home.dir), "utf8");
 
 // --- the Server sign-in, as a client like claude.ai does it ---
 
-async function signIn(base: string) {
-  const client = await (await register(base)).json();
-  const { verifier, challenge } = pkce();
-  const page = await (await authorizePage(base, client.client_id, challenge)).text();
-  const requestId = page.match(/name="request" value="([^"]+)"/)![1]!;
-  const done = await (await postLogin(base, requestId, PW)).text();
-  const raw = done.match(/http-equiv="refresh" content="0;url=([^"]+)"/)![1]!;
-  const code = new URL(raw.replaceAll("&amp;", "&")).searchParams.get("code")!;
-  const res = await token(base, { grant_type: "authorization_code", code, code_verifier: verifier, client_id: client.client_id, redirect_uri: CLAUDE_CB, resource: `${base}/mcp` });
-  expect(res.status).toBe(200);
-  return (await res.json()).access_token as string;
-}
+const signIn = async (base: string) => (await signInOwner(base, PW)).tokens.access_token as string;
 
-let rpcId = 1;
-function mcp(base: string, accessToken: string, method: string, params?: unknown) {
-  return req(`${base}/mcp`, {
-    method: "POST",
-    headers: { authorization: `Bearer ${accessToken}`, "content-type": "application/json", accept: "application/json, text/event-stream" },
-    body: JSON.stringify({ jsonrpc: "2.0", id: rpcId++, method, ...(params !== undefined && { params }) }),
-  });
-}
+const mcp = (base: string, accessToken: string, method: string, params?: unknown) => req(`${base}/mcp`, mcpRequest(accessToken, method, params));
 
 async function toolCall(base: string, accessToken: string, name: string, args: object = {}) {
   const r = await mcp(base, accessToken, "tools/call", { name, arguments: args });
   return JSON.parse(r.text).result as { content: Array<{ text: string }>; isError?: boolean };
 }
-const textOf = (result: { content: Array<{ text: string }> }) => JSON.parse(result.content[0]!.text);
 
 describe("the Setup page", () => {
   test("shows the site and a missing Session without a password, is not cached, and has the three forms", async () => {
@@ -144,7 +125,7 @@ describe("the Setup page", () => {
     expect(root.status).toBe(302);
     expect(root.headers.get("location")).toBe("/setup");
     expect(notes.some((n) => n.includes("listening") && n.includes(`${base}/setup`))).toBe(true);
-    expect(BUILTIN_FLAGS.mcp!.find((f) => f.name === "--http")!.description).toContain("/setup");
+    expect(BUILTINS.mcp.flags.find((f) => f.name === "--http")!.description).toContain("/setup");
     const html = (await req(`${base}/setup`)).text;
     expect(html.indexOf(".wrap{max-width:560px}")).toBeGreaterThan(html.indexOf(".wrap{max-width:460px"));
   });

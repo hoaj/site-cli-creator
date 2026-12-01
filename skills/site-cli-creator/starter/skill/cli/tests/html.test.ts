@@ -3,26 +3,13 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { z } from "zod";
 import { buildRequest, decodeBody } from "../src/runtime/call";
-import { Failure } from "../src/runtime/envelope";
 import { extractHtml } from "../src/runtime/html";
 import { defineOperation } from "../src/runtime/operation";
-import { client, fakeFetch, makeDeps, makeSite, tempHome } from "./helpers";
+import { client, failure, fakeFetch, html as htmlResponse, makeDeps, makeSite, tempHome } from "./helpers";
 
 let home: ReturnType<typeof tempHome>;
 beforeEach(() => (home = tempHome()));
 afterEach(() => home.cleanup());
-
-async function failure(p: Promise<unknown>): Promise<Failure> {
-  try {
-    await p;
-  } catch (e) {
-    if (e instanceof Failure) return e;
-    throw e;
-  }
-  throw new Error("expected a Failure");
-}
-
-const htmlResponse = (body: string, status = 200) => new Response(body, { status, headers: { "content-type": "text/html; charset=utf-8" } });
 
 // Sloppy server-rendered HTML, as a CGI script writes it: no </li>, no </p>, a <br> between words.
 const PAGE = `<!doctype html><html><head><title>Planted Title Value</title>

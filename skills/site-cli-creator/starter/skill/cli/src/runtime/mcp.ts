@@ -1,5 +1,5 @@
 // The `mcp` built-in's protocol side: JSON-RPC 2.0 over stdio, one JSON message per line
-// (MCP's stdio transport), serving tools only. main.ts builds the tools from the same Task
+// (MCP's stdio transport), serving tools only. mcp-tools.ts builds the tools from the same Task
 // commands the CLI runs, so a tool result is exactly what the command prints: its result, a
 // dry run, or an error envelope. Nothing else may reach stdout; progress stays on stderr.
 import { z } from "zod";

@@ -5,6 +5,8 @@ import { selectorProblem } from "./html";
 import { neverListProblems } from "./never";
 import type { Method } from "./operation";
 
+export { loginHostName, onSiteDomain, siteDomain } from "./hosts";
+
 export type Auth = "login" | "none";
 /**
  * How Operations reach the site. "fetch": from the CLI itself. "browser": from a tab of the user's
@@ -262,29 +264,6 @@ export function tokenMatches(pattern: string | RegExp, url: string): boolean {
   return typeof pattern === "string" ? url.includes(pattern) : pattern.test(url);
 }
 
-/**
- * The site's domain: the origin's host name without `www.`. It and its subdomains are the site's
- * hosts, the ones the generator's Capture tool records (`api.example.com` for `www.example.com`).
- */
-export function siteDomain(origin: string): string {
-  return new URL(origin).hostname.toLowerCase().replace(/^www\./, "");
-}
-
-/** Whether a host name is on the site's domain (siteDomain): the domain itself or a subdomain. */
-export function onSiteDomain(domain: string, host: string): boolean {
-  const h = host.toLowerCase();
-  return h === domain || h.endsWith(`.${domain}`);
-}
-
-/** A host name from a login host entry (`login.example.com`, `localhost:4100`, or a URL). */
-export function loginHostName(entry: string): string {
-  try {
-    return new URL(entry.includes("://") ? entry : `http://${entry}`).hostname.toLowerCase();
-  } catch {
-    return entry.toLowerCase();
-  }
-}
-
 export function isLoginHost(site: Site, url: string): boolean {
   try {
     const { host, hostname } = new URL(url);
@@ -292,6 +271,19 @@ export function isLoginHost(site: Site, url: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** login.signedOutSelector, for a site that signs in. */
+export const signedOutSelector = (site: Site): string | undefined => (site.auth === "login" ? site.login?.signedOutSelector : undefined);
+
+/**
+ * Which of the site's sign-in pages a URL is: "host" for a page on a login host, "path" for one of
+ * login.paths on the origin, undefined for any other page, for no URL, and for auth "none".
+ */
+export function signedOutUrl(site: Site, url: string, origin: string): "host" | "path" | undefined {
+  if (site.auth !== "login") return undefined;
+  if (isLoginHost(site, url)) return "host";
+  return URL.canParse(url) && isLoginPath(site, new URL(url), origin) ? "path" : undefined;
 }
 
 /**

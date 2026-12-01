@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { z } from "zod";
 import { Client, type Deps } from "../src/runtime/call";
 import { defineCommand } from "../src/runtime/command";
+import { Failure } from "../src/runtime/envelope";
+import type { McpServer } from "../src/runtime/mcp";
 import { defineOperation } from "../src/runtime/operation";
 import { defineSite, type SiteConfig } from "../src/runtime/site";
 import type { App } from "../src/main";
@@ -65,6 +67,23 @@ export function fakeFetch(handler: Handler) {
 
 export const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
+
+export const html = (body: string, status = 200, headers: Record<string, string> = {}) =>
+  new Response(body, { status, headers: { "content-type": "text/html; charset=utf-8", ...headers } });
+
+/** The Failure `p` ends with; anything else it throws passes on, and no failure at all is an error. */
+export async function failure(p: Promise<unknown>): Promise<Failure> {
+  try {
+    await p;
+  } catch (e) {
+    if (e instanceof Failure) return e;
+    throw e;
+  }
+  throw new Error("expected a Failure");
+}
+
+/** The error of an envelope run() printed. */
+export const errorOf = (output: unknown) => (output as { error: Record<string, any> }).error;
 
 /** A Deps with no Chrome: `login` answers from the queue (null = sign-in didn't complete). */
 export function makeDeps(fetch: Deps["fetch"], home: string, logins: Array<Record<string, string> | null> = []) {
@@ -158,6 +177,26 @@ export const crashCommand = defineCommand({
   },
 });
 
+// ---- what the output-schema tests run: one read, one write, and a command that only returns ----
+
+export const getItem = defineOperation({
+  name: "GET /api/items/:id",
+  effect: "read",
+  rest: { method: "GET", path: "/api/items/:id" },
+  variables: z.object({ id: z.string() }),
+  response: z.object({ id: z.string(), total: z.number().optional(), label: z.string().optional(), rows: z.array(z.object({ name: z.string().optional() })).optional() }),
+});
+
+export const renameItem = defineOperation({
+  name: "PATCH /api/items/:id",
+  effect: "write",
+  rest: { method: "PATCH", path: "/api/items/:id", body: (v) => ({ name: v.name }) },
+  variables: z.object({ id: z.string(), name: z.string() }),
+  response: z.object({ ok: z.boolean() }),
+});
+
+export const quiet = (name: string, output: z.ZodType, result: () => unknown) => defineCommand({ name, summary: "x", args: z.object({}), uses: [], output, run: async () => result() as never });
+
 export function makeApp(site: ReturnType<typeof makeSite>, deps: Deps, extra: Partial<App> = {}): App {
   return {
     site,
@@ -181,6 +220,25 @@ export function happySite(req: Recorded): Response {
   }
   return json({ message: "nope" }, 404);
 }
+
+// ---- the MCP server's JSON-RPC, over stdio and HTTP ----
+
+let rpcId = 1;
+/** One JSON-RPC message, with an id no other message of this run has. */
+export const rpc = (method: string, params?: unknown) => ({ jsonrpc: "2.0", id: rpcId++, method, ...(params !== undefined && { params }) });
+
+export async function listTools(server: McpServer): Promise<any[]> {
+  const res: any = await server.handle(rpc("tools/list"));
+  return res.result.tools;
+}
+
+export async function callTool(server: McpServer, name: string, args: Record<string, unknown> = {}) {
+  const res: any = await server.handle(rpc("tools/call", { name, arguments: args }));
+  return res.result;
+}
+
+/** The JSON a tool's result carries as text. */
+export const textOf = (result: any) => JSON.parse(result.content[0].text);
 
 // ---- remote mode (`mcp --http`): ports and the Server sign-in's building blocks ----
 
@@ -240,3 +298,41 @@ export function postLogin(base: string, requestId: string, password: string) {
 export function token(base: string, body: Record<string, string>) {
   return fetch(`${base}/token`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(body) });
 }
+
+/** The sign-in form's request id, if the page has the form. */
+export const requestIdOf = (html: string) => html.match(/name="request" value="([^"]+)"/)?.[1];
+
+/** The code (and state) a finished sign-in sends the client back with. */
+export function codeOf(html: string): { code: string; state: string | null } {
+  const raw = html.match(/http-equiv="refresh" content="0;url=([^"]+)"/)?.[1];
+  if (!raw) throw new Error(`no redirect in sign-in answer:\n${html}`);
+  const url = new URL(raw.replaceAll("&amp;", "&"));
+  const code = url.searchParams.get("code");
+  if (!code) throw new Error("the sign-in redirect has no code");
+  return { code, state: url.searchParams.get("state") };
+}
+
+/** The whole Server sign-in, as a client like claude.ai does it. */
+export async function signInOwner(base: string, password: string, redirect = CLAUDE_CB) {
+  const client = await (await register(base, redirect)).json();
+  const { verifier, challenge } = pkce();
+  const page = await (await authorizePage(base, client.client_id, challenge, { redirect })).text();
+  const requestId = requestIdOf(page);
+  if (!requestId) throw new Error(`no sign-in form:\n${page}`);
+  const { code, state } = codeOf(await (await postLogin(base, requestId, password)).text());
+  const res = await token(base, { grant_type: "authorization_code", code, code_verifier: verifier, client_id: client.client_id, redirect_uri: redirect, resource: `${base}/mcp` });
+  if (res.status !== 200) throw new Error(`/token answered ${res.status}: ${await res.text()}`);
+  return { client, tokens: await res.json(), state };
+}
+
+/** The request that sends one JSON-RPC call to /mcp (without a token when it is null). */
+export const mcpRequest = (accessToken: string | null, method: string, params?: unknown, headers: Record<string, string> = {}) => ({
+  method: "POST",
+  headers: {
+    ...(accessToken && { authorization: `Bearer ${accessToken}` }),
+    "content-type": "application/json",
+    accept: "application/json, text/event-stream",
+    ...headers,
+  },
+  body: JSON.stringify(rpc(method, params)),
+});

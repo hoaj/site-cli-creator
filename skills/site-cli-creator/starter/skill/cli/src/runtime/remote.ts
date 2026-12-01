@@ -8,8 +8,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { getOAuthProtectedResourceMetadataUrl, mcpAuthRouter } from "@modelcontextprotocol/sdk/server/auth/router.js";
 import { requireBearerAuth } from "@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js";
 import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } from "@modelcontextprotocol/sdk/types.js";
-import { Failure } from "./envelope";
-import { notResentNext, WRITE_NOT_RESENT, WRITE_SENT } from "./envelope";
+import { Failure, notResentNext, WRITE_NOT_RESENT, WRITE_SENT } from "./envelope";
 import { listedTools, toolResult, type McpTool, type ServerInfo } from "./mcp";
 import { OAuthStore, OwnerProvider, failedPage, returningPage, signedInPage } from "./owner-auth";
 import { redirectAllowed, type RemoteConfig } from "./remote-config";
@@ -28,7 +27,7 @@ export type ServeOptions = {
   host?: string;
   /** The host's environment, for the Setup page's volume warning. */
   env?: Env;
-  /** One live read with a candidate Session (main.ts builds it from the registry), before it is stored. */
+  /** One live read with a candidate Session (mcp-tools.ts checkSession), before it is stored. */
   checkSession: (candidate: Session) => Promise<SessionCheck>;
   note: (message: string) => void;
   now?: () => number;
@@ -65,11 +64,6 @@ function readCapped(req: express.Request, cap: number): Promise<Buffer | null> {
   });
 }
 
-/** Writes the Setup status of a Session checked at `at`, keeping the upload time it had. */
-function checkedStatus(dir: string, at: string, state: "valid" | "expired", uploadedAt?: string, reason?: string): void {
-  writeStatus(dir, { state, ...(uploadedAt && { uploadedAt }), checkedAt: at, ...(reason !== undefined && { reason }) });
-}
-
 /**
  * A `session` failure in remote mode is the Owner's to fix, not the client's: the Setup page then
  * shows the Session as expired (when one was stored), and `next` names that page, not the login tool.
@@ -84,7 +78,7 @@ function sessionFailure(output: unknown, code: number, setup: SetupInfo): unknow
       const status = readStatus(setup.dir);
       // An "unchecked" with checkedAt is a renewal's (below); an upload or a login on this host writes none.
       if (status.state === "expired" || (status.state === "unchecked" && status.checkedAt)) {
-        checkedStatus(setup.dir, new Date(setup.now()).toISOString(), "valid", status.uploadedAt);
+        writeStatus(setup.dir, { state: "valid", uploadedAt: status.uploadedAt, checkedAt: new Date(setup.now()).toISOString() });
       }
     }
     return output;
@@ -98,8 +92,8 @@ function sessionFailure(output: unknown, code: number, setup: SetupInfo): unknow
   const before = readStatus(setup.dir);
   if (before.state !== "missing") {
     const at = new Date(setup.now()).toISOString();
-    if (renewed) writeStatus(setup.dir, { state: "unchecked", ...(before.uploadedAt && { uploadedAt: before.uploadedAt }), checkedAt: at });
-    else checkedStatus(setup.dir, at, "expired", before.uploadedAt, String(error.message ?? ""));
+    const { uploadedAt } = before;
+    writeStatus(setup.dir, renewed ? { state: "unchecked", uploadedAt, checkedAt: at } : { state: "expired", uploadedAt, checkedAt: at, reason: String(error.message ?? "") });
   }
   const owner = `the Owner to give this server a new Session at ${setup.url} (they run ${setup.skill} login on their computer and upload the session.json)`;
   const sent = error.writeSent ? `${WRITE_SENT} ` : "";
@@ -261,7 +255,7 @@ export async function serveHttp(o: ServeOptions): Promise<RemoteServer> {
         const result = await o.checkSession({ headers, ids, accounts, refresh, savedAt: at });
         if (!result.ok) return result;
         saveSession(o.dir, result.session ? { ...result.session, savedAt: at } : { headers, ids, accounts, ...(refresh && { refresh }), savedAt: at });
-        if (result.tried > 0) checkedStatus(o.dir, at, "valid", at);
+        if (result.tried > 0) writeStatus(o.dir, { state: "valid", uploadedAt: at, checkedAt: at });
         else writeStatus(o.dir, { state: "unchecked", uploadedAt: at });
         return result;
       });

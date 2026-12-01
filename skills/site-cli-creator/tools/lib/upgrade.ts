@@ -6,11 +6,12 @@
 // base render and the target render. The site's own code is never touched.
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
-import { MANIFESTS, MARKETPLACES, readJson } from "./manifests";
+import { MARKETPLACES, readJson } from "./manifests";
 import { fail } from "./output";
+import { generatedPath, layoutOf, pluginTokens, readGenerated, readManifest, SEMVER } from "./plugin-files";
 import { copyPluginStarter, copySkillStarter } from "./render";
 import { repoFromManifest } from "./scaffold";
-import { layoutTokens, type Layout, type Tokens } from "./template";
+import { isBinary, layoutTokens, type Layout, type Tokens } from "./template";
 
 export type PluginSkill = { name: string; origin: string; auth: "login" | "none" };
 
@@ -28,8 +29,6 @@ export type PluginState = {
   tokens: Tokens;
   skills: PluginSkill[];
 };
-
-const SEMVER = /^(\d+)\.(\d+)\.(\d+)$/;
 
 export function compareVersions(a: string, b: string): number {
   const [x, y] = [a, b].map((v) => {
@@ -81,16 +80,14 @@ function readSkill(pluginDir: string, name: string): PluginSkill {
 
 /** Reads what the Starter code was filled with in this plugin: its manifest, generated.json and each CLI skill's site.ts. */
 export function readPlugin(dir: string): PluginState {
-  const manifest = readJson<{ name?: unknown; version?: unknown; repository?: unknown; description?: unknown }>(join(dir, MANIFESTS.claude));
-  if (typeof manifest.name !== "string" || typeof manifest.version !== "string") fail(`${MANIFESTS.claude} needs name and version`);
-  const genPath = join(dir, "generated.json");
-  if (!existsSync(genPath)) fail(`${genPath} not found: upgrade works on a plugin made by site-cli-creator's new`);
-  const generated = readJson<{ generatedWith?: unknown; maintainer?: unknown; pluginDir?: unknown; skills?: unknown }>(genPath);
-  if (typeof generated.generatedWith !== "string") fail(`${genPath} has no generatedWith`);
-  const plugin = manifest.name;
+  const manifest = readManifest(dir);
+  const { plugin, version } = manifest;
+  const generated = readGenerated(dir);
+  if (!generated) fail(`${generatedPath(dir)} not found: upgrade works on a plugin made by site-cli-creator's new`);
+  const { generatedWith, pluginDir, skills: skillVersions } = generated;
+  if (generatedWith === undefined) fail(`${generatedPath(dir)} has no generatedWith`);
   const repo = repoFromManifest(manifest.repository);
-  const pluginDir = typeof generated.pluginDir === "string" && generated.pluginDir !== "" ? generated.pluginDir : ".";
-  const layout: Layout = pluginDir === "." ? "standalone" : "shared";
+  const layout = layoutOf(pluginDir);
   const root = pluginDir === "." ? dir : join(dir, ...pluginDir.split("/").map(() => ".."));
   let marketplace = plugin;
   if (layout === "shared") {
@@ -105,13 +102,8 @@ export function readPlugin(dir: string): PluginState {
       }
     }
   }
-  const owner = repo.split("/")[0] as string;
   const tokens: Tokens = {
-    PLUGIN: plugin,
-    REPO: repo,
-    OWNER: owner,
-    DESCRIPTION: typeof manifest.description === "string" ? manifest.description : "",
-    MAINTAINER: typeof generated.maintainer === "string" ? generated.maintainer : owner,
+    ...pluginTokens({ ...manifest, repo, maintainer: generated.maintainer }),
     ...layoutTokens(layout, plugin),
     MARKETPLACE: marketplace,
   };
@@ -122,11 +114,7 @@ export function readPlugin(dir: string): PluginState {
         .map((d) => readSkill(dir, d.name))
         .sort((a, b) => a.name.localeCompare(b.name))
     : [];
-  const skillVersions: Record<string, string> = {};
-  if (generated.skills && typeof generated.skills === "object") {
-    for (const [name, v] of Object.entries(generated.skills)) if (typeof v === "string" && SEMVER.test(v)) skillVersions[name] = v;
-  }
-  return { root, pluginDir, layout, plugin, version: manifest.version, generatedWith: generated.generatedWith, skillVersions, tokens, skills };
+  return { root, pluginDir, layout, plugin, version, generatedWith, skillVersions, tokens, skills };
 }
 
 /** Paths in a CLI skill that hold the site's own code or what regen writes: the merge never touches them. */
@@ -147,20 +135,22 @@ export function renderStarter(starter: string, out: string, state: PluginState, 
   }
 }
 
-/** The CLI skill a repo-relative path belongs to, or null for the plugin's own files. */
-export function skillOf(rel: string, state: PluginState): string | null {
+/** A repo-relative path inside a CLI skill, as the skill and the path in it; null for the plugin's own files. */
+function inSkill(rel: string, state: PluginState): { skill: string; path: string } | null {
   const prefix = `${state.pluginDir === "." ? "" : `${state.pluginDir}/`}skills/`;
   if (!rel.startsWith(prefix)) return null;
-  const name = rel.slice(prefix.length).split("/")[0];
-  return state.skills.some((s) => s.name === name) ? (name as string) : null;
+  const [skill, ...path] = rel.slice(prefix.length).split("/") as [string, ...string[]];
+  return state.skills.some((s) => s.name === skill) ? { skill, path: path.join("/") } : null;
+}
+
+/** The CLI skill a repo-relative path belongs to, or null for the plugin's own files. */
+export function skillOf(rel: string, state: PluginState): string | null {
+  return inSkill(rel, state)?.skill ?? null;
 }
 
 export function isSiteCode(rel: string, state: PluginState): boolean {
-  for (const skill of state.skills) {
-    const prefix = `${state.pluginDir === "." ? "" : `${state.pluginDir}/`}skills/${skill.name}/`;
-    if (rel.startsWith(prefix) && SITE_CODE.some((re) => re.test(rel.slice(prefix.length)))) return true;
-  }
-  return false;
+  const at = inSkill(rel, state);
+  return at !== null && SITE_CODE.some((re) => re.test(at.path));
 }
 
 function listFiles(dir: string): string[] {
@@ -202,8 +192,6 @@ export type MergeReport = {
 /** One version's Starter code rendered for this plugin (renderStarter). */
 export type Render = { version: string; dir: string };
 
-const isBinary = (buf: Buffer) => buf.subarray(0, 8000).includes(0);
-
 /** A file's content for comparing and merging: text with LF line endings (a Windows checkout has CRLF), binary as is. */
 function content(path: string): Buffer {
   const raw = readFileSync(path);
@@ -224,6 +212,21 @@ function linesApart(a: Buffer, b: Buffer): number {
   }
   for (const c of counts.values()) n += c;
   return n;
+}
+
+/** The past version whose `rel` has the fewest lines apart from `current`: the older on a tie. */
+function closestBase(bases: Render[], rel: string, current: Buffer): { version: string; text: Buffer } | null {
+  let base: { version: string; text: Buffer } | null = null;
+  let best = Infinity;
+  for (const r of bases) {
+    const text = content(join(r.dir, rel));
+    const n = isBinary(text) || isBinary(current) ? 0 : linesApart(text, current);
+    if (n < best) {
+      best = n;
+      base = { version: r.version, text };
+    }
+  }
+  return base;
 }
 
 /**
@@ -306,16 +309,7 @@ export function mergeStarter(
       report.updated.push(rel);
       continue;
     }
-    let base: { version: string; text: Buffer } | null = null;
-    let best = Infinity;
-    for (const r of bases) {
-      const text = content(join(r.dir, rel));
-      const n = isBinary(text) || isBinary(current) ? 0 : linesApart(text, current);
-      if (n < best) {
-        best = n;
-        base = { version: r.version, text };
-      }
-    }
+    const base = closestBase(bases, rel, current);
     if (base && first && base.version !== first.version) report.newerBases[rel] = base.version;
     if (base && base.text.equals(theirs)) continue; // the plugin's edit already holds every Starter change to it
     if (isBinary(current) || isBinary(theirs) || (base && isBinary(base.text))) {

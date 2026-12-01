@@ -7,8 +7,9 @@
 // each MCP tool call, the Client around a sign-in).
 import type { BrowserContext, Page, Response as PlaywrightResponse } from "playwright-core";
 import { Failure } from "./envelope";
-import { closeContext, launchInMemory } from "./login";
-import { effectiveOrigin, isTest, onSiteDomain, siteDomain, type Env, type Fetch, type Site } from "./site";
+import { closeContext, launchInMemory } from "./chrome-context";
+import { onSiteDomain, siteDomain } from "./hosts";
+import { effectiveOrigin, isTest, type Env, type Fetch, type Site } from "./site";
 
 /** `cookies()`: what Chrome holds for the origin, by name, the tab opened first (SiteCtx.cookies). */
 export type BrowserTransport = { fetch: Fetch; cookies(cookieHeader?: string): Promise<Record<string, string>>; close(): Promise<void> };
@@ -64,6 +65,16 @@ export function browserTransport(site: Site, options: { env: Env; note(message: 
     return page;
   }
 
+  /** The open tab, or a new one with the session's cookies. Throws the Failure when Chrome is missing, else transportError("page"). */
+  async function tab(cookieHeader: string | undefined): Promise<Page> {
+    try {
+      return await (opening ??= open(cookieHeader));
+    } catch (e) {
+      await close();
+      throw e instanceof Failure ? e : transportError("page");
+    }
+  }
+
   const fetch: Fetch = async (input, init = {}) => {
     const source = input instanceof Request ? input : undefined;
     const url = new URL(source ? source.url : String(input)).href;
@@ -74,15 +85,7 @@ export function browserTransport(site: Site, options: { env: Env; note(message: 
     const body = requestBody(raw, sent);
     const redirect = init.redirect ?? "follow";
 
-    let page: Page;
-    try {
-      opening ??= open(sent.get("cookie") ?? undefined);
-      page = await opening;
-    } catch (e) {
-      await close();
-      if (e instanceof Failure) throw e; // Chrome is missing
-      throw transportError("page");
-    }
+    const page = await tab(sent.get("cookie") ?? undefined);
     const headers: Record<string, string> = {};
     sent.forEach((v, k) => {
       if (!BROWSER_OWNED.test(k)) headers[k] = v;
@@ -151,13 +154,11 @@ export function browserTransport(site: Site, options: { env: Env; note(message: 
 
   const cookies = async (cookieHeader?: string): Promise<Record<string, string>> => {
     try {
-      opening ??= open(cookieHeader); // with the session's cookies, as an Operation's first request would
-      await opening;
+      await tab(cookieHeader); // with the session's cookies, as an Operation's first request would
     } catch (e) {
-      await close();
       if (e instanceof Failure) throw e; // Chrome is missing
       // The site did not load in Chrome: the hook cannot read its cookies, so it stops as a fetch would.
-      throw new Failure("network", `${origin} isn't responding (${transportError("page").message}).`);
+      throw new Failure("network", `${origin} isn't responding (${(e as Error).message}).`);
     }
     if (!context) return {};
     // Every cookie on the site's domain, whatever its Path (an XSRF cookie on /api) or host; on a

@@ -99,6 +99,9 @@ export function notResentNext(renewed: boolean, signIn: string): string {
   return renewed ? `${SIGN_IN_RENEWED} If it ends this way again, ${signIn} before running it again.` : `If it did not, ${signIn}, then run it again.`;
 }
 
+/** The step that signs in again, inside a sentence: the generic one of either surface. */
+export const signInStep = (skill: string, surface: Surface) => (surface === "mcp" ? "call the login tool" : `run \`${skill} login\``);
+
 /** First in `next` of any failure after a write the site answered with success (details.writeSent), on both surfaces. */
 export const WRITE_SENT = "The write was sent and the site answered with success, so it may have taken effect. Check on the site before running it again.";
 
@@ -170,7 +173,7 @@ export function errorEnvelope(f: Failure, site: EnvelopeSite, surface: Surface =
   const d = f.details;
   // A plain session failure after a write not sent again: the generic "rerun the command" would contradict WRITE_NOT_RESENT.
   const fixed = d.writeNotResent && f.kind === "session"
-    ? notResentNext(false, surface === "mcp" ? "call the login tool" : `run \`${site.skill} login\``)
+    ? notResentNext(false, signInStep(site.skill, surface))
     : nextStep(f.kind, site, (d.accounts?.length ?? 0) > 0, surface, d.blocked !== undefined);
   return {
     error: {

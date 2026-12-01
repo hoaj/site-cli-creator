@@ -55,7 +55,7 @@ export function fillTokens(text: string, tokens: Tokens): string {
   return text.replace(TOKEN_PATTERN, (match, name: TokenName) => tokens[name] ?? match);
 }
 
-function isBinary(buf: Buffer): boolean {
+export function isBinary(buf: Buffer): boolean {
   return buf.subarray(0, 8000).includes(0);
 }
 

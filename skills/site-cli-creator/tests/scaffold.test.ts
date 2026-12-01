@@ -6,9 +6,10 @@ import { copyExpected } from "../fixtures/expected/copy";
 import { generatorVersion, SKILL_ROOT } from "../tools/lib/paths";
 import { unmetRequirements, versionAtLeast, type Gh, type Probe } from "../tools/lib/requirements";
 import { applyLayout, copyTemplate, findTokens } from "../tools/lib/template";
+import { cleanEnv, runTool, toolPath, type ToolResult } from "./tool";
 
-const NEW = join(SKILL_ROOT, "tools", "new.ts");
-const ADD_SKILL = join(SKILL_ROOT, "tools", "add-skill.ts");
+const NEW = toolPath("new");
+const ADD_SKILL = toolPath("add-skill");
 const REAL_STARTER = join(SKILL_ROOT, "starter");
 
 let work: string;
@@ -51,23 +52,7 @@ function makeFakeStarter(root: string) {
   write(join(root, "skill", "cli", "src", "operations", ".gitkeep"), "");
 }
 
-type Result = { code: number; out: any; stderr: string };
-
-function run(tool: string, args: string[], env: Record<string, string> = {}): Result {
-  const proc = Bun.spawnSync([process.execPath, tool, ...args], {
-    env: { ...process.env, STARTER_DIR: fakeStarter, ...env },
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const stdout = proc.stdout.toString();
-  let out: unknown;
-  try {
-    out = JSON.parse(stdout);
-  } catch {
-    throw new Error(`not one JSON document on stdout:\n${stdout}\n${proc.stderr.toString()}`);
-  }
-  return { code: proc.exitCode ?? -1, out, stderr: proc.stderr.toString() };
-}
+const run = (tool: string, args: string[], env: Record<string, string> = {}) => runTool(tool, args, { STARTER_DIR: fakeStarter, ...env });
 
 // --skip-checks: the maintainer requirements are tested on their own below.
 const newArgs = (dir: string, extra: string[] = [], checks = false) => [
@@ -466,11 +451,11 @@ describe.skipIf(!realStarterReady)("against the real Starter code", () => {
     const env = { STARTER_DIR: REAL_STARTER };
     expect(run(NEW, newArgs(dir, ["--no-labels"]), env).code).toBe(0);
     // The generator's own run already drives Chrome through the Starter's browser tests, so the nested
-    // suites skip them unless SITE_CLI_FULL_GENERATED=1 (CI sets it on main and on manual runs). cleanEnv() strips SITE_CLI_*.
+    // suites skip them. With SITE_CLI_FULL_GENERATED=1 (CI sets it on main and on manual runs) they run too,
+    // both skills' files side by side, as in the plugin's CI. cleanEnv() strips SITE_CLI_*.
     const full = process.env.SITE_CLI_FULL_GENERATED === "1";
-    const sh = (cmd: string[], cwd: string) => {
-      const env = cmd[1] === "test" && !full ? { ...cleanEnv(), SITE_CLI_SKIP_BROWSER: "1" } : cleanEnv();
-      const p = Bun.spawnSync(cmd, { cwd, stdout: "pipe", stderr: "pipe", env });
+    const sh = (cmd: string[], cwd: string, extra: Record<string, string> = {}) => {
+      const p = Bun.spawnSync(cmd, { cwd, stdout: "pipe", stderr: "pipe", env: { ...cleanEnv(), ...extra } });
       return { code: p.exitCode, out: (p.stdout.toString() + p.stderr.toString()).replace(/\x1b\[[0-9;]*m/g, "") };
     };
     for (const auth of ["none", "login"] as const) {
@@ -481,18 +466,27 @@ describe.skipIf(!realStarterReady)("against the real Starter code", () => {
       copyExpected(auth, join(cli, "src"), { plugin: "shop", skill, repo: "acme/shop-plugin", generatorVersion: generatorVersion(), origin });
       const install = sh([process.execPath, "install"], cli);
       expect(install.code, install.out).toBe(0);
-      const regen = run(join(SKILL_ROOT, "tools", "regen.ts"), ["--skill-dir", join(dir, "skills", skill)], env);
+      const regen = run(toolPath("regen"), ["--skill-dir", join(dir, "skills", skill)], env);
       expect(regen.code, JSON.stringify(regen.out)).toBe(0);
     }
     const install = sh([process.execPath, "install"], dir);
     expect(install.code, install.out).toBe(0);
     // The root run covers every skill's tests; one file in one cli proves they also resolve from there.
-    for (const [cwd, only] of [[dir, []], [join(dir, "skills", "shop-login", "cli"), ["tests/site.test.ts"]]] as const) {
-      const tested = sh([process.execPath, "test", ...only], cwd);
+    const passes = (cwd: string, only: string[], extra?: Record<string, string>, parallel = 3) => {
+      const tested = sh([process.execPath, "test", `--parallel=${parallel}`, ...only], cwd, extra);
       // The summary lines only: under CI, bun also prints every passing test's name ("a non-JSON 200 fails …").
       expect(tested.out, cwd).toMatch(/^ 0 fail$/m);
       expect(tested.out, cwd).not.toMatch(/^ [1-9]\d* fail$/m);
       expect(tested.code, `${cwd}\n${tested.out}`).toBe(0);
+      return tested.out;
+    };
+    const cli = join(dir, "skills", "shop-login", "cli");
+    const noChrome = { SITE_CLI_SKIP_BROWSER: "1" };
+    passes(dir, [], noChrome);
+    passes(cli, ["tests/site.test.ts"], noChrome);
+    if (full) {
+      const chrome = passes(dir, ["browser.test.ts", "transport.test.ts"], {}, 2); // not 3: this suite runs beside two others
+      expect(chrome).not.toMatch(/^ [1-9]\d* skip$/m); // both files skip every test without Chrome
     }
   }, 900_000);
 });
@@ -532,7 +526,7 @@ describe.skipIf(!realStarterReady)("new.ts --into a shared marketplace repo", ()
   ];
 
   let root: string;
-  let created: Result;
+  let created: ToolResult;
   beforeAll(() => {
     root = monorepo("mono");
     created = run(NEW, intoArgs(root, ["--no-labels"]), env);
@@ -685,13 +679,6 @@ describe.skipIf(!realStarterReady)("new.ts --into a shared marketplace repo", ()
     expect(run(NEW, intoArgs(monorepo("mono-neither"), ["--no-labels"]).slice(2), env).out.error.message).toContain("pass either --dir");
   }, 30_000);
 });
-
-/** The environment without anything a developer's shell may have set for site CLIs. */
-function cleanEnv(): Record<string, string> {
-  const env: Record<string, string> = {};
-  for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !k.startsWith("SITE_CLI_") && k !== "STARTER_DIR") env[k] = v;
-  return env;
-}
 
 // Windows smoke (2026-10-18): new.ts skips the Starter's .github/workflows by comparing with
 // ".github/workflows"; Windows' "\" made it copy the workflows twice and refuse to overwrite.

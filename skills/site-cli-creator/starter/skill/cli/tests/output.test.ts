@@ -6,8 +6,7 @@ import { mcpServer, run } from "../src/main";
 import { defineCommand } from "../src/runtime/command";
 import { ContractError } from "../src/runtime/envelope";
 import { assertOutputSchema } from "../src/runtime/output";
-import { defineOperation } from "../src/runtime/operation";
-import { fakeFetch, json, makeApp, makeDeps, makeSite, tempHome, type Recorded } from "./helpers";
+import { callTool, errorOf as err, fakeFetch, getItem, json, listTools, makeApp, makeDeps, makeSite, renameItem, tempHome, textOf, type Recorded } from "./helpers";
 
 let home: ReturnType<typeof tempHome>;
 beforeEach(() => (home = tempHome()));
@@ -15,22 +14,6 @@ afterEach(() => home.cleanup());
 
 // Planted: a value that must never reach an envelope, however the schema fails.
 const SECRET = "tok_planted_9f3a7c";
-
-const getItem = defineOperation({
-  name: "GET /api/items/:id",
-  effect: "read",
-  rest: { method: "GET", path: "/api/items/:id" },
-  variables: z.object({ id: z.string() }),
-  response: z.object({ id: z.string(), total: z.number().optional(), label: z.string().optional(), rows: z.array(z.object({ name: z.string().optional() })).optional() }),
-});
-
-const renameItem = defineOperation({
-  name: "PATCH /api/items/:id",
-  effect: "write",
-  rest: { method: "PATCH", path: "/api/items/:id", body: (v) => ({ name: v.name }) },
-  variables: z.object({ id: z.string(), name: z.string() }),
-  response: z.object({ ok: z.boolean() }),
-});
 
 const ITEM = { id: "I1", total: 5, label: "shown", rows: [{ name: "a" }, { name: "b" }] };
 let item: Record<string, unknown> = ITEM;
@@ -78,7 +61,6 @@ const SHOW = z.object({
   label: z.string().nullable(),
   rows: z.array(z.object({ name: z.string().nullable() })),
 });
-const err = (o: unknown) => (o as { error: Record<string, any> }).error;
 
 describe("running a command with an output schema", () => {
   test("a valid result prints unchanged, extra keys included, never Zod's parsed copy", async () => {
@@ -220,9 +202,9 @@ describe("a write that was sent is never reported as if it failed", () => {
 
   test("MCP: the same, with a tool-worded next", async () => {
     const server = mcpServer(app(drifting()));
-    const r: any = ((await server.handle({ jsonrpc: "2.0", id: 90, method: "tools/call", params: { name: "item_rename", arguments: { name: "N", confirm: true } } })) as any).result;
+    const r: any = await callTool(server, "item_rename", { name: "N", confirm: true });
     expect(r.isError).toBe(true);
-    const e = JSON.parse(r.content[0].text).error;
+    const e = textOf(r).error;
     expect(e.kind).toBe("drift");
     expect(e.writeSent).toBe(true);
     expect(e.next).toMatch(/^The write was sent and the site answered with success, so it may have taken effect\. Check on the site before running it again\./);
@@ -288,13 +270,12 @@ describe("a schema that cannot be written as JSON Schema does not crash the serv
   for (const [name, schema] of broken) {
     test(`${name}: mcp starts, the tool has no outputSchema, calling it is the bug envelope`, async () => {
       const server = mcpServer(app(itemShow(schema)));
-      const res: any = await server.handle({ jsonrpc: "2.0", id: 91, method: "tools/list" });
-      const tool = res.result.tools.find((t: any) => t.name === "item_show");
+      const tool = (await listTools(server)).find((t: any) => t.name === "item_show");
       expect(tool).toBeDefined();
       expect("outputSchema" in tool).toBe(false);
-      const r: any = ((await server.handle({ jsonrpc: "2.0", id: 92, method: "tools/call", params: { name: "item_show", arguments: {} } })) as any).result;
+      const r: any = await callTool(server, "item_show");
       expect(r.isError).toBe(true);
-      expect(JSON.parse(r.content[0].text).error.kind).toBe("bug");
+      expect(textOf(r).error.kind).toBe("bug");
     });
   }
 });
@@ -315,10 +296,7 @@ describe("help", () => {
 });
 
 describe("MCP", () => {
-  let nextId = 1;
-  const call = async (server: ReturnType<typeof mcpServer>, method: string, params?: unknown) => ((await server.handle({ jsonrpc: "2.0", id: nextId++, method, params })) as any).result;
-  const listed = async (server: ReturnType<typeof mcpServer>) => Object.fromEntries(((await call(server, "tools/list")).tools as any[]).map((t) => [t.name, t]));
-  const text = (r: any) => JSON.parse(r.content[0].text);
+  const listed = async (server: ReturnType<typeof mcpServer>) => Object.fromEntries((await listTools(server)).map((t) => [t.name, t]));
 
   test("tools/list carries outputSchema for an object output, without additionalProperties: false, and omits it for an array output or none", async () => {
     const tools = await listed(mcpServer(app(itemShow(SHOW), itemList, itemRename(undefined))));
@@ -334,10 +312,10 @@ describe("MCP", () => {
   test("structuredContent validates against the advertised schema with extra keys present", async () => {
     const server = mcpServer(app(itemShow(SHOW)));
     const tool = (await listed(server)).item_show;
-    const r = await call(server, "tools/call", { name: "item_show", arguments: {} });
+    const r = await callTool(server, "item_show");
     expect(r.isError).toBeUndefined();
     expect(r.structuredContent.extra).toBe("kept");
-    expect(r.structuredContent).toEqual(text(r));
+    expect(r.structuredContent).toEqual(textOf(r));
     const check = z.fromJSONSchema(tool.outputSchema);
     expect(check.safeParse(r.structuredContent).success).toBe(true);
     expect(check.safeParse({ ...r.structuredContent, total: "5" }).success).toBe(false);
@@ -346,28 +324,28 @@ describe("MCP", () => {
   test("a failure is an error result with no structuredContent, and the same Drift as the CLI", async () => {
     item = { id: "I1", label: SECRET, rows: [] };
     const server = mcpServer(app(itemShow(SHOW)));
-    const r = await call(server, "tools/call", { name: "item_show", arguments: {} });
+    const r = await callTool(server, "item_show");
     expect(r.isError).toBe(true);
     expect(r.structuredContent).toBeUndefined();
-    expect(text(r).error.kind).toBe("drift");
-    expect(text(r).error.fingerprint).toBe("acme:shop:item show:output:total:too_small");
-    expect(text(r).error.next).toContain("MCP server");
+    expect(textOf(r).error.kind).toBe("drift");
+    expect(textOf(r).error.fingerprint).toBe("acme:shop:item show:output:total:too_small");
+    expect(textOf(r).error.next).toContain("MCP server");
     expect(JSON.stringify(r)).not.toContain(SECRET);
   });
 
   test("a write tool advertises no outputSchema: its dry run and result are sent as before, the result still checked", async () => {
     const server = mcpServer(app(itemRename(z.object({ renamed: z.literal(true), name: z.string() }))));
     expect("outputSchema" in (await listed(server)).item_rename).toBe(false);
-    const dry = await call(server, "tools/call", { name: "item_rename", arguments: { name: "N" } });
+    const dry = await callTool(server, "item_rename", { name: "N" });
     expect(dry.isError).toBeUndefined();
-    expect(text(dry).dryRun).toBe(true);
-    expect(dry.structuredContent).toEqual(text(dry));
-    const sent = await call(server, "tools/call", { name: "item_rename", arguments: { name: "N", confirm: true } });
+    expect(textOf(dry).dryRun).toBe(true);
+    expect(dry.structuredContent).toEqual(textOf(dry));
+    const sent = await callTool(server, "item_rename", { name: "N", confirm: true });
     expect(sent.structuredContent).toEqual({ renamed: true, name: "N" });
   });
 
   test("a tool without an output schema keeps its structuredContent as before", async () => {
-    const r = await call(mcpServer(app(itemShow(undefined))), "tools/call", { name: "item_show", arguments: {} });
-    expect(r.structuredContent).toEqual(text(r));
+    const r = await callTool(mcpServer(app(itemShow(undefined))), "item_show");
+    expect(r.structuredContent).toEqual(textOf(r));
   });
 });

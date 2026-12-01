@@ -1,13 +1,15 @@
 // Sign-in through the user's Chrome on the tool-owned profile (SPEC §7). Headed for `login`,
 // headless for the silent refresh. Under SITE_CLI_TEST=1 the headed sign-in runs headless too.
-import { existsSync } from "node:fs";
-import type { BrowserContext, Cookie, Request, Response } from "playwright-core";
+import type { Request } from "playwright-core";
 import type { SignedIn } from "./call";
-import { chromeLaunchOptions, chromeNotFound, findChrome } from "./chrome";
-import { ContractError, Failure, ProfileUnavailable } from "./envelope";
+import { closeContext, launch, launchInMemory, profileState } from "./chrome-context";
+import { ContractError } from "./envelope";
 import { ensureProfileDir } from "./session";
 import { htmlMatches } from "./html";
-import { effectiveOrigin, isLoginHost, isLoginPath, isTest, loginHostName, onSiteDomain, rebase, siteDomain, tokenMatches, type Env, type Site } from "./site";
+import { effectiveOrigin, isTest, rebase, signedOutUrl, tokenMatches, type Env, type Site } from "./site";
+
+// Where these lived before 0.27.0: a plugin's own code or tests may import them from here.
+export { chromeMissing, closeContext, launch, launchInMemory, profileState, siteCookie, type LaunchOptions, type ProfileState } from "./chrome-context";
 
 const REFRESH_TIMEOUT_MS = 30_000;
 /** How long a headless refresh may sit on a login host before it counts as logged out (SSO hops pass through). */
@@ -43,114 +45,6 @@ export type LoginOptions = {
    */
   fromProfile?: string;
 };
-
-/**
- * Whether a cookie, by its domain, belongs to the site: what `login --from-profile` carries over.
- * The hosts are the ones the runtime and the Capture tool treat as the site's: a host on the
- * origin's domain (`api.example.com` for `www.example.com`, as the Capture records it), a login
- * host or its subdomain (isLoginHost), or a parent domain of either (`.example.com`).
- */
-export function siteCookie(site: Site, cookieDomain: string, env: Env = process.env): boolean {
-  const cookieHost = cookieDomain.replace(/^\./, "").toLowerCase();
-  const origin = effectiveOrigin(site, env);
-  const domain = siteDomain(origin);
-  if (onSiteDomain(domain, cookieHost) || isLoginHost(site, `http://${cookieHost}`)) return true;
-  const hosts = [new URL(origin).hostname, ...(site.login?.hosts ?? []).map(loginHostName)];
-  return hosts.some((h) => onSiteDomain(cookieHost, h));
-}
-
-/** What another Chrome profile holds for the site, in Playwright's storageState form. */
-export type ProfileState = { cookies: Cookie[]; origins: { origin: string; localStorage: { name: string; value: string }[] }[] };
-
-/**
- * What another Chrome profile holds for the site, read with Playwright and kept in memory: never
- * written, never logged. `cookies`: those for the site origin and its login hosts. Chrome keeps only
- * persistent cookies between runs, so a sign-in held in session cookies does not carry over.
- * `origins`: with `localStorage`, the origin's localStorage (where many frontends cache their
- * token), read on a page whose every request is answered locally, so nothing reaches the site.
- */
-export async function profileState(site: Site, dir: string, env: Env = process.env, options: { localStorage?: boolean } = {}): Promise<ProfileState> {
-  if (!existsSync(dir)) throw new ProfileUnavailable(`--from-profile: no such Chrome profile dir: ${dir}`);
-  let context: BrowserContext;
-  try {
-    context = await launch(site, dir, true, env);
-  } catch (error) {
-    if (error instanceof Failure) throw error;
-    const why = String((error as Error)?.message ?? error).split("\n")[0];
-    throw new ProfileUnavailable(`--from-profile: could not open ${dir} (${why}). If a Capture is still running on it, end it first.`);
-  }
-  try {
-    const cookies = (await context.cookies()).filter((c) => siteCookie(site, c.domain, env));
-    if (!options.localStorage) return { cookies, origins: [] };
-    const origin = new URL(effectiveOrigin(site, env)).origin;
-    await context.route("**/*", (route) => route.fulfill({ contentType: "text/html", body: "<html></html>" }));
-    const page = await context.newPage();
-    try {
-      await page.goto(origin);
-      const localStorage = await page.evaluate(() => Object.entries(window.localStorage).map(([name, value]) => ({ name, value })));
-      return { cookies, origins: localStorage.length ? [{ origin, localStorage }] : [] };
-    } finally {
-      await page.close().catch(() => {});
-      await context.unrouteAll({ behavior: "ignoreErrors" }).catch(() => {});
-    }
-  } finally {
-    await context.close().catch(() => {});
-  }
-}
-
-export function chromeMissing(site: Site, env: Env = process.env): Failure | null {
-  const chrome = findChrome(env);
-  if (chrome.path) return null;
-  const kind = site.auth === "login" ? "session" : "input";
-  return new Failure(kind, chromeNotFound(chrome));
-}
-
-/**
- * `blockServiceWorkers`: pages register none, so every request a page sends goes to the network,
- * where Playwright sees it and its redirects (transport "browser").
- */
-export type LaunchOptions = { blockServiceWorkers?: boolean };
-
-export async function launch(site: Site, userDataDir: string, headless: boolean, env: Env = process.env): Promise<BrowserContext> {
-  const missing = chromeMissing(site, env);
-  if (missing) throw missing;
-  const { chromium } = await import("playwright-core");
-  return chromium.launchPersistentContext(userDataDir, {
-    ...chromeLaunchOptions(findChrome(env)),
-    headless,
-    baseURL: effectiveOrigin(site, env),
-    viewport: headless ? { width: 1280, height: 900 } : null,
-  });
-}
-
-/**
- * Chrome with no user-data dir of the CLI's own (an incognito-style context) holding `state` (from
- * profileState()): another profile's sign-in, in memory only, gone when it closes. Close it with
- * closeContext(), which closes the browser too.
- */
-export async function launchInMemory(site: Site, headless: boolean, env: Env = process.env, state?: ProfileState, options: LaunchOptions = {}): Promise<BrowserContext> {
-  const missing = chromeMissing(site, env);
-  if (missing) throw missing;
-  const { chromium } = await import("playwright-core");
-  const browser = await chromium.launch({ ...chromeLaunchOptions(findChrome(env)), headless });
-  try {
-    return await browser.newContext({
-      baseURL: effectiveOrigin(site, env),
-      viewport: headless ? { width: 1280, height: 900 } : null,
-      storageState: state,
-      ...(options.blockServiceWorkers && { serviceWorkers: "block" as const }),
-    });
-  } catch (error) {
-    await browser.close().catch(() => {});
-    throw error;
-  }
-}
-
-/** Closes a context from launch() or launchInMemory(), and the browser launchInMemory() started. */
-export async function closeContext(context: BrowserContext): Promise<void> {
-  await context.close().catch(() => {});
-  await context.browser()?.close().catch(() => {});
-}
 
 /**
  * How long a sign-in may take: site.login.timeoutMs (10 min by default) for the headed login, at
@@ -196,7 +90,7 @@ export async function chromeLogin(site: Site, options: LoginOptions): Promise<Si
         exchanged = true; // even when keep reads nothing from it, it may have rotated the old token
         keeping = keeping
           .then(async () => {
-            const picked = keep({ request: requestBody(res.request()), response: await responseBody(res) });
+            const picked = keep({ request: requestBody(res.request()), response: await res.json().catch(() => undefined) });
             const record = Object.fromEntries(Object.entries(picked ?? {}).filter(([, v]) => v !== undefined && v !== null).map(([k, v]) => [k, String(v)]));
             // A later match keep picks nothing from (an introspection call) never wipes a kept record.
             if (Object.keys(record).length) kept = record;
@@ -204,10 +98,10 @@ export async function chromeLogin(site: Site, options: LoginOptions): Promise<Si
           .catch(() => {}); // a keep that throws keeps nothing (and `exchanged` stops the old record)
       });
     }
-    const done = new Promise<Request | "logged-out" | null>((resolve) => {
+    const done = new Promise<Request | null>((resolve) => {
       const timer = setTimeout(() => resolve(null), timeoutMs);
       let grace: ReturnType<typeof setTimeout> | undefined;
-      const finish = (v: Request | "logged-out" | null) => {
+      const finish = (v: Request | null) => {
         clearTimeout(timer);
         clearTimeout(grace);
         resolve(v);
@@ -227,16 +121,12 @@ export async function chromeLogin(site: Site, options: LoginOptions): Promise<Si
         // Each top-frame navigation clears the timer, so a valid session that passes through a sign-in page still signs in;
         // `navigation` lets a content check that started on an earlier page see it is stale.
         let navigation = 0;
-        const signedOutAfterGrace = () => (grace = setTimeout(() => finish("logged-out"), LOGIN_HOST_GRACE_MS));
+        const signedOutAfterGrace = () => (grace = setTimeout(() => finish(null), LOGIN_HOST_GRACE_MS));
         context.on("framenavigated", (frame) => {
           if (frame.parentFrame()) return;
           const mine = ++navigation;
           clearTimeout(grace);
-          let onLoginPath = false;
-          try {
-            onLoginPath = isLoginPath(site, new URL(frame.url()), origin);
-          } catch {}
-          if (isLoginHost(site, frame.url()) || onLoginPath) {
+          if (signedOutUrl(site, frame.url(), origin)) {
             signedOutAfterGrace();
             return;
           }
@@ -258,7 +148,7 @@ export async function chromeLogin(site: Site, options: LoginOptions): Promise<Si
     page.goto(rebase(login.startUrl, site, env)).catch(() => {});
     if (!options.headless) options.note?.(`waiting for sign-in at ${login.startUrl} (up to ${Math.round(timeoutMs / 60_000)} min)`);
     const req = await done;
-    if (!req || req === "logged-out") return null;
+    if (!req) return null;
     const sent = await req.allHeaders().catch(() => req.headers());
     const headers: Record<string, string> = {};
     if (sent.authorization) headers.authorization = sent.authorization;
@@ -271,7 +161,7 @@ export async function chromeLogin(site: Site, options: LoginOptions): Promise<Si
       await Promise.race([keeping, new Promise<void>((resolve) => (timer = setTimeout(resolve, KEEP_WAIT_MS)))]);
       clearTimeout(timer);
     }
-    if (kept && Object.keys(kept).length) return { headers, refresh: kept };
+    if (kept) return { headers, refresh: kept };
     return exchanged ? { headers, exchanged: true } : { headers };
   } finally {
     await closeContext(context);
@@ -287,8 +177,4 @@ function requestBody(req: Request): unknown {
   } catch {
     return /^[^=&\s]+=/.test(raw) ? Object.fromEntries(new URLSearchParams(raw)) : undefined;
   }
-}
-
-async function responseBody(res: Response): Promise<unknown> {
-  return res.json().catch(() => undefined);
 }

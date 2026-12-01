@@ -7,7 +7,7 @@ import { blockSignal, buildRequest, Client } from "../src/runtime/call";
 import { DryRun, errorEnvelope, Failure } from "../src/runtime/envelope";
 import { defineOperation } from "../src/runtime/operation";
 import { loadSession, saveSession } from "../src/runtime/session";
-import { client, fakeFetch, getCustomer, getOrder, json, listProducts, loginSite, makeDeps, makeSite, ORIGIN, renameOrder, tempHome } from "./helpers";
+import { client, failure, fakeFetch, getCustomer, getOrder, html, json, listProducts, loginSite, makeDeps, makeSite, ORIGIN, renameOrder, tempHome } from "./helpers";
 
 let home: ReturnType<typeof tempHome>;
 beforeEach(() => (home = tempHome()));
@@ -15,16 +15,6 @@ afterEach(() => home.cleanup());
 
 /** The `next` the envelope of this Failure prints on the CLI. */
 const envNext = (f: Failure) => errorEnvelope(f, loginSite()).error.next;
-
-async function failure(p: Promise<unknown>): Promise<Failure> {
-  try {
-    await p;
-  } catch (e) {
-    if (e instanceof Failure) return e;
-    throw e;
-  }
-  throw new Error("expected a Failure");
-}
 
 const saved = (headers: Record<string, string> = { authorization: "Bearer old" }) =>
   saveSession(home.dir, { headers, ids: { customerId: "C-1" } });
@@ -1199,8 +1189,6 @@ describe("login.refresh: renew the session with plain fetch before Chrome (#94)"
 });
 
 describe("bot block: network with `blocked`, never Drift, no sign-in spent on it (#95)", () => {
-  const html = (body: string, status: number, headers: Record<string, string> = {}) =>
-    new Response(body, { status, headers: { "content-type": "text/html; charset=utf-8", ...headers } });
   const challenge = "<!doctype html><title>Just a moment...</title><div id=cf-chl-widget>Checking your browser</div>";
 
   const blocked = async (answer: () => Response, site = loginSite()) => {

@@ -16,11 +16,12 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { copyExpected, OPERATION_NAMES } from "../fixtures/expected/copy";
 import { ACCOUNT, INVOICES, newStore, NOTICES, SUBSCRIPTIONS, USER } from "../fixtures/site/data";
-import { startFixtureSite, type Drift, type FixtureSite } from "../fixtures/site/server";
+import { startFixtureSite, whileDrifted, type Drift, type FixtureSite } from "../fixtures/site/server";
 import { findChrome } from "../starter/skill/cli/src/runtime/chrome";
 import { generatorVersion, SKILL_ROOT } from "../tools/lib/paths";
 import { withFreePort } from "../starter/skill/cli/tests/helpers";
 import { mcpCall, setupAction, signIn, upload } from "./remote-client";
+import { cleanEnv } from "./tool";
 
 const TOOLS = join(SKILL_ROOT, "tools");
 const BUN = process.execPath;
@@ -63,13 +64,6 @@ async function spawn(cmd: string[], opts: { cwd?: string; env?: Record<string, s
   } finally {
     live.delete(proc);
   }
-}
-
-/** The environment without anything a developer's shell may have set for site CLIs. */
-function cleanEnv(): Record<string, string | undefined> {
-  const env: Record<string, string | undefined> = {};
-  for (const [k, v] of Object.entries(process.env)) if (!k.startsWith("SITE_CLI_") && k !== "STARTER_DIR") env[k] = v;
-  return env;
 }
 
 /** stdout must be exactly one JSON document, whatever the outcome. */
@@ -227,14 +221,7 @@ for (const auth of ["none", "login"] as const) {
       }
     }
 
-    const withDrift = async <T,>(drift: Drift, body: () => Promise<T>): Promise<T> => {
-      site.setDrift(drift);
-      try {
-        return await body();
-      } finally {
-        site.setDrift(null);
-      }
-    };
+    const withDrift = <T,>(drift: Drift, body: () => Promise<T>) => whileDrifted(site, drift, body);
 
     const writesSeen = () => site.requests().filter((r) => r.operationName === "addNote").length;
 
@@ -331,7 +318,7 @@ for (const auth of ["none", "login"] as const) {
       }, 120_000);
 
       test("a sign-in that never completes fails with exit 4, kind session", async () => {
-        const impatient = { SITE_CLI_LOGIN_TIMEOUT_MS: "3000" };
+        const impatient = { SITE_CLI_LOGIN_TIMEOUT_MS: "1500" };
         site.revokeSessions();
         site.blockSignIn(true);
         try {
@@ -361,7 +348,7 @@ for (const auth of ["none", "login"] as const) {
           try {
             // Without the probe, getAccount's anonymous answer (data null) is Drift (exit 3).
             for (const args of [["invoice", "list"], ["invoice", "show", "--id", INVOICES[0]!.id]]) {
-              const r = await cli(args, { env: { SITE_CLI_NONINTERACTIVE: "1" } });
+              const r = await cli(args, { env: { SITE_CLI_NONINTERACTIVE: "1", SITE_CLI_LOGIN_TIMEOUT_MS: "1500" } });
               expect(r.code, r.stdout + r.stderr).toBe(4);
               expect(r.out.error.kind).toBe("session");
             }
