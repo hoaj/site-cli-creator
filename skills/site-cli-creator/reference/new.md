@@ -1,6 +1,6 @@
 # Mode: new
 
-Creates a plugin repo from the Starter code, then its first CLI skill. The person running `new` becomes the plugin's **maintainer**: they own the repo, review PRs and run `fix` with their own site account.
+Creates a plugin repo from the Starter code, then its first CLI skill. The person running `new` becomes the plugin's **maintainer**: they own the repo and run the modes, with their own site account; the agent running a mode reviews and merges its PR.
 
 A plugin lives in one of two places: the root of **its own repo**, which is also its own marketplace (`--dir`), or the folder `plugins/<plugin>` of a **shared repo** that holds other plugins and one marketplace (`--into`, see [Into a shared repo](#into-a-shared-repo)). Steps 1–6 are for its own repo.
 
@@ -55,7 +55,7 @@ cd <plugin> && bun install && bun test
 git add -A && git commit -m "new: <plugin> 0.1.0" && git push -u origin HEAD:main
 ```
 
-The push to `main` starts `release.yml`, which tags `v0.1.0` and builds every CLI skill for five targets. Watch it with `gh run watch --repo <owner/name>` and report the result. Until the release exists, a user's `install.sh` says the binary is still being built.
+The push to `main` starts `release.yml`, which tags `v0.1.0` and builds every CLI skill for five targets. Watch it with `gh run watch <run> --exit-status --repo <owner/name>` (`<run>` from `gh run list --repo <owner/name> --workflow release.yml --limit 1`) and report the result. Until the release exists, a user's `install.sh` says the binary is still being built.
 
 ## 6. Hand over
 

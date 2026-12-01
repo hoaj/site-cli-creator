@@ -24,7 +24,7 @@ gh issue list --repo <owner/name> --state open --label bug
 
 **A plugin in a shared repo** (its `generated.json` has a `pluginDir` other than `.`, such as `plugins/<plugin>`): add `--label <plugin>` to both, since the repo holds other plugins' issues too (an issue filed through the link may lack labels; its title starts with `<plugin>:` or `bug: <plugin>:`). Run every `cd <plugin>` below in that folder, and read release tags as `generated.json`'s `tagPrefix` plus the version (`<plugin>-v1.2.3`); a plugin whose `generated.json` has no `tagPrefix` uses `v`.
 
-Done when the PR is open with a patch bump and `Fixes #<n>`, `check --writes` passed (or the PR is labelled `unverified`), and it is reviewed and merged ([merge.md](merge.md)).
+Done when `check --writes` passed (or the PR is labelled `unverified`), and the PR, with a patch bump and `Fixes #<n>`, is reviewed and merged ([merge.md](merge.md)).
 
 ## 1. Read the issue
 
