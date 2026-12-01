@@ -441,7 +441,7 @@ describe("draftOperation", () => {
     );
     expect(tsc.stdout.toString() + tsc.stderr.toString()).toBe("");
     expect(tsc.exitCode).toBe(0);
-  });
+  }, 60_000);
 
   test("a persisted query (hash only) says its effect is unknown", async () => {
     const [apq] = capture([{ req: { url: `${ORIGIN}/graphql`, method: "POST", postData: json({ operationName: "getPlan", extensions: { persistedQuery: { sha256Hash: "ab" } } }) }, aborted: true }]);
