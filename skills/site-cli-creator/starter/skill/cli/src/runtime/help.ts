@@ -4,7 +4,7 @@ import type { Command } from "./command";
 import { EXIT, nextStep, type Kind } from "./envelope";
 import { neverList } from "./never";
 import { outputShape } from "./output";
-import { unwrap } from "./zod-schema";
+import { defOf, mayBeLeftOut, unwrap } from "./zod-schema";
 import type { Site } from "./site";
 
 export type FlagType = "boolean" | "string" | "number" | "enum";
@@ -27,14 +27,12 @@ export function flagSpecs(args: z.ZodObject): FlagSpec[] {
   return Object.entries(args.shape).map(([key, field]) => {
     const schema = field as z.ZodType;
     let inner: any = unwrap(schema);
-    const multiple = inner._zod.def.type === "array";
-    if (multiple) inner = unwrap(inner._zod.def.element);
-    const t = inner._zod.def.type;
+    const multiple = defOf(inner).type === "array";
+    if (multiple) inner = unwrap(defOf(inner).element);
+    const t = defOf(inner).type;
     const type: FlagType = t === "boolean" ? "boolean" : t === "number" || t === "int" || t === "bigint" ? "number" : t === "enum" ? "enum" : "string";
-    // Zod 4 marks `.optional()` as optin "optional" and `.default()` as "defaulted": either may be left out.
-    const optin = (schema as any)._zod.optin;
-    const spec: FlagSpec = { name: `--${kebab(key)}`, key, type, multiple, required: optin !== "optional" && optin !== "defaulted" && type !== "boolean" };
-    if (type === "enum") spec.values = Object.values(inner._zod.def.entries).map(String);
+    const spec: FlagSpec = { name: `--${kebab(key)}`, key, type, multiple, required: !mayBeLeftOut(schema) && type !== "boolean" };
+    if (type === "enum") spec.values = Object.values(defOf(inner).entries).map(String);
     const description = schema.description ?? inner.description;
     if (description) spec.description = description;
     return spec;

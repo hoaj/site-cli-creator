@@ -199,7 +199,7 @@ describe("with neverResend from main 0.20.0", () => {
 describe("a write not sent again keeps WRITE_NOT_RESENT whatever fails after it (#149)", () => {
   const NOT_RESENT = "Tell the user the write may already have taken effect and was not sent again";
   const toLoginHost = () => new Response(null, { status: 303, headers: { location: "https://login.example.test/authorize" } });
-  // renew's own request is one site.never forbids: renew throws the refusal while neverResend renews.
+  // renew's own request is one site.never forbids: renew throws the refusal while refuseResend renews.
   const refusingRenew = () =>
     loginSite({
       never: [{ path: "/oauth/revoke", why: "Revoking every sign-in" }],
@@ -248,7 +248,7 @@ describe("a write not sent again keeps WRITE_NOT_RESENT whatever fails after it 
     expect(err(r.output).writeNotResent).toBeUndefined();
   });
 
-  // A fallback: the command catches the session failure neverResend throws and returns success.
+  // A fallback: the command catches the session failure refuseResend throws and returns success.
   const swallowing = defineCommand({
     name: "item rename",
     summary: "x",

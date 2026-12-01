@@ -27,7 +27,7 @@ export type ServeOptions = {
   host?: string;
   /** The host's environment, for the Setup page's volume warning. */
   env?: Env;
-  /** One live read with a candidate Session (main.ts builds it from the registry), before it is stored. */
+  /** One live read with a candidate Session (mcp-tools.ts checkSession), before it is stored. */
   checkSession: (candidate: Session) => Promise<SessionCheck>;
   note: (message: string) => void;
   now?: () => number;

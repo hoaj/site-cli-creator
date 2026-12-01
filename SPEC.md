@@ -99,7 +99,7 @@ Decided in [Template command surface and SKILL.md layout](https://github.com/hoa
 
 **In a shared repo.** A plugin can instead live in `plugins/<plugin>/` of a repo that holds other plugins and one marketplace, added with `new --into`. It has the layout above, minus its own marketplace: the repo's root marketplace files get one entry for it (`source: "./plugins/<plugin>"`). Its workflows sit at the repo root as `.github/workflows/<plugin>-ci.yml` and `<plugin>-release.yml`, run only when `plugins/<plugin>/` or the workflow changes, and work in that folder. Its release tags are `<plugin>-vX.Y.Z` (never the repo's "Latest" release) and its issues carry the label `<plugin>` (§9, §10). `generated.json` records `pluginDir` and `tagPrefix`, which the later modes read. One Starter serves both layouts.
 
-There is no CLI framework. Routing and flag parsing are about 30 lines in `main.ts`. Maintainer-only tooling never ships inside `skills/`, because agents load every skill folder they find.
+There is no CLI framework. Routing is in `main.ts` and flag parsing in `runtime/flags.ts`. Maintainer-only tooling never ships inside `skills/`, because agents load every skill folder they find.
 
 ## 5. Starter code
 

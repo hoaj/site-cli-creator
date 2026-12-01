@@ -17,7 +17,10 @@ import { fail, progress, runTool } from "./lib/output";
 import { GENERATOR_ROOT, generatorVersion, starterDir } from "./lib/paths";
 import { generatedPath } from "./lib/plugin-files";
 import { repoFromManifest, requireDir } from "./lib/scaffold";
-import { compareVersions, isSiteCode, localStarters, mergeStarter, pickBase, readPlugin, renderStarter, skillOf, type PluginState, type StarterSource } from "./lib/upgrade";
+import { compareVersions, isSiteCode, localStarters, mergeStarter, pickBase, readPlugin, renderStarter, skillOf, type PluginState, type Render, type StarterSource } from "./lib/upgrade";
+
+/** How many past versions are downloaded at once. */
+const DOWNLOADS = 5;
 
 const USAGE = "bun tools/upgrade.ts --dir <plugin> [--starters <folder>]";
 const OFFLINE = "or pass --starters <folder> holding a <X.Y.Z>/ copy of each version's skills/site-cli-creator/starter/";
@@ -126,16 +129,20 @@ await runTool(async () => {
     const floors = [pluginBase.version, ...Object.values(skillBases).map((b) => b.version)];
     const oldest = floors.sort(compareVersions)[0]!;
 
-    // Downloaded all at once; when several fail, the oldest version's failure is the one reported.
     const wanted = past.filter((v) => compareVersions(v, oldest) >= 0);
-    const starters = await Promise.allSettled(wanted.map((v) => source.get(v)));
-    const renders = wanted.map((version, i) => {
-      const starter = starters[i]!;
-      if (starter.status === "rejected") throw starter.reason;
-      const dir = join(scratch, "renders", version);
-      renderStarter(starter.value, dir, state, from);
-      return { version, dir };
-    });
+    const renders: Render[] = [];
+    // Downloaded a few at a time, oldest first; of the failures in a batch the oldest version's is the one reported.
+    for (let i = 0; i < wanted.length; i += DOWNLOADS) {
+      const batch = wanted.slice(i, i + DOWNLOADS);
+      const starters = await Promise.allSettled(batch.map((v) => source.get(v)));
+      batch.forEach((version, n) => {
+        const starter = starters[n]!;
+        if (starter.status === "rejected") throw starter.reason;
+        const dir = join(scratch, "renders", version);
+        renderStarter(starter.value, dir, state, from);
+        renders.push({ version, dir });
+      });
+    }
     progress(`merging the Starter code of v${oldest}…v${to} into ${state.plugin}`);
     const target = starterDir();
     renderStarter(target, join(scratch, "target"), state, to);

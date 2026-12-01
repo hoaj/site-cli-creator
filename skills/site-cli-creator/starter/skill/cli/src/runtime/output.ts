@@ -5,7 +5,7 @@ import { z } from "zod";
 import type { Command } from "./command";
 import { ContractError, Failure } from "./envelope";
 import { driftFingerprint, zodDiff } from "./fingerprint";
-import { defOf, lazyInner, unwrap, WRAPPERS } from "./zod-schema";
+import { defOf, lazyInner, mayBeLeftOut, unwrap, WRAPPERS } from "./zod-schema";
 
 type Names = { plugin: string; skill: string };
 
@@ -40,8 +40,8 @@ function valueChanger(schema: unknown, seen = new Set<unknown>()): string | unde
   if (def.type === "pipe") return "a pipe (.pipe(), .transform() or z.preprocess())";
   if (def.coerce === true) return `z.coerce.${def.type}()`;
   const checks: any[] = def.checks ?? [];
-  if (checks.some((c) => c?._zod?.def?.check === "overwrite")) return "an overwrite (.trim(), .toLowerCase() or the like)";
-  if (checks.some((c) => c?._zod?.def?.fn?.constructor?.name === "AsyncFunction")) return "an async refinement (the check is synchronous: await in run(), refine on the result)";
+  if (checks.some((c) => defOf(c)?.check === "overwrite")) return "an overwrite (.trim(), .toLowerCase() or the like)";
+  if (checks.some((c) => defOf(c)?.fn?.constructor?.name === "AsyncFunction")) return "an async refinement (the check is synchronous: await in run(), refine on the result)";
   const inner: unknown[] = [];
   if (def.type === "object") inner.push(...Object.values(def.shape ?? {}), def.catchall);
   else if (def.type === "lazy") {
@@ -128,7 +128,7 @@ export function checkOutput(site: Names, command: Pick<Command, "name" | "output
  * it cannot be written (the tool is still listed; calling it reports the bug from checkOutput).
  * `io: "input"` leaves out `additionalProperties: false`: the printed value may carry keys the
  * schema does not name, and a strict client validates structuredContent against this. A write
- * command gets none (main.ts): its dry run is not its output.
+ * command gets none (mcp-tools.ts): its dry run is not its output.
  */
 export function outputJsonSchema(command: Pick<Command, "name" | "output">): Record<string, unknown> | undefined {
   if (!command.output || isRootNothing(command.output)) return undefined;
@@ -172,7 +172,7 @@ export function outputShape(schema: unknown, depth = 0): string {
     case "nullable": return `${next(def.innerType)}|null`;
     case "object": {
       const fields = Object.entries(def.shape as Record<string, any>).map(([key, field]) => {
-        const optional = field?._zod?.optin === "optional" || field?._zod?.optin === "defaulted";
+        const optional = mayBeLeftOut(field);
         return `${key}${optional ? "?" : ""}: ${next(optional ? unwrapOptional(field) : field)}`;
       });
       return `{${fields.join(", ")}}`;

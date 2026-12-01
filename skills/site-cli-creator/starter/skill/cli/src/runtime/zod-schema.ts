@@ -6,6 +6,12 @@ export function defOf(schema: unknown): any {
   return (schema as { _zod?: { def?: unknown } } | null | undefined)?._zod?.def;
 }
 
+/** Whether a key may be left out: Zod 4 marks `.optional()` as optin "optional" and `.default()` as "defaulted". */
+export function mayBeLeftOut(schema: unknown): boolean {
+  const optin = (schema as { _zod?: { optin?: string } } | undefined)?._zod?.optin;
+  return optin === "optional" || optin === "defaulted";
+}
+
 /** Wrappers around one schema (`innerType`) that keep its shape. */
 export const WRAPPERS = ["optional", "nullable", "default", "prefault", "catch", "readonly", "nonoptional", "success"];
 

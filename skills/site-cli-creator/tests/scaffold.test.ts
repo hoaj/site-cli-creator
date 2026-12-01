@@ -451,8 +451,8 @@ describe.skipIf(!realStarterReady)("against the real Starter code", () => {
     const env = { STARTER_DIR: REAL_STARTER };
     expect(run(NEW, newArgs(dir, ["--no-labels"]), env).code).toBe(0);
     // The generator's own run already drives Chrome through the Starter's browser tests, so the nested
-    // suites skip them. With SITE_CLI_FULL_GENERATED=1 (CI sets it on main and on manual runs) one skill's
-    // run too: every skill's Chrome tests are the same files. cleanEnv() strips SITE_CLI_*.
+    // suites skip them. With SITE_CLI_FULL_GENERATED=1 (CI sets it on main and on manual runs) they run too,
+    // both skills' at once, as the plugin's CI runs them (--parallel=3). cleanEnv() strips SITE_CLI_*.
     const full = process.env.SITE_CLI_FULL_GENERATED === "1";
     const sh = (cmd: string[], cwd: string, extra: Record<string, string> = {}) => {
       const p = Bun.spawnSync(cmd, { cwd, stdout: "pipe", stderr: "pipe", env: { ...cleanEnv(), ...extra } });
@@ -473,7 +473,7 @@ describe.skipIf(!realStarterReady)("against the real Starter code", () => {
     expect(install.code, install.out).toBe(0);
     // The root run covers every skill's tests; one file in one cli proves they also resolve from there.
     const passes = (cwd: string, only: string[], extra?: Record<string, string>) => {
-      const tested = sh([process.execPath, "test", ...only], cwd, extra);
+      const tested = sh([process.execPath, "test", "--parallel=3", ...only], cwd, extra);
       // The summary lines only: under CI, bun also prints every passing test's name ("a non-JSON 200 fails …").
       expect(tested.out, cwd).toMatch(/^ 0 fail$/m);
       expect(tested.out, cwd).not.toMatch(/^ [1-9]\d* fail$/m);
@@ -485,7 +485,7 @@ describe.skipIf(!realStarterReady)("against the real Starter code", () => {
     passes(dir, [], noChrome);
     passes(cli, ["tests/site.test.ts"], noChrome);
     if (full) {
-      const chrome = passes(cli, ["tests/browser.test.ts", "tests/transport.test.ts"]);
+      const chrome = passes(dir, ["browser.test.ts", "transport.test.ts"]);
       expect(chrome).not.toMatch(/^ [1-9]\d* skip$/m); // both files skip every test without Chrome
     }
   }, 900_000);
