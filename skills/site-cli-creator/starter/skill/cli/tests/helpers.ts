@@ -240,3 +240,48 @@ export function postLogin(base: string, requestId: string, password: string) {
 export function token(base: string, body: Record<string, string>) {
   return fetch(`${base}/token`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(body) });
 }
+
+/** The sign-in form's request id, if the page has the form. */
+export const requestIdOf = (html: string) => html.match(/name="request" value="([^"]+)"/)?.[1];
+
+/** The code (and state) a finished sign-in sends the client back with. */
+export function codeOf(html: string): { code: string; state: string | null } {
+  const raw = html.match(/http-equiv="refresh" content="0;url=([^"]+)"/)?.[1];
+  if (!raw) throw new Error(`no redirect in sign-in answer:\n${html}`);
+  const url = new URL(raw.replaceAll("&amp;", "&"));
+  const code = url.searchParams.get("code");
+  if (!code) throw new Error("the sign-in redirect has no code");
+  return { code, state: url.searchParams.get("state") };
+}
+
+/** The whole Server sign-in, as a client like claude.ai does it. */
+export async function signInOwner(base: string, password: string, redirect = CLAUDE_CB) {
+  const client = await (await register(base, redirect)).json();
+  const { verifier, challenge } = pkce();
+  const page = await (await authorizePage(base, client.client_id, challenge, { redirect })).text();
+  const requestId = requestIdOf(page);
+  if (!requestId) throw new Error(`no sign-in form:\n${page}`);
+  const { code, state } = codeOf(await (await postLogin(base, requestId, password)).text());
+  const res = await token(base, { grant_type: "authorization_code", code, code_verifier: verifier, client_id: client.client_id, redirect_uri: redirect, resource: `${base}/mcp` });
+  if (res.status !== 200) throw new Error(`/token answered ${res.status}: ${await res.text()}`);
+  return { client, tokens: await res.json(), state };
+}
+
+let rpcId = 1;
+/** One JSON-RPC message, with an id no other message of this run has. */
+export const rpc = (method: string, params?: unknown) => ({ jsonrpc: "2.0", id: rpcId++, method, ...(params !== undefined && { params }) });
+
+/** The request that sends one JSON-RPC call to /mcp (without a token when it is null). */
+export const mcpRequest = (accessToken: string | null, method: string, params?: unknown, headers: Record<string, string> = {}) => ({
+  method: "POST",
+  headers: {
+    ...(accessToken && { authorization: `Bearer ${accessToken}` }),
+    "content-type": "application/json",
+    accept: "application/json, text/event-stream",
+    ...headers,
+  },
+  body: JSON.stringify(rpc(method, params)),
+});
+
+/** The JSON a tool's result carries as text. */
+export const textOf = (result: any) => JSON.parse(result.content[0].text);
