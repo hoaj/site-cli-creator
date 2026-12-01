@@ -188,7 +188,7 @@ function signature(n: HtmlNode): string {
 }
 
 /** The nodes in an outline, children included. */
-function sizeOf(nodes: HtmlNode[]): number {
+export function sizeOf(nodes: HtmlNode[]): number {
   return nodes.reduce((n, c) => n + 1 + sizeOf(c.children ?? []), 0);
 }
 

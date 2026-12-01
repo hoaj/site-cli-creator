@@ -1,8 +1,9 @@
 import { mergeBodies, type BodyShape } from "./body-shape";
 import { draftHtml, fromSource } from "./draft-html";
+import { sizeOf } from "./html-outline";
 import type { OperationShape } from "./operation-shape";
 import type { Shape } from "./shape";
-import { propertyKey, zodSource } from "./zod-source";
+import { camelCase, IDENT, propertyKey, zodSource } from "./zod-source";
 
 const REST_NAME = /^(GET|HEAD|POST|PUT|PATCH|DELETE)\s+(\/\S*)$/;
 /** Path segments that never name the resource: `/api/v2/…`. */
@@ -27,7 +28,7 @@ function singular(noun: string): string {
  * `name` stays `METHOD /path`; only the file is named this way.
  */
 export function operationFileName(name: string): string {
-  if (/^[A-Za-z_$][\w$]*$/.test(name)) return name;
+  if (IDENT.test(name)) return name;
   const rest = REST_NAME.exec(name);
   if (rest) {
     const method = rest[1]!;
@@ -48,16 +49,9 @@ export function operationFileName(name: string): string {
             : "update";
     const object = verb === "list" ? noun : singular(noun);
     const joined = `${verb}${capitalise(object)}`;
-    if (/^[A-Za-z_$][\w$]*$/.test(joined)) return joined;
+    if (IDENT.test(joined)) return joined;
   }
-  const words = name
-    .replace(/:/g, "")
-    .split(/[^A-Za-z0-9]+/)
-    .filter(Boolean);
-  const joined = words
-    .map((w, i) => (i === 0 ? w.toLowerCase() : w[0]!.toUpperCase() + w.slice(1).toLowerCase()))
-    .join("");
-  return /^[A-Za-z_$]/.test(joined) ? joined : `op${joined}`;
+  return camelCase(name.replace(/:/g, "").split(/[^A-Za-z0-9]+/).filter(Boolean), "op");
 }
 
 function templateLiteral(text: string): string {
@@ -103,6 +97,112 @@ function objectFields(shape: Shape | undefined): string[] {
   return shape?.type === "object" ? Object.keys(shape.fields) : [];
 }
 
+function graphqlLines(op: OperationShape): string[] {
+  const lines: string[] = [];
+  if (op.graphql?.query) {
+    lines.push("  // The frontend's query text: trim it to the fields the command reads.");
+    lines.push(`  graphql: ${templateLiteral(op.graphql.query)},`);
+  } else {
+    lines.push("  // The Capture saw a persisted query (hash only): write the query text here.");
+    lines.push('  graphql: "",');
+  }
+  const variables = op.request.variables;
+  const varSource = variables?.type === "object" ? zodSource(variables, 1) : "z.object({})";
+  lines.push(`  variables: ${varSource},`);
+  return lines;
+}
+
+function restLines(op: OperationShape): string[] {
+  const lines: string[] = [];
+  const { path, params } = namePathParams(op.path);
+  const queryKeys = objectFields(op.request.query);
+  const body = op.request.body;
+  const bodyShape = body && (body.kind === "json" || body.kind === "form") ? body.shape : undefined;
+  // One convention with check --writes (capturedVariables): an object body's fields are top-level
+  // variables next to path params and query; any other body is the one variable `body`.
+  const bodyFields = bodyShape?.type === "object" ? bodyShape : undefined;
+  const fieldKeys = bodyFields ? Object.keys(bodyFields.fields) : [];
+  const optional = new Set(bodyFields?.optional ?? []);
+  const urlKeys = [...params, ...queryKeys.filter((k) => !params.includes(k))];
+  // A query key some calls did not send: check can call the Operation without it.
+  const queryOptional = new Set(op.request.query?.type === "object" ? (op.request.query.optional ?? []) : []);
+  const rest: string[] = [`method: ${JSON.stringify(op.method)}`, `path: ${JSON.stringify(path)}`];
+  if (queryKeys.length) {
+    const pairs = queryKeys.map((k) => `${propertyKey(k)}: v[${JSON.stringify(k)}]`).join(", ");
+    rest.push(`query: (v) => ({ ${pairs} })`);
+  }
+  if (bodyFields) {
+    const pairs = fieldKeys.map((k) => `${propertyKey(k)}: v[${JSON.stringify(k)}]`).join(", ");
+    rest.push(pairs ? `body: (v) => ({ ${pairs} })` : "body: () => ({})");
+  } else if (bodyShape?.type === "record") {
+    // Keyed by data (ids, dates): the keys are top-level variables too, so the body is every variable but the URL's.
+    const omit = urlKeys.map((k, i) => `${JSON.stringify(k)}: _${i}, `).join("");
+    rest.push(`body: ({ ${omit}...body }) => body`);
+  } else if (bodyShape) rest.push("body: (v) => v.body");
+  if (body?.kind === "form") rest.push('bodyType: "form"');
+  const clash = fieldKeys.filter((k) => urlKeys.includes(k));
+  if (clash.length) {
+    lines.push(`  // ${clash.join(", ")}: in the URL and in the body. One variable carries both, and check compares the body's value.`);
+  }
+  lines.push(`  rest: { ${rest.join(", ")} },`);
+  const varLines = [
+    ...urlKeys.filter((k) => !fieldKeys.includes(k)).map((k) => `    ${propertyKey(k)}: z.string()${queryOptional.has(k) && !params.includes(k) ? ".optional()" : ""},`),
+    ...fieldKeys.map((k) => `    ${propertyKey(k)}: ${indent(zodSource(bodyFields!.fields[k], 0), 2)}${optional.has(k) ? ".optional()" : ""},`),
+    ...(bodyShape && !bodyFields && bodyShape.type !== "record" ? [`    body: ${indent(zodSource(bodyShape, 0), 2)},`] : []),
+  ];
+  const catchall = bodyShape?.type === "record" ? `.catchall(${indent(zodSource(bodyShape.values, 0), 1)})` : "";
+  lines.push(varLines.length ? `  variables: z.object({\n${varLines.join("\n")}\n  })${catchall},` : `  variables: z.object({})${catchall},`);
+  return lines;
+}
+
+function responseLines(op: OperationShape): string[] {
+  const lines: string[] = [];
+  const body = successBody(op);
+  const embedded = successHtmlInJson(op);
+  if (body?.kind === "html" && body.outline?.length && op.html) {
+    if (body.truncated) lines.push("  // The page was too big to outline whole: the shape file's outline is cut short.");
+    lines.push(...draftHtml(body.outline));
+  } else if (embedded.length && op.html) {
+    // The richest HTML string holds the data (the listing, not a status message beside it).
+    const [first] = [...embedded].sort((a, b) => sizeOf(b.outline) - sizeOf(a.outline));
+    lines.push(`  // The JSON answer carries HTML at ${embedded.map((e) => e.path).join(", ")}: drafted as an HTML Operation`);
+    lines.push(`  // whose html.from returns the HTML at ${first!.path}. If the JSON's own fields hold the data, draw`);
+    lines.push("  // response from the shape file's JSON body instead and drop html.");
+    lines.push(...draftHtml(first!.outline, fromSource(first!.path)));
+  } else if (body && (body.kind === "json" || body.kind === "form")) {
+    if (embedded.length) {
+      lines.push(`  // HTML strings at ${embedded.map((e) => e.path).join(", ")} (htmlInJson in the shape file): the JSON's own fields are drafted.`);
+      lines.push("  // When the data is only in that HTML, read it with html.from (reference/contracts.md, HTML Operations).");
+    }
+    lines.push(`  response: ${zodSource(body.shape, 1)},`);
+  } else {
+    const why = op.aborted >= op.seen ? "the request was aborted during the Capture" : `the response was ${body?.kind ?? "not seen"}`;
+    lines.push(`  // No JSON response shape: ${why}.`);
+    lines.push("  response: z.unknown(),");
+  }
+  return lines;
+}
+
+/** What the agent must still decide about the Operation, from how the Capture marked it. */
+function noteLines(op: OperationShape): string[] {
+  const lines: string[] = [];
+  if (op.serverAction || op.rsc) {
+    lines.push("  // Next.js: a server action or an RSC stream is never an Operation. Use the JSON route the page also");
+    lines.push("  // calls (often /api/...) instead; see reference/add-task.md, Next.js sites.");
+  }
+  if (op.navigation) {
+    lines.push("  // A page load (a document request), not an API call: an HTML Operation only when the page itself carries");
+    lines.push("  // the data (a site with no JSON calls). Drop it when a JSON call carries the same data.");
+  }
+  if (op.loginFlow) {
+    lines.push("  // The Capture let this through as a sign-in step: it usually belongs in site.ts (login.tokenRequest,");
+    lines.push("  // postLogin or bootstrap) rather than here. If it stays an Operation, decide its effect yourself.");
+  } else if (op.effect === "write" && !op.effectUnknown) {
+    lines.push("  // A write needs trigger(page): drive the UI up to this request so `check --writes` can intercept it.");
+  }
+  return lines;
+}
+
 /**
  * A draft `src/operations/<name>.ts` (ARCHITECTURE §4) from one shape file.
  * It covers every field the Capture saw; the agent cuts `response` down to
@@ -128,97 +228,7 @@ export function draftOperation(
     lines.push("  // was treated as a write. Declare its effect from what it does to the user's data.");
   }
   lines.push(`  effect: ${JSON.stringify(op.effect)},`);
-
-  if (op.kind === "graphql") {
-    if (op.graphql?.query) {
-      lines.push("  // The frontend's query text: trim it to the fields the command reads.");
-      lines.push(`  graphql: ${templateLiteral(op.graphql.query)},`);
-    } else {
-      lines.push("  // The Capture saw a persisted query (hash only): write the query text here.");
-      lines.push('  graphql: "",');
-    }
-    const variables = op.request.variables;
-    const varSource = variables?.type === "object" ? zodSource(variables, 1) : "z.object({})";
-    lines.push(`  variables: ${varSource},`);
-  } else {
-    const { path, params } = namePathParams(op.path);
-    const queryKeys = objectFields(op.request.query);
-    const body = op.request.body;
-    const bodyShape = body && (body.kind === "json" || body.kind === "form") ? body.shape : undefined;
-    // One convention with check --writes (capturedVariables): an object body's fields are top-level
-    // variables next to path params and query; any other body is the one variable `body`.
-    const bodyFields = bodyShape?.type === "object" ? bodyShape : undefined;
-    const fieldKeys = bodyFields ? Object.keys(bodyFields.fields) : [];
-    const optional = new Set(bodyFields?.optional ?? []);
-    const urlKeys = [...params, ...queryKeys.filter((k) => !params.includes(k))];
-    // A query key some calls did not send: check can call the Operation without it.
-    const queryOptional = new Set(op.request.query?.type === "object" ? (op.request.query.optional ?? []) : []);
-    const rest: string[] = [`method: ${JSON.stringify(op.method)}`, `path: ${JSON.stringify(path)}`];
-    if (queryKeys.length) {
-      const pairs = queryKeys.map((k) => `${propertyKey(k)}: v[${JSON.stringify(k)}]`).join(", ");
-      rest.push(`query: (v) => ({ ${pairs} })`);
-    }
-    if (bodyFields) {
-      const pairs = fieldKeys.map((k) => `${propertyKey(k)}: v[${JSON.stringify(k)}]`).join(", ");
-      rest.push(pairs ? `body: (v) => ({ ${pairs} })` : "body: () => ({})");
-    } else if (bodyShape?.type === "record") {
-      // Keyed by data (ids, dates): the keys are top-level variables too, so the body is every variable but the URL's.
-      const omit = urlKeys.map((k, i) => `${JSON.stringify(k)}: _${i}, `).join("");
-      rest.push(`body: ({ ${omit}...body }) => body`);
-    } else if (bodyShape) rest.push("body: (v) => v.body");
-    if (body?.kind === "form") rest.push('bodyType: "form"');
-    const clash = fieldKeys.filter((k) => urlKeys.includes(k));
-    if (clash.length) {
-      lines.push(`  // ${clash.join(", ")}: in the URL and in the body. One variable carries both, and check compares the body's value.`);
-    }
-    lines.push(`  rest: { ${rest.join(", ")} },`);
-    const varLines = [
-      ...urlKeys.filter((k) => !fieldKeys.includes(k)).map((k) => `    ${propertyKey(k)}: z.string()${queryOptional.has(k) && !params.includes(k) ? ".optional()" : ""},`),
-      ...fieldKeys.map((k) => `    ${propertyKey(k)}: ${indent(zodSource(bodyFields!.fields[k], 0), 2)}${optional.has(k) ? ".optional()" : ""},`),
-      ...(bodyShape && !bodyFields && bodyShape.type !== "record" ? [`    body: ${indent(zodSource(bodyShape, 0), 2)},`] : []),
-    ];
-    const catchall = bodyShape?.type === "record" ? `.catchall(${indent(zodSource(bodyShape.values, 0), 1)})` : "";
-    lines.push(varLines.length ? `  variables: z.object({\n${varLines.join("\n")}\n  })${catchall},` : `  variables: z.object({})${catchall},`);
-  }
-
-  const body = successBody(op);
-  const embedded = successHtmlInJson(op);
-  if (body?.kind === "html" && body.outline?.length && op.html) {
-    if (body.truncated) lines.push("  // The page was too big to outline whole: the shape file's outline is cut short.");
-    lines.push(...draftHtml(body.outline));
-  } else if (embedded.length && op.html) {
-    // The richest HTML string holds the data (the listing, not a status message beside it).
-    const size = (nodes: { children?: unknown[] }[]): number => nodes.reduce((n, c) => n + 1 + size((c.children ?? []) as { children?: unknown[] }[]), 0);
-    const [first] = [...embedded].sort((a, b) => size(b.outline) - size(a.outline));
-    lines.push(`  // The JSON answer carries HTML at ${embedded.map((e) => e.path).join(", ")}: drafted as an HTML Operation`);
-    lines.push(`  // whose html.from returns the HTML at ${first!.path}. If the JSON's own fields hold the data, draw`);
-    lines.push("  // response from the shape file's JSON body instead and drop html.");
-    lines.push(...draftHtml(first!.outline, fromSource(first!.path)));
-  } else if (body && (body.kind === "json" || body.kind === "form")) {
-    if (embedded.length) {
-      lines.push(`  // HTML strings at ${embedded.map((e) => e.path).join(", ")} (htmlInJson in the shape file): the JSON's own fields are drafted.`);
-      lines.push("  // When the data is only in that HTML, read it with html.from (reference/contracts.md, HTML Operations).");
-    }
-    lines.push(`  response: ${zodSource(body.shape, 1)},`);
-  } else {
-    const why = op.aborted >= op.seen ? "the request was aborted during the Capture" : `the response was ${body?.kind ?? "not seen"}`;
-    lines.push(`  // No JSON response shape: ${why}.`);
-    lines.push("  response: z.unknown(),");
-  }
-  if (op.serverAction || op.rsc) {
-    lines.push("  // Next.js: a server action or an RSC stream is never an Operation. Use the JSON route the page also");
-    lines.push("  // calls (often /api/...) instead; see reference/add-task.md, Next.js sites.");
-  }
-  if (op.navigation) {
-    lines.push("  // A page load (a document request), not an API call: an HTML Operation only when the page itself carries");
-    lines.push("  // the data (a site with no JSON calls). Drop it when a JSON call carries the same data.");
-  }
-  if (op.loginFlow) {
-    lines.push("  // The Capture let this through as a sign-in step: it usually belongs in site.ts (login.tokenRequest,");
-    lines.push("  // postLogin or bootstrap) rather than here. If it stays an Operation, decide its effect yourself.");
-  } else if (op.effect === "write" && !op.effectUnknown) {
-    lines.push("  // A write needs trigger(page): drive the UI up to this request so `check --writes` can intercept it.");
-  }
+  lines.push(...(op.kind === "graphql" ? graphqlLines(op) : restLines(op)), ...responseLines(op), ...noteLines(op));
   lines.push("});");
   return { name, source: `${lines.join("\n")}\n` };
 }
