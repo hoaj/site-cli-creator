@@ -3,7 +3,7 @@ import { bodyShape } from "../tools/lib/body-shape";
 import { describeQuery, graphqlFromBody, graphqlFromSearch, isGraphqlPath, NUMBERS_REDACTED, redactQuery } from "../tools/lib/graphql";
 import { shapeFileNames } from "../tools/lib/operation-shape";
 import { bearerClaims, CaptureRecorder, setCookieNames, type RequestInfo } from "../tools/lib/recorder";
-import { slugHint } from "../tools/lib/linked-slugs";
+import { LinkedSlugs, slugHint } from "../tools/lib/linked-slugs";
 import { isSignInStep } from "../tools/lib/sign-in-steps";
 import { htmlInJson, htmlOutline } from "../tools/lib/html-outline";
 import { isIdLike, isValueLikeKey, mergeShapes, redactPath, shapeOf } from "../tools/lib/shape";
@@ -863,12 +863,13 @@ describe("HTML outlines (#102)", () => {
       expect(cards((s) => `<ul class="menu"><li><a href="/k/${s}">x</a></li></ul>`)).toContain(`GET /k/${slugs[0]}`);
     });
 
-    test("a page nested thousands deep is read like any other (review)", () => {
-      const r = new CaptureRecorder({ origin });
-      const p = r.plan(req({ url: `${origin}/deep`, resourceType: "document" }))!;
-      r.record(p, { response: { status: 200, headers: { "content-type": "text/html" }, body: Buffer.from("<div>".repeat(30_000)) } });
-      expect(r.operations()).toHaveLength(1);
-    });
+    // Deep enough to overflow a recursive walk. Parsing it is what takes the time (parse5 is quadratic in the depth).
+    test("a page nested thousands deep is walked like any other (review)", () => {
+      const slugs = new LinkedSlugs();
+      const links = TITLES.slice(0, 3).map((s) => `<a href="/k/${s}">x</a>`).join("");
+      slugs.addPage(`${"<div>".repeat(30_000)}${links}`, origin, () => true);
+      expect(slugs.has(TITLES[0]!)).toBe(true);
+    }, 60_000);
 
     test("wrote and blockedElsewhere are redacted like the Operations they name", () => {
       const r = new CaptureRecorder({ origin, allowWrite: true });
