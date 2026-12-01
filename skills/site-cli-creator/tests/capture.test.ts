@@ -325,33 +325,36 @@ afterAll(() => {
   rmSync(work, { recursive: true, force: true });
 });
 
-async function capture(skill: string, extra: string[], path = "/") {
+/** capture.ts's argv and environment for a headless run on the local site, on the profile every test here shares. */
+const captureCommand = (skill: string, mode: string[], path: string) => [process.execPath, CAPTURE, "--skill-dir", skill, ...mode, "--url", `http://127.0.0.1:${server.port}${path}`, "--profile", join(work, "profile"), "--headless"];
+const captureEnv = () => ({ ...process.env, ...(existsSync(CHROME) ? { SITE_CLI_CHROME: CHROME } : {}) });
+
+/** Runs capture.ts with `mode` (--task or --explore) to its end; its Capture goes to captures/<name>/. */
+async function runCapture(skill: string, mode: string[], name: string, extra: string[], path: string) {
   mkdirSync(skill, { recursive: true });
-  const proc = Bun.spawn(
-    [process.execPath, CAPTURE, "--skill-dir", skill, "--task", "profile-show", "--url", `http://127.0.0.1:${server.port}${path}`, "--profile", join(work, "profile"), "--headless", ...extra],
-    { env: { ...process.env, ...(existsSync(CHROME) ? { SITE_CLI_CHROME: CHROME } : {}) }, stdout: "pipe", stderr: "pipe", timeout: 90_000 },
-  );
+  const proc = Bun.spawn([...captureCommand(skill, mode, path), ...extra], { env: captureEnv(), stdout: "pipe", stderr: "pipe", timeout: 90_000 });
   const [stdout, stderr] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
   await proc.exited;
-  const dir = join(skill, "captures", "profile-show");
+  const dir = join(skill, "captures", name);
   const files = existsSync(dir) ? readdirSync(dir).sort() : [];
   const everything = [stdout, ...files.map((f) => readFileSync(join(dir, f), "utf8"))].join("\n");
   return { code: proc.exitCode, out: JSON.parse(stdout), stderr, dir, files, everything };
 }
 
+const capture = (skill: string, extra: string[], path = "/") => runCapture(skill, ["--task", "profile-show"], "profile-show", extra, path);
+
 /** capture.ts --explore: no --task; the Capture goes to captures/explore/. */
-async function explore(skill: string, extra: string[], path = "/explore") {
-  mkdirSync(skill, { recursive: true });
-  const proc = Bun.spawn(
-    [process.execPath, CAPTURE, "--skill-dir", skill, "--explore", "--url", `http://127.0.0.1:${server.port}${path}`, "--profile", join(work, "profile"), "--headless", ...extra],
-    { env: { ...process.env, ...(existsSync(CHROME) ? { SITE_CLI_CHROME: CHROME } : {}) }, stdout: "pipe", stderr: "pipe", timeout: 90_000 },
-  );
-  const [stdout, stderr] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
-  await proc.exited;
-  const dir = join(skill, "captures", "explore");
-  const files = existsSync(dir) ? readdirSync(dir).sort() : [];
-  const everything = [stdout, ...files.map((f) => readFileSync(join(dir, f), "utf8"))].join("\n");
-  return { code: proc.exitCode, out: JSON.parse(stdout), stderr, dir, files, everything };
+const explore = (skill: string, extra: string[], path = "/explore") => runCapture(skill, ["--explore"], "explore", extra, path);
+
+/** The hint that points to the bot-block ladder, if there is one. */
+const wallHint = (r: { out: any }): string | undefined => (r.out.hints ?? []).find((h: string) => h.includes("fix.md#2c-a-bot-block"));
+
+/** An earlier Capture's index.json in captures/<name>/; returns that folder. */
+function earlierCapture(skill: string, name: string): string {
+  const dir = join(skill, "captures", name);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "index.json"), `{"task":"${name}","earlier":true}\n`);
+  return dir;
 }
 
 function assertNoValues(text: string) {
@@ -547,16 +550,13 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
   test("SIGTERM is a clean stop that still writes the Capture, with a periodic hint while waiting (#34)", async () => {
     const skill = join(work, "signal-skill");
     mkdirSync(skill, { recursive: true });
-    const proc = Bun.spawn(
-      [process.execPath, CAPTURE, "--skill-dir", skill, "--task", "profile-show", "--url", `http://127.0.0.1:${server.port}/popup`, "--profile", join(work, "profile"), "--headless"],
-      {
-        env: { ...process.env, SITE_CLI_CAPTURE_HINT_MS: "300", ...(existsSync(CHROME) ? { SITE_CLI_CHROME: CHROME } : {}) },
-        stdin: "ignore",
-        stdout: "pipe",
-        stderr: "pipe",
-        timeout: 90_000,
-      },
-    );
+    const proc = Bun.spawn(captureCommand(skill, ["--task", "profile-show"], "/popup"), {
+      env: { ...captureEnv(), SITE_CLI_CAPTURE_HINT_MS: "300" },
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 90_000,
+    });
     const stderrChunks: string[] = [];
     const reader = (async () => {
       const stream = proc.stderr.getReader();
@@ -683,7 +683,7 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
     expect(r.code).toBe(0);
     expect(r.files).toContain("index.json"); // no earlier Capture to keep (#158): the refused one is written
     expect(r.out.stoppedBy).toBe("script finished");
-    const hint = (r.out.hints ?? []).find((h: string) => h.includes("fix.md#2c-a-bot-block"));
+    const hint = wallHint(r);
     expect(hint).toBeDefined();
     expect(hint).toContain("403");
     expect(hint).toContain("the block page of a bot wall (cloudflare)");
@@ -695,21 +695,21 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
   test("a block page that sets two cookies and frames a page of the site answering 200: still the hint (review 2, #119)", async () => {
     const r = await capture(join(work, "framed-wall-skill"), ["--script", join(work, "noop.ts")], "/framed-wall");
     expect(r.code).toBe(0);
-    const hint = (r.out.hints ?? []).find((h: string) => h.includes("fix.md#2c-a-bot-block"));
+    const hint = wallHint(r);
     expect(hint).toContain("the block page of a bot wall (cloudflare)");
   }, 120_000);
 
   test("a challenge served as 200 that never passes: the hint names the wall (review 2, #119)", async () => {
     const r = await capture(join(work, "challenge-200-skill"), ["--script", join(work, "noop.ts")], "/challenge-200");
     expect(r.code).toBe(0);
-    const hint = (r.out.hints ?? []).find((h: string) => h.includes("fix.md#2c-a-bot-block"));
+    const hint = wallHint(r);
     expect(hint).toContain("answered 200, the block page of a bot wall (cloudflare)");
   }, 120_000);
 
   test("a sign-in on another host, then the site's page refuses the tab: the hint names that page load (review 2, #119)", async () => {
     const r = await capture(join(work, "sso-wall-skill"), ["--script", join(work, "wall-back.ts"), "--login-host", "localhost"], "/sso-wall");
     expect(r.code).toBe(0);
-    const hint = (r.out.hints ?? []).find((h: string) => h.includes("fix.md#2c-a-bot-block"));
+    const hint = wallHint(r);
     expect(hint).toContain("answered 403, the block page of a bot wall (cloudflare)");
   }, 120_000);
 
@@ -723,10 +723,8 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
 
   test("a refused Capture with an earlier Capture of the Task: exit 1, the earlier Capture kept byte for byte, the bot-block hint in the error (#158)", async () => {
     const skill = join(work, "walled-earlier-skill");
-    const dir = join(skill, "captures", "profile-show");
-    mkdirSync(dir, { recursive: true });
+    const dir = earlierCapture(skill, "profile-show");
     writeFileSync(join(dir, "GET-api-customers-id-profile.shape.json"), '{"earlier":true}\n');
-    writeFileSync(join(dir, "index.json"), '{"task":"profile-show","earlier":true}\n');
     const r = await capture(skill, ["--script", join(work, "noop.ts")], "/walled");
     expect(r.code).toBe(1);
     expect(r.files).toEqual(["GET-api-customers-id-profile.shape.json", "index.json"]);
@@ -743,9 +741,7 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
 
   test("a failing --script on a refused start page with an earlier Capture: the earlier Capture is kept too (#158)", async () => {
     const skill = join(work, "walled-broken-earlier-skill");
-    const dir = join(skill, "captures", "profile-show");
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, "index.json"), '{"task":"profile-show","earlier":true}\n');
+    const dir = earlierCapture(skill, "profile-show");
     const r = await capture(skill, ["--script", join(work, "broken.ts")], "/walled");
     expect(r.code).toBe(1);
     expect(r.files).toEqual(["index.json"]);
@@ -757,9 +753,7 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
 
   test("a refused --explore keeps the earlier explore Capture (#158)", async () => {
     const skill = join(work, "walled-explore-skill");
-    const dir = join(skill, "captures", "explore");
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, "index.json"), '{"task":"explore","earlier":true}\n');
+    const dir = earlierCapture(skill, "explore");
     const r = await explore(skill, ["--script", join(work, "noop.ts")], "/walled");
     expect(r.code).toBe(1);
     expect(r.files).toEqual(["index.json"]);
@@ -770,7 +764,7 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
   test("a 403 start page no wall rule recognises, and nothing else answered: the hint names the status only (#119)", async () => {
     const r = await capture(join(work, "forbidden-skill"), ["--script", join(work, "noop.ts")], "/forbidden");
     expect(r.code).toBe(0);
-    const hint = (r.out.hints ?? []).find((h: string) => h.includes("fix.md#2c-a-bot-block"));
+    const hint = wallHint(r);
     expect(hint).toContain("The tab's last page load answered 403");
     expect(hint).toContain("or is down");
     expect(hint).toContain("If it is a bot wall");
@@ -780,7 +774,7 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
   test("a 403 start page whose Task still loads its data (2xx): no bot-wall hint (#119)", async () => {
     const r = await capture(join(work, "forbidden-data-skill"), ["--script", join(work, "loaded.ts")], "/forbidden-then-data");
     expect(r.code).toBe(0);
-    expect((r.out.hints ?? []).some((h: string) => h.includes("fix.md#2c-a-bot-block"))).toBe(false);
+    expect(wallHint(r)).toBeUndefined();
   }, 120_000);
 
   test("nothing recorded: an error, and the previous Capture is left alone", async () => {
