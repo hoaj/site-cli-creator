@@ -1,7 +1,8 @@
 // Whether a site refused the Capture's Chrome (#119): what each page load answered, whether anything else
 // answered with data, and the sentence that says so. No Playwright here, so the rule can be tested with
 // plain objects; capture.ts reads the answers.
-import { blockSignal, parsedBody } from "../../starter/skill/cli/src/runtime/call";
+import { blockSignal } from "../../starter/skill/cli/src/runtime/bot-wall";
+import { parsedBody } from "../../starter/skill/cli/src/runtime/decode-body";
 
 /** The statuses of a refused page load: the Capture's own rule (ARCHITECTURE §6). */
 const REFUSALS = new Set([403, 429, 503]);

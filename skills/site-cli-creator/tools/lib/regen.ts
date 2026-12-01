@@ -129,7 +129,7 @@ export function missingOutputHint(commands: HelpCommand[], runtimeChecksOutput: 
   if (missing.length === 0) return undefined;
   // A plugin made before 0.21.0 has no runtime/output.ts: it did not forget a schema, and an `output` there would not even typecheck.
   if (!runtimeChecksOutput) {
-    return "this plugin's Starter runtime predates output schemas (no runtime/output.ts), so its commands cannot have an `output`: do not add one (the older Command type rejects it). Tell the user, and offer to port runtime/output.ts and runTask from the Starter code (starter/skill/cli/src/runtime/output.ts, runTask and the AfterWrite marks in main.ts, and the output, writeSent and outputSchema parts of runtime/command.ts, help.ts, envelope.ts, call.ts, mcp.ts and remote.ts) as a separate change; do not port unasked.";
+    return "this plugin's Starter runtime predates output schemas (no runtime/output.ts), so its commands cannot have an `output`: do not add one (the older Command type rejects it). Tell the user, and offer to port runtime/output.ts and runTask from the Starter code (starter/skill/cli/src/runtime/output.ts, runTask and the AfterWrite marks in runtime/task.ts, and the output, writeSent and outputSchema parts of runtime/command.ts, help.ts, envelope.ts, call.ts, mcp.ts and remote.ts) as a separate change; do not port unasked.";
   }
   return `no output schema on: ${missing.join(", ")}. An \`output\` Zod schema (what the command prints, with .min(1) or .positive() where a value cannot be empty) turns a renamed field that now prints null or 0 into Drift, and shows agents the shape in help and MCP. Add one to each (add-task step 5, fix).`;
 }
