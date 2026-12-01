@@ -5,7 +5,7 @@ import { z } from "zod";
 import type { Command } from "./command";
 import { ContractError, Failure } from "./envelope";
 import { driftFingerprint, zodDiff } from "./fingerprint";
-import { unwrap } from "./zod-schema";
+import { defOf, lazyInner, unwrap, WRAPPERS } from "./zod-schema";
 
 type Names = { plugin: string; skill: string };
 
@@ -34,7 +34,7 @@ function valueChanger(schema: unknown, seen = new Set<unknown>()): string | unde
   if (!schema || typeof schema !== "object" || seen.has(schema)) return undefined;
   seen.add(schema);
   if (seen.size > WALK_BUDGET) throw new TooLarge();
-  const def = (schema as { _zod?: { def?: any } })._zod?.def;
+  const def = defOf(schema);
   if (!def) return undefined;
   if (["catch", "default", "prefault", "transform", "success"].includes(def.type)) return `.${def.type}()`;
   if (def.type === "pipe") return "a pipe (.pipe(), .transform() or z.preprocess())";
@@ -46,8 +46,7 @@ function valueChanger(schema: unknown, seen = new Set<unknown>()): string | unde
   if (def.type === "object") inner.push(...Object.values(def.shape ?? {}), def.catchall);
   else if (def.type === "lazy") {
     try {
-      // Zod memoizes the lazy schema in `_zod.innerType`; a getter that builds a new schema per call would never finish walking.
-      inner.push((schema as { _zod?: { innerType?: unknown } })._zod?.innerType ?? def.getter());
+      inner.push(lazyInner(schema));
     } catch {} // a getter that throws: the JSON Schema conversion below reports it
   }
   else for (const key of CHILDREN[def.type] ?? []) inner.push(...[def[key]].flat());
@@ -93,7 +92,7 @@ export function assertOutputSchema(command: Pick<Command, "name" | "output">): v
 }
 
 /** A root `z.void()` or `z.undefined()`: the command prints nothing. */
-const isRootNothing = (schema: unknown) => ["void", "undefined"].includes((schema as { _zod?: { def?: { type?: string } } })._zod?.def?.type ?? "");
+const isRootNothing = (schema: unknown) => ["void", "undefined"].includes(defOf(schema)?.type ?? "");
 
 /**
  * Checks the value a command is about to print. A failure is Drift of breakType "output": the
@@ -149,12 +148,10 @@ export function outputJsonSchema(command: Pick<Command, "name" | "output">): Rec
   }
 }
 
-const KEEPS_SHAPE = ["optional", "nullable", "default", "prefault", "catch", "readonly", "nonoptional", "success"];
-
 /** A schema as a compact shape for `help`: `{id: string, rows: [{name: string|null}]}`. */
 export function outputShape(schema: unknown, depth = 0): string {
   if (depth > 12) return "any";
-  const def = (schema as { _zod?: { def?: any } } | undefined)?._zod?.def;
+  const def = defOf(schema);
   if (!def) return "any";
   const next = (s: unknown) => outputShape(s, depth + 1);
   switch (def.type) {
@@ -181,13 +178,14 @@ export function outputShape(schema: unknown, depth = 0): string {
       return `{${fields.join(", ")}}`;
     }
     default:
-      return KEEPS_SHAPE.includes(def.type) ? next(def.innerType) : def.type === "pipe" ? next(unwrap(schema)) : def.type === "lazy" ? next(unwrap(schema)) : "any";
+      if (WRAPPERS.includes(def.type)) return next(def.innerType);
+      return def.type === "pipe" || def.type === "lazy" ? next(unwrap(schema)) : "any";
   }
 }
 
 /** A key's own schema without the optional wrapper that the `?` already says. */
 function unwrapOptional(field: any): unknown {
-  const def = field?._zod?.def;
+  const def = defOf(field);
   return def && (def.type === "optional" || def.type === "default") ? def.innerType : field;
 }
 

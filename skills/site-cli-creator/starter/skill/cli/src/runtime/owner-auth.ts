@@ -142,8 +142,6 @@ export const failedPage = (message: string) => page("Not signed in", `<p class="
 
 // --- the provider ---
 
-export type LoginEvent = { ok: boolean; ip: string; clientName?: string; reason?: string };
-
 export type OwnerProviderOptions = {
   store: OAuthStore;
   password: OwnerPassword;
@@ -158,6 +156,8 @@ export type OwnerProviderOptions = {
   now?: () => number;
   onEvent?: (message: string) => void;
 };
+
+const LOCKED_OUT = "Too many attempts. Try again in a few minutes.";
 
 type Pending = { client: OAuthClientInformationFull; params: AuthorizationParams; expires: number; attempts: number };
 export type LoginResult = { redirect: string } | { done: true } | { error: string; requestId?: string };
@@ -287,7 +287,7 @@ export class OwnerProvider implements OAuthServerProvider {
   checkOwnerPassword(password: string, ip: string): { ok: true } | { error: string } {
     if (this.locked(ip)) {
       this.event(`Setup page refused from ${ip}: locked out`);
-      return { error: "Too many attempts. Try again in a few minutes." };
+      return { error: LOCKED_OUT };
     }
     if (!verifyPassword(this.o.password, password)) {
       this.recordFailure(ip);
@@ -303,7 +303,7 @@ export class OwnerProvider implements OAuthServerProvider {
     this.sweep();
     if (this.locked(ip)) {
       this.event(`sign-in refused from ${ip}: locked out`);
-      return { error: "Too many attempts. Try again in a few minutes." };
+      return { error: LOCKED_OUT };
     }
     const pending = this.pending.get(requestId);
     if (!pending && this.completed.has(requestId)) return { done: true };
@@ -342,16 +342,19 @@ export class OwnerProvider implements OAuthServerProvider {
     return { redirect: url.href };
   }
 
-  async challengeForAuthorizationCode(client: OAuthClientInformationFull, authorizationCode: string): Promise<string> {
-    const c = this.store.data.codes[sha256(authorizationCode)];
+  private codeFor(client: OAuthClientInformationFull, key: string) {
+    const c = this.store.data.codes[key];
     if (!c || c.client_id !== client.client_id || c.expires < this.now()) throw new InvalidGrantError("Invalid or expired authorization code");
-    return c.code_challenge;
+    return c;
+  }
+
+  async challengeForAuthorizationCode(client: OAuthClientInformationFull, authorizationCode: string): Promise<string> {
+    return this.codeFor(client, sha256(authorizationCode)).code_challenge;
   }
 
   async exchangeAuthorizationCode(client: OAuthClientInformationFull, authorizationCode: string, _codeVerifier?: string, redirectUri?: string, resource?: URL): Promise<OAuthTokens> {
     const key = sha256(authorizationCode);
-    const c = this.store.data.codes[key];
-    if (!c || c.client_id !== client.client_id || c.expires < this.now()) throw new InvalidGrantError("Invalid or expired authorization code");
+    const c = this.codeFor(client, key);
     if (redirectUri && redirectUri !== c.redirect_uri) throw new InvalidGrantError("redirect_uri does not match the authorization request");
     if (resource && !sameResource(resource.href, c.resource)) throw new InvalidGrantError("resource does not match the authorization request");
     return this.store.update((d) => {
@@ -432,9 +435,7 @@ export class OwnerProvider implements OAuthServerProvider {
   /** Drops what has expired, and registrations that never signed in, an hour after they registered. */
   private prune(d: OAuthData) {
     const t = this.now();
-    for (const [k, v] of Object.entries(d.tokens)) if (v.expires < t) delete d.tokens[k];
-    for (const [k, v] of Object.entries(d.codes)) if (v.expires < t) delete d.codes[k];
-    for (const [k, v] of Object.entries(d.rotated)) if (v.expires < t) delete d.rotated[k];
+    for (const rows of [d.tokens, d.codes, d.rotated]) for (const [k, v] of Object.entries(rows)) if (v.expires < t) delete rows[k];
     const live = this.liveClients(d);
     for (const [id, c] of Object.entries(d.clients)) {
       if (!live.has(id) && d.seen[id] === undefined && (c.client_id_issued_at ?? 0) < t - STALE_CLIENT) this.dropClient(d, id);

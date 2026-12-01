@@ -8,9 +8,10 @@ import type { BrowserContext, Route } from "playwright-core";
 import { Failure, type DriftEntry } from "./envelope";
 import { driftFingerprint, errorName, zodDiff } from "./fingerprint";
 import { stripNoise, topLevelDefinitions, type GraphqlType } from "./graphql";
+import { mediaType } from "./html";
 import { closeContext, launch, launchInMemory, profileState } from "./chrome-context";
 import { mountsForm } from "./login";
-import { forbiddenRequest, neverRuleLabel } from "./never";
+import { escapeRegExp, forbiddenRequest, neverRuleLabel } from "./never";
 import type { Operation } from "./operation";
 import { ensureProfileDir } from "./session";
 import { effectiveOrigin, isLoginHost, signedOutSelector, signedOutUrl, tokenMatches, type NeverRule, type Site } from "./site";
@@ -31,8 +32,6 @@ export type WriteChecker = (
 
 /** `raw`: the body as sent, when known (check --writes keeps it, so site.never reads it as it is). */
 export type Captured = { method: string; url: URL; body: unknown; contentType?: string; raw?: string };
-
-const mediaType = (contentType: string | undefined) => (contentType ?? "").split(";")[0]!.trim().toLowerCase();
 
 /** The encoding a content-type names: "form", "json", or undefined when it says neither. */
 function bodyEncoding(contentType: string | undefined): "json" | "form" | undefined {
@@ -186,7 +185,7 @@ function restPattern(path: string): { re: RegExp; keys: string[] } {
         keys.push(part.slice(1));
         return "([^/]+)";
       }
-      return part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      return escapeRegExp(part);
     })
     .join("");
   return { re: new RegExp(`^${src}/?$`), keys };

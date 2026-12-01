@@ -6,15 +6,22 @@ export function defOf(schema: unknown): any {
   return (schema as { _zod?: { def?: unknown } } | null | undefined)?._zod?.def;
 }
 
+/** Wrappers around one schema (`innerType`) that keep its shape. */
+export const WRAPPERS = ["optional", "nullable", "default", "prefault", "catch", "readonly", "nonoptional", "success"];
+
+/** The schema behind z.lazy. Zod memoizes it in `_zod.innerType`; `getter()` can build a new one per call, which a recursive schema never finishes walking. */
+export function lazyInner(schema: unknown): unknown {
+  return (schema as { _zod?: { innerType?: unknown } })._zod?.innerType ?? defOf(schema).getter();
+}
+
 /** The schema behind wrappers that do not change where a key sits (optional, nullable, default, pipe, lazy…). */
 export function unwrap(schema: unknown): unknown {
   for (let i = 0; i < 32; i++) {
     const def = defOf(schema);
     if (!def) return schema;
-    if (["optional", "nullable", "default", "prefault", "catch", "readonly", "nonoptional", "success"].includes(def.type)) schema = def.innerType;
+    if (WRAPPERS.includes(def.type)) schema = def.innerType;
     else if (def.type === "pipe") schema = defOf(def.in)?.type === "transform" ? def.out : def.in; // z.preprocess: the schema after the transform
-    // Zod memoizes the lazy schema in `_zod.innerType`; `getter()` can build a new one per call, which a recursive schema never finishes walking.
-    else if (def.type === "lazy") schema = (schema as { _zod?: { innerType?: unknown } })._zod?.innerType ?? def.getter();
+    else if (def.type === "lazy") schema = lazyInner(schema);
     else return schema;
   }
   return schema;

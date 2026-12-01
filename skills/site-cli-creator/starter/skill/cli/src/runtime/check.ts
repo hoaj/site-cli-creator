@@ -68,6 +68,29 @@ export function withChain(ops: Operation[], name: string): Operation[] {
 /** A failure after which check sends nothing more: signed out for good, or a bot wall (never sent more, SPEC §10). */
 const halts = (f: Failure | undefined) => f?.kind === "session" || f?.details.blocked !== undefined;
 
+type Chain = {
+  /** What each read Operation answered, and those that gave no answer. */
+  results: Map<string, unknown>;
+  unavailable: Set<string>;
+  account(): Promise<string | undefined>;
+};
+
+/** A read Operation's variables from its `needs`, or why the chain cannot supply them. */
+async function chainVariables(client: Client, op: Operation, chain: Chain): Promise<{ vars: Record<string, unknown> } | { missing: string }> {
+  const vars: Record<string, unknown> = {};
+  for (const [key, need] of Object.entries(op.needs ?? {})) {
+    if (isConstantNeed(need)) {
+      vars[key] = need.value;
+      continue;
+    }
+    if (isSessionNeed(need)) vars[key] = need.key === "account" ? await chain.account() : (await client.ensureSession()).ids[need.key];
+    else if (chain.unavailable.has(need.from)) return { missing: `needs ${need.from}` };
+    else vars[key] = need.pick(chain.results.get(need.from));
+    if (vars[key] === undefined || vars[key] === null) return { missing: `no value for ${key}` };
+  }
+  return { vars };
+}
+
 export async function check(client: Client, operations: Operation[], options: CheckOptions, checkWrites?: WriteChecker): Promise<CheckResult> {
   // A Contract for a request the CLI never sends is a bug in the plugin, whatever --op selects.
   const forbidden = neverProblems(client.site, operations);
@@ -77,10 +100,10 @@ export async function check(client: Client, operations: Operation[], options: Ch
   const rows: CheckRow[] = [];
   const warnings: string[] = [];
   const drifts: DriftEntry[] = [];
-  const results = new Map<string, unknown>();
-  const unavailable = new Set<string>();
   const writes: Operation[] = [];
   let account: Promise<string | undefined> | undefined;
+  const chain: Chain = { results: new Map(), unavailable: new Set(), account: () => (account ??= client.resolveAccount(options.account)) };
+  const row = (op: Operation, status: CheckRow["status"], reason?: string) => void rows.push({ operation: op.name, effect: op.effect, status, ...(reason !== undefined && { reason }) });
   /** The first network, session or input failure: reported only when nothing drifted. */
   let stopped: Failure | undefined;
   /** The first request site.never refused (a variable built a forbidden path): a bug, reported unless something drifted. */
@@ -90,48 +113,31 @@ export async function check(client: Client, operations: Operation[], options: Ch
 
   for (const op of selected) {
     if (hookRefused) {
-      rows.push({ operation: op.name, effect: op.effect, status: "skipped", reason: "never" });
+      row(op, "skipped", "never");
       continue;
     }
     if (halts(stopped)) {
       // Signed out and the sign-in did not complete, or a bot wall: no other Operation can be reached,
       // and a wall is never sent more requests (SPEC §10).
-      rows.push({ operation: op.name, effect: op.effect, status: "skipped", reason: stopped!.details.blocked ? "blocked" : "session" });
+      row(op, "skipped", stopped!.details.blocked ? "blocked" : "session");
       continue;
     }
     if (op.effect === "write") {
       if (options.writes || op === target) writes.push(op);
-      else rows.push({ operation: op.name, effect: "write", status: "skipped", reason: "run check --writes" });
+      else row(op, "skipped", "run check --writes");
       continue;
     }
     const skip = (reason: string) => {
-      unavailable.add(op.name);
-      rows.push({ operation: op.name, effect: "read", status: "skipped", reason });
+      chain.unavailable.add(op.name);
+      row(op, "skipped", reason);
     };
     try {
-      const vars: Record<string, unknown> = {};
-      let missing: string | undefined;
-      for (const [key, need] of Object.entries(op.needs ?? {})) {
-        if (isConstantNeed(need)) {
-          vars[key] = need.value;
-        } else if (isSessionNeed(need)) {
-          if (need.key === "account") vars[key] = await (account ??= client.resolveAccount(options.account));
-          else vars[key] = (await client.ensureSession()).ids[need.key];
-        } else if (unavailable.has(need.from)) {
-          missing = `needs ${need.from}`;
-          break;
-        } else {
-          vars[key] = need.pick(results.get(need.from));
-        }
-        if (!isConstantNeed(need) && (vars[key] === undefined || vars[key] === null)) {
-          missing = `no value for ${key}`;
-          break;
-        }
-      }
-      if (missing) {
-        skip(missing);
+      const chained = await chainVariables(client, op, chain);
+      if ("missing" in chained) {
+        skip(chained.missing);
         continue;
       }
+      const { vars } = chained;
       const parsed = op.variables.safeParse(vars);
       if (!parsed.success) {
         const never = neverCheckable(op);
@@ -141,32 +147,32 @@ export async function check(client: Client, operations: Operation[], options: Ch
         } else skip("needs input the chain does not supply");
         continue;
       }
-      results.set(op.name, await client.call(op, vars));
-      rows.push({ operation: op.name, effect: "read", status: "ok" });
+      chain.results.set(op.name, await client.call(op, vars));
+      row(op, "ok");
     } catch (e) {
       if (e instanceof NeverSent) {
-        unavailable.add(op.name);
+        chain.unavailable.add(op.name);
         refused ??= e;
         // Not this Operation's own request (a hook's, a redirect's): the same refusal would end every
         // other Operation, and each would run the hook again.
         hookRefused = e.operation !== op.name;
-        rows.push({ operation: op.name, effect: "read", status: hookRefused ? "skipped" : "failed", reason: "never" });
+        row(op, hookRefused ? "skipped" : "failed", "never");
         continue;
       }
       if (!(e instanceof Failure)) throw e;
-      unavailable.add(op.name);
+      chain.unavailable.add(op.name);
       if (e.kind === "drift") drifts.push({ operation: op.name, fingerprint: e.fingerprint ?? "", diff: e.diff ?? [] });
       else {
         // A Drift found earlier must still be reported (SPEC §10), so a network, session or input
         // failure marks this Operation and check goes on; it decides the exit only if nothing drifted.
         stopped ??= e;
-        rows.push({ operation: op.name, effect: "read", status: "failed", reason: e.kind });
+        row(op, "failed", e.kind);
       }
     }
   }
 
   const withTrigger = writes.filter((op) => op.trigger);
-  for (const op of writes) if (!op.trigger) rows.push({ operation: op.name, effect: "write", status: "skipped", reason: "no trigger" });
+  for (const op of writes) if (!op.trigger) row(op, "skipped", "no trigger");
   if (withTrigger.length > 0 && !halts(stopped) && !hookRefused) {
     const reads = operations.filter((op) => op.effect === "read");
     const declaredWrites = operations.filter((op) => op.effect === "write");
@@ -176,12 +182,12 @@ export async function check(client: Client, operations: Operation[], options: Ch
       for (const op of withTrigger) {
         const d = outcome.get(op.name);
         if (d) drifts.push(d);
-        else rows.push({ operation: op.name, effect: "write", status: "ok" });
+        else row(op, "ok");
       }
     } catch (e) {
       if (!(e instanceof Failure) || (drifts.length === 0 && !stopped)) throw e;
       stopped ??= e;
-      for (const op of withTrigger) rows.push({ operation: op.name, effect: "write", status: "failed", reason: e.kind });
+      for (const op of withTrigger) row(op, "failed", e.kind);
     }
   }
 

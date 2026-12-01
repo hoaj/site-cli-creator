@@ -7,16 +7,13 @@ function pathSegments(raw: string): string[] {
   return [...raw.matchAll(/\[(\d*)\]|([^.[\]]+)/g)].map((m) => (m[2] === undefined || /^\d+$/.test(m[2]) ? "[]" : m[2]));
 }
 
-/** Whether a path's names are declared: a bare single name anywhere, everything else by position through the Contract. */
-function declaredPath(segs: readonly string[], variables: unknown, declared: ReadonlySet<string>): boolean {
-  if (!segs.some((s) => s !== "[]")) return false;
-  return segs.length === 1 ? declared.has(segs[0]) : resolves(segs, variables);
-}
-
-/** Segments → a Fingerprint path, or "" when there is nothing to report. What is not declared is the site's data and is written `{}`. */
+/**
+ * Segments → a Fingerprint path, or "" when there is nothing to report. A bare single name may be declared
+ * anywhere, everything else by position through the Contract; what is not declared is the site's data and is written `{}`.
+ */
 function rejectedPath(segs: readonly string[], variables: unknown, declared: ReadonlySet<string>): string {
-  if (!segs.some((s) => s !== "[]")) return "";
-  return declaredPath(segs, variables, declared) ? formatPath(segs) : "{}";
+  if (segs.every((s) => s === "[]")) return "";
+  return (segs.length === 1 ? declared.has(segs[0]) : resolves(segs, variables)) ? formatPath(segs) : "{}";
 }
 
 function formatPath(segs: readonly string[]): string {
@@ -83,6 +80,7 @@ export function rejectedFields(body: unknown, variables: unknown, limit = 20): {
   const add = (path: string): void => {
     if (path) found.add(path);
   };
+  const pathOf = (segs: readonly string[]): string => rejectedPath(segs, variables, declared);
   const segsOf = (raw: string): string[] => (declared.has(raw) ? [raw] : pathSegments(raw));
   const descend = (base: readonly string[], value: Record<string, unknown>, depth: number): string[] => {
     // An object with an envelope key that is no declared field there (`message`, `kind`, `path`, ...) is one field's error object, not a set of children.
@@ -106,49 +104,34 @@ export function rejectedFields(body: unknown, variables: unknown, limit = 20): {
       const value = o[key];
       if (!usable(value) || (envelope && ENVELOPE.has(key))) continue;
       const segs = segsOf(key);
-      const path = rejectedPath(segs, variables, declared);
+      const path = pathOf(segs);
       if (path === "" || (envelope && path === "{}")) continue;
       const children = path !== "{}" && isPlain(value) ? descend(segs, value, 1) : [];
       if (children.length > 0) for (const c of children) add(c);
       else add(path);
     }
   };
+  const fromField = (field: unknown): string => (typeof field === "string" ? pathOf(segsOf(field)) : "");
+  const fromPath = (path: unknown): string => {
+    if (Array.isArray(path)) {
+      return pathOf(path.filter((s): s is string | number => typeof s === "string" || typeof s === "number").map((s) => (typeof s === "number" || /^\d+$/.test(s) ? "[]" : s)));
+    }
+    if (typeof path !== "string") return "";
+    const segs = segsOf(path);
+    // A route (`/orders/1`) is no field: a leading slash counts only when it resolves through the Contract.
+    return path.startsWith("/") && !resolves(segs, variables) ? "" : pathOf(segs);
+  };
+  const fromPointer = (source: unknown): string => {
+    if (!isPlain(source) || typeof source.pointer !== "string") return "";
+    const segs = pathSegments(source.pointer);
+    return segs.some((s) => s === "") ? "" : pathOf(stripJsonApi(segs, variables));
+  };
   const errors = body.errors;
   if (isPlain(errors) && isPlain(errors.fieldErrors)) fromKeys(errors.fieldErrors, false);
   else fromKeys(errors, true);
   fromKeys(body.fieldErrors, false);
   if (Array.isArray(errors)) {
-    for (const e of errors) {
-      if (!isPlain(e)) continue;
-      const tries: (() => string)[] = [
-        () => (typeof e.field === "string" ? rejectedPath(segsOf(e.field), variables, declared) : ""),
-        () => {
-          if (typeof e.path === "string") {
-            const segs = segsOf(e.path);
-            // A route (`/orders/1`) is no field: a leading slash counts only when it resolves through the Contract.
-            if (e.path.startsWith("/") && !resolves(segs, variables)) return "";
-            return rejectedPath(segs, variables, declared);
-          }
-          if (Array.isArray(e.path)) {
-            const segs = e.path.filter((s): s is string | number => typeof s === "string" || typeof s === "number").map((s) => (typeof s === "number" || /^\d+$/.test(s) ? "[]" : s));
-            return rejectedPath(segs, variables, declared);
-          }
-          return "";
-        },
-        () => {
-          if (!isPlain(e.source) || typeof e.source.pointer !== "string") return "";
-          const segs = pathSegments(e.source.pointer);
-          return segs.some((s) => s === "") ? "" : rejectedPath(stripJsonApi(segs, variables), variables, declared);
-        },
-      ];
-      for (const attempt of tries) {
-        const path = attempt();
-        if (path) {
-          add(path);
-          break;
-        }
-      }
-    }
+    for (const e of errors) if (isPlain(e)) add(fromField(e.field) || fromPath(e.path) || fromPointer(e.source));
   }
   const all = [...found].sort(byPath);
   if (all.length <= limit) return { fields: all, omitted: 0 };
