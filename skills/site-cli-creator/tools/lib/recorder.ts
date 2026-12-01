@@ -8,7 +8,8 @@
 import { decodeJwt, onSiteDomain, siteDomain } from "../../starter/skill/cli/src/runtime/site";
 import { bodyShape, type BodyShape } from "./body-shape";
 import { graphqlFromBody, graphqlFromSearch, isGraphqlPath, type GraphqlCall } from "./graphql";
-import { embeddedHtml, outlineHasData } from "./html-outline";
+import { embeddedHtml, looksLikeHtml, outlineHasData } from "./html-outline";
+import { LinkedSlugs } from "./linked-slugs";
 import { mergeOperation, type Effect, type OperationShape } from "./operation-shape";
 import { claimsShape, mediaType, parseJson, queryShape, redactPath, safeDecode, shapeOf, type Shape } from "./shape";
 import { isLoginHostName, isSignInForm, isSignInProviderHost, isSignInRequest, isSignInStep, namesChange } from "./sign-in-steps";
@@ -53,6 +54,8 @@ export type Planned = {
   allowedRead: boolean;
   /** A Next.js server action (`next-action` header). */
   serverAction?: boolean;
+  /** As sent, for resolving the links in its answer. In memory only. */
+  url: string;
   /** `host/path` as sent and with the path redacted, for --allow-read and --write-op matching. In memory only. */
   where: string[];
 };
@@ -161,10 +164,11 @@ export class CaptureRecorder {
   /** Values seen in bodies, variables and query strings, as sent. Memory only. */
   private readonly values = new Set<string>();
   private readonly valueWords = new Set<string>();
-  /** The write that went through with --write. */
-  wrote?: string;
-  /** Writes aborted on hosts outside the recorded scope (`METHOD host/path`, path redacted). */
-  readonly blockedElsewhere = new Set<string>();
+  private readonly linked = new LinkedSlugs();
+  /** The calls of the write that went through with --write. */
+  private written: OperationShape[] = [];
+  /** Writes aborted on hosts outside the recorded scope: method, host and path, each path redacted so far. */
+  private readonly blocked: [method: string, host: string, path: string][] = [];
   /**
    * Hosts other than the origin's that sign-in steps went to (host names only): what site.ts
    * `login.hosts` must list. A sign-in step there, or a page on a host named like a sign-in host.
@@ -293,7 +297,7 @@ export class CaptureRecorder {
     return gql ? this.planGraphql(sent, gql) : this.planRest(sent, req, contentType, parsed);
   }
 
-  private planGraphql({ method, host, where, base, request, declaredLoginHost, signInHost }: Sent, gql: GraphqlCall[]): Planned {
+  private planGraphql({ method, url, host, where, base, request, declaredLoginHost, signInHost }: Sent, gql: GraphqlCall[]): Planned {
     const calls = gql.map((call, index): PlannedCall => {
       const { variables, ...graphql } = call;
       const name = call.operationName ?? "anonymous";
@@ -326,7 +330,7 @@ export class CaptureRecorder {
     if (loginFlow) for (const c of writes) c.shape.loginFlow = true;
     if (loginFlow && signInHost) this.noteSignInHost(host);
     if (allowedRead) for (const c of writes) c.shape.allowedRead = true;
-    return { seq: this.seq++, calls, effect, loginFlow, allowedRead, where };
+    return { seq: this.seq++, calls, effect, loginFlow, allowedRead, url: url.href, where };
   }
 
   private planRest(
@@ -364,7 +368,7 @@ export class CaptureRecorder {
       request: request({ ...(query ? { query } : {}), ...(body ? { body } : {}) }),
       ...noOutcome(),
     };
-    return { seq: this.seq++, calls: [{ key: `rest ${host} ${method} ${path}`, shape }], effect, loginFlow, allowedRead, serverAction, where };
+    return { seq: this.seq++, calls: [{ key: `rest ${host} ${method} ${path}`, shape }], effect, loginFlow, allowedRead, serverAction, url: url.href, where };
   }
 
   /**
@@ -389,7 +393,7 @@ export class CaptureRecorder {
       this.noteSignInHost(host);
       return true;
     }
-    this.blockedElsewhere.add(`${method} ${host}${path}`);
+    this.blocked.push([method, host, path]);
     return false;
   }
 
@@ -403,7 +407,7 @@ export class CaptureRecorder {
     if (planned.effect !== "write" || planned.loginFlow || planned.allowedRead) return false;
     if (this.allowWrite && !this.writeUsed && (this.writeOp ? this.matchesWriteOp(planned) : this.gesture)) {
       this.writeUsed = true;
-      this.wrote = planned.calls.filter((c) => c.shape.effect === "write").map((c) => c.shape.operation).join(", ");
+      this.written = planned.calls.map((c) => c.shape).filter((s) => s.effect === "write");
       return false;
     }
     return true;
@@ -422,7 +426,10 @@ export class CaptureRecorder {
     if (response?.body && response.body.length > 0) {
       parsed = parseJson(response.body.toString("utf8"));
       if (parsed.ok) {
-        collectStrings(parsed.value, (s) => this.remember(s));
+        collectStrings(parsed.value, (s) => {
+          this.remember(s);
+          if (looksLikeHtml(s)) this.addLinks(s, planned.url);
+        });
         if (Array.isArray(parsed.value) && planned.calls.some((c) => c.responseIndex !== undefined)) splitBodies = parsed.value;
       }
     }
@@ -433,6 +440,7 @@ export class CaptureRecorder {
     // Shapes are never changed once built, so every call of the request shares this one. A page's texts are never
     // values to redact paths by: a link's label is often a route's name ("Mine regninger" for /mine-regninger).
     const whole = response ? bodyShape(response.body, contentType, parsed) : undefined;
+    if (ok && whole?.kind === "html") this.addLinks(response!.body!.toString("utf8"), planned.url);
     for (const call of planned.calls) {
       const shape: OperationShape = structuredClone(call.shape);
       if (outcome.headers) {
@@ -470,6 +478,10 @@ export class CaptureRecorder {
     }
   }
 
+  private addLinks(html: string, url: string): void {
+    this.linked.addPage(html, url, (to) => this.inScope(to));
+  }
+
   private add(key: string, seq: number, shape: OperationShape) {
     const existing = this.ops.get(key);
     if (!existing) {
@@ -482,7 +494,8 @@ export class CaptureRecorder {
 
   /**
    * A redacted path with every segment that matches a value seen in this Capture replaced by
-   * `:id`: a username or a search term the page also sent or received (`/users/jens.hansen`).
+   * `:id`: a username or a search term the page also sent or received (`/users/jens.hansen`), or
+   * the slug of a page in a list the Capture saw (linked-slugs.ts).
    */
   redactValues(path: string): string {
     return path
@@ -491,12 +504,24 @@ export class CaptureRecorder {
         if (!seg || seg.startsWith(":")) return seg;
         const decoded = safeDecode(seg);
         if (decoded.length < 3) return seg;
+        if (this.linked.has(decoded)) return ":id";
         // A whole value (`jens.hansen`), or a capitalised word inside one (`Vesterbrogade` from "Vesterbrogade 1").
         if (this.values.has(decoded)) return ":id";
         if (/[A-Z]/.test(decoded) && this.valueWords.has(decoded)) return ":id";
         return seg;
       })
       .join("/");
+  }
+
+  /** The write that went through with --write, named as its Operation is. */
+  get wrote(): string | undefined {
+    const names = this.written.map((s) => (s.kind === "rest" ? `${s.method} ${this.redactValues(s.path)}` : s.operation));
+    return names.join(", ") || undefined;
+  }
+
+  /** Writes aborted on hosts outside the recorded scope (`METHOD host/path`, path redacted), sorted. */
+  get blockedElsewhere(): string[] {
+    return [...new Set(this.blocked.map(([method, host, path]) => `${method} ${host}${this.redactValues(path)}`))].sort();
   }
 
   /** Operations in the order the frontend first called them, with value-like path segments redacted. */

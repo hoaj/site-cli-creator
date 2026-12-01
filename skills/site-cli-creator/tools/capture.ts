@@ -550,13 +550,14 @@ await runTool(async () => {
   writeJson(join(dir, "index.json"), index);
 
   if (scriptError) fail(`--script failed: ${firstLine(scriptError.message)} (shapes so far written to ${dir}).${suspectNote}${refusedNote}`);
-  const blockedElsewhere = [...recorder.blockedElsewhere].sort();
+  const { blockedElsewhere } = recorder;
   const hints = captureHints({
     refused,
     write: options.write,
     writeOp: options.writeOp,
     wrote: recorder.wrote,
     operations,
+    files,
     loginHosts,
     signInHosts,
     suspects,

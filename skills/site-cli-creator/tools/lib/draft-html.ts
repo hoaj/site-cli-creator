@@ -5,7 +5,7 @@
 import { selectOne } from "css-select";
 import type { AnyNode, Element } from "domhandler";
 import { parseHtml } from "../../starter/skill/cli/src/runtime/html";
-import type { HtmlNode } from "./html-outline";
+import { isChromeElement, type HtmlNode } from "./html-outline";
 import { camelCase, IDENT, zodSource } from "./zod-source";
 
 /** Attributes a field reads instead of text: where a link goes, a machine-readable date, an image. */
@@ -64,20 +64,12 @@ function score(n: HtmlNode): number {
   return leaves(n).length;
 }
 
-/** The site's own chrome: navigation, header and footer, by tag or by a class that names one. */
-const CHROME_TAGS = new Set(["nav", "header", "footer", "aside"]);
-const CHROME_CLASS = /(?:^|[-_])(?:menu|nav|navbar|navigation|breadcrumbs?|footer|header|pager|pagination)(?:$|[-_])/i;
-
-function isChrome(n: HtmlNode): boolean {
-  return CHROME_TAGS.has(n.tag) || (n.classes ?? []).some((c) => CHROME_CLASS.test(c));
-}
-
 /**
  * The list item: the repeated node with the most values in it, and the nodes above it. A list in the site's
  * chrome (a menu, a pager) loses to any other list, which is where the data is.
  */
 function findList(nodes: HtmlNode[], above: HtmlNode[] = []): { item: HtmlNode; above: HtmlNode[] } | null {
-  const rank = (c: { item: HtmlNode; above: HtmlNode[] }) => ([c.item, ...c.above].some(isChrome) ? 0 : 1_000_000) + score(c.item);
+  const rank = (c: { item: HtmlNode; above: HtmlNode[] }) => ([c.item, ...c.above].some((n) => isChromeElement(n.tag, n.classes)) ? 0 : 1_000_000) + score(c.item);
   let best: { item: HtmlNode; above: HtmlNode[] } | null = null;
   const consider = (c: { item: HtmlNode; above: HtmlNode[] } | null) => {
     if (c && (!best || rank(c) > rank(best))) best = c;

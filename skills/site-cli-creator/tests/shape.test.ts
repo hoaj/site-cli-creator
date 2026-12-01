@@ -3,6 +3,7 @@ import { bodyShape } from "../tools/lib/body-shape";
 import { describeQuery, graphqlFromBody, graphqlFromSearch, isGraphqlPath, NUMBERS_REDACTED, redactQuery } from "../tools/lib/graphql";
 import { shapeFileNames } from "../tools/lib/operation-shape";
 import { bearerClaims, CaptureRecorder, setCookieNames, type RequestInfo } from "../tools/lib/recorder";
+import { slugHint } from "../tools/lib/linked-slugs";
 import { isSignInStep } from "../tools/lib/sign-in-steps";
 import { htmlInJson, htmlOutline } from "../tools/lib/html-outline";
 import { isIdLike, isValueLikeKey, mergeShapes, redactPath, shapeOf } from "../tools/lib/shape";
@@ -485,7 +486,7 @@ describe("Capture safety", () => {
     const cart = { method: "POST", url: "https://www.shop.dk/api/cart", resourceType: "fetch" };
     expect(r.plan({ ...cart, headers: {}, postData: null })).toBeNull();
     expect(r.allowElsewhere(cart)).toBe(false);
-    expect([...r.blockedElsewhere]).toEqual(["POST www.shop.dk/api/cart"]);
+    expect(r.blockedElsewhere).toEqual(["POST www.shop.dk/api/cart"]);
     expect(r.allowElsewhere({ method: "GET", url: "https://www.shop.dk/", resourceType: "document" })).toBe(true);
     expect(r.allowElsewhere({ method: "POST", url: "https://login.microsoftonline.com/common/oauth2/v2.0/token", resourceType: "fetch" })).toBe(true);
     expect(r.allowElsewhere({ method: "POST", url: "https://login.microsoftonline.com/common/login", resourceType: "document" })).toBe(true);
@@ -787,6 +788,77 @@ describe("HTML outlines (#102)", () => {
     }
     // A title's slug stays too: the agent renames such a segment to :id (add-task step 2), as for any value the Capture missed.
     expect(r.operations().map((o) => o.operation)).toEqual(["GET /", "GET /om-os", "GET /mine-regninger", "GET /api/mine-regninger", "GET /kontakt-og-hjaelp-her", "GET /events/koncert-i-parken"]);
+  });
+
+  describe("a detail page's slug, linked from a list on a page of the same Capture (#120)", () => {
+    const origin = "https://www.shop.example";
+    const TITLES = ["koncert-i-parken", "jazz-med-mette-larsen", "marked-paa-torvet-igen", "bogaften-i-kaelderen", "loppemarked-ved-soeerne", "sommerfest-for-alle", "foredrag-om-gamle-huse", "film-under-aaben-himmel", "kor-for-alle-aldre", "dans-til-den-lyse-dag", "quiz-paa-den-gamle-kro"];
+    const list = (hrefs: string[]) => `<!doctype html><html><body class="header-width-full"><nav><a href="/om-os-og-huset">Om</a></nav><main><ul>${hrefs.map((h) => `<li><a href="${h}">x</a></li>`).join("")}</ul></main></body></html>`;
+    /** A Capture of `pages`, each an HTML answer (a JSON one when it starts with `{` or `[`), and its REST Operations. */
+    const captured = (pages: [string, string][]) => {
+      const r = new CaptureRecorder({ origin });
+      for (const [path, body] of pages) {
+        const isJson = /^[{[]/.test(body);
+        const p = r.plan(req({ url: `${origin}${path}`, resourceType: isJson ? "xhr" : "document", page: `${origin}${path}` }))!;
+        r.record(p, { response: { status: 200, headers: { "content-type": isJson ? "application/json" : "text/html" }, body: Buffer.from(body) } });
+      }
+      return { r, ops: r.operations(), all: JSON.stringify(r.operations()) + shapeFileNames(r.operations(), "www.shop.example").join() };
+    };
+    const detail = "<main><h1>x</h1></main>";
+
+    test("becomes :id in the Operation, the path, its pages, the file name and an API call that carries it", () => {
+      const slugs = TITLES.slice(0, 3);
+      const { r, ops, all } = captured([["/kalender", list(slugs.map((s) => `kalender/${s}/`))], [`/kalender/${slugs[0]}/`, detail], [`/kalender/${slugs[1]}/billetter`, detail], [`/api/events/${slugs[1]}`, "{}"]]);
+      expect(ops.map((o) => o.operation)).toEqual(["GET /kalender", "GET /kalender/:id/", "GET /kalender/:id/billetter", "GET /api/events/:id"]);
+      for (const s of slugs) expect(all).not.toContain(s);
+      expect(r.redactValues(`/kalender/${slugs[2]}`)).toBe("/kalender/:id");
+      expect(r.redactValues(`/${slugs[2]}`)).toBe("/:id");
+    });
+
+    test("a link may be absolute, relative to <base>, percent-encoded, or in HTML inside JSON", () => {
+      const rows = `<div>${["a-b-c", "d-e-f", "g-h-i"].map((s) => `<article><a href="${origin}/events/${s}?x=1#top">x</a></article>`).join("")}</div>`;
+      expect(captured([["/views/ajax", JSON.stringify([{ data: rows }])], ["/events/d-e-f", detail]]).ops.map((o) => o.operation)).toContain("GET /events/:id");
+      const based = `<html><head><base href="/kultur/"></head><body><main>${["paa-vej-hjem", "e-f%2Dg", "h-i-j"].map((s) => `<p><a href="${s}">x</a></p>`).join("")}</main></body></html>`;
+      expect(captured([["/", based], ["/kultur/e-f-g", detail]]).ops.map((o) => o.operation)).toContain("GET /kultur/:id");
+    });
+
+    test("never a short name, nor what a front page links to at the root: those are a site's sections", () => {
+      const sections = ["indland", "udland", "kultur", "penge", "vejret", "sport", "politik", "viden", "lokalt", "reels"];
+      expect(captured([["/nyheder", list(sections.map((s) => `/nyheder/${s}`))], ["/nyheder/kultur", detail]]).ops.map((o) => o.operation)).toContain("GET /nyheder/kultur");
+      expect(captured([["/", list(TITLES.map((s) => `/${s}`))], [`/${TITLES[0]}`, detail]]).ops.map((o) => o.operation)).toContain(`GET /${TITLES[0]}`);
+    });
+
+    test("never from the site's chrome or another site, and a page's own list never redacts its routes", () => {
+      const chrome = ["nav", "header", "footer", "aside", 'div class="main-menu"', 'ul class="breadcrumb"'].map((t) => `<${t}>${TITLES.slice(0, 3).map((s) => `<a href="/info/${s}">x</a>`).join("")}</${t.split(" ")[0]}>`).join("");
+      const other = TITLES.slice(0, 3).map((s) => `<a href="https://elsewhere.example/info/${s}">x</a>`).join("");
+      const junk = ['<a href="mailto:a@b.dk">', '<a href="javascript:void(0)">', '<a href="http://[">', "<a>", '<a href="#top">'].map((a) => `${a}x</a>`).join("");
+      expect(captured([["/", `<body>${chrome}<main>${other}${junk}</main></body>`], [`/info/${TITLES[0]}`, detail]]).ops.map((o) => o.operation)).toEqual(["GET /", `GET /info/${TITLES[0]}`]);
+      // Two linked pages are no list.
+      expect(captured([["/", list(TITLES.slice(0, 2).map((s) => `/info/${s}`))], [`/info/${TITLES[0]}`, detail]]).ops.map((o) => o.operation)).toContain(`GET /info/${TITLES[0]}`);
+    });
+
+    test("wrote and blockedElsewhere are redacted like the Operations they name", () => {
+      const r = new CaptureRecorder({ origin, allowWrite: true });
+      const page = r.plan(req({ url: `${origin}/kalender`, resourceType: "document" }))!;
+      r.record(page, { response: { status: 200, headers: { "content-type": "text/html" }, body: Buffer.from(list(TITLES.slice(0, 3).map((s) => `/kalender/${s}`))) } });
+      r.noteGesture();
+      const post = r.plan(req({ url: `${origin}/api/events/${TITLES[0]}/like`, method: "POST", resourceType: "fetch" }))!;
+      expect(r.shouldAbort(post)).toBe(false);
+      r.record(post, { response: { status: 200, headers: { "content-type": "application/json" }, body: json({ ok: true }) } });
+      r.allowElsewhere({ method: "POST", url: `https://cart.example.net/add/${TITLES[0]}`, resourceType: "fetch" });
+      expect(r.wrote).toBe("POST /api/events/:id/like");
+      expect(r.operations().map((o) => o.operation)).toContain(r.wrote!);
+      expect(r.blockedElsewhere).toEqual(["POST cart.example.net/add/:id"]);
+    });
+
+    test("what may still be one is named in a hint, with every place that holds it", () => {
+      const { ops } = captured([["/kalender", detail], [`/kalender/${TITLES[0]}`, detail], ["/mine-regninger", detail], ["/api/get-my-plan", "{}"]]);
+      expect(slugHint(ops, ["a.json", "b.json", "c.json", "d.json"])).toContain(`GET /kalender/${TITLES[0]}`);
+      expect(slugHint(ops, ["a.json", "b.json", "c.json", "d.json"])).toContain("b.json");
+      // A two-word route and an API's method name are left alone.
+      expect(slugHint(ops, ["a.json", "b.json", "c.json", "d.json"])).not.toMatch(/mine-regninger|get-my-plan/);
+      expect(slugHint(captured([["/kalender", detail]]).ops, ["a.json"])).toBeUndefined();
+    });
   });
 
   test("html marks only an answer whose HTML carries data: not a SPA's empty shell, not a JSON API with a rich-text field (review)", () => {
