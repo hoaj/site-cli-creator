@@ -1,9 +1,10 @@
 // bun run version-check [base-ref] [--root <dir>]
 // Fails unless this branch's plugin version is above the base branch's (default origin/main),
-// so two merged PRs never release the same number. Passes when the base has no manifest yet.
+// so two merged PRs never release the same number. Passes when the base has no manifest yet, and when
+// the branch changes only files that are not released (UNVERSIONED in versions.ts).
 // Needs the base ref locally: check out with fetch-depth: 0.
 import { join } from "node:path";
-import { compareVersions, readPin, SOURCE, sourceVersion } from "./versions";
+import { compareVersions, needsNoBump, readPin, SOURCE, sourceVersion } from "./versions";
 
 type Git = (args: string[], cwd: string) => { code: number; stdout: string; stderr: string };
 
@@ -27,11 +28,21 @@ export function versionCheck(root: string, base: string, run: Git = git): CheckR
   if (compareVersions(head, baseVersion) > 0) {
     return { ok: true, message: `version ${head} is above ${base}'s ${baseVersion}` };
   }
+  // What the branch changed since it left the base. --no-renames: a file moved out of skills/ must show its old path too.
+  const changed = (...args: string[]) => run(["diff", "--name-only", "--no-renames", "-z", ...args, `${base}...HEAD`], root);
+  const own = changed("--relative");
+  const files = own.stdout.split("\0").filter(Boolean);
+  // In a folder of a shared repo the plugin's workflows are outside it, and a PR may change nothing else.
+  const inFolder = run(["rev-parse", "--show-prefix"], root).stdout.trim() !== "";
+  const release = inFolder && changed().stdout.split("\0").some((f) => /^\.github\/workflows\/[^/]*release\.yml$/.test(f));
+  if (own.code === 0 && !release && (files.length ? needsNoBump(files) : inFolder)) {
+    return { ok: true, message: `only what no release holds changed (UNVERSIONED in scripts/versions.ts): version ${head} needs no bump` };
+  }
   return {
     ok: false,
     message:
       `version ${head} is not above ${base}'s ${baseVersion}: ` +
-      "rebase on main, then run `bun run bump <patch|minor|major>` again",
+      "rebase on main, then run `bun run bump <patch|minor|major>` again (it compares what is committed)",
   };
 }
 

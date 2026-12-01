@@ -95,12 +95,12 @@ cd <skill>/cli && bun run typecheck                  # after writing Contracts a
 cd <skill>/cli && bun src/main.ts check --writes     # every mode, before the PR
 cd <skill>/cli && bun build.ts bun-<os>-<arch> ../bin/<skill>   # optional smoke test of the binary (bin/ is gitignored)
 cd <plugin> && bun run bump <patch|minor|major>      # rewrites every version pin
-cd <plugin> && bun test                              # version-sync and runtime tests
+cd <plugin> && bun run test                          # every test but those that start Chrome: those are CI's
 ```
 
 ## Versioning
 
-Every mode that opens a PR bumps in that PR with `bun run bump`: `fix` patch, `add-task`, `add-skill` and `upgrade` minor. A renamed or removed command is a major bump the maintainer asks for. Never edit a version by hand: the version-sync test fails on any copy that differs. When CI says the PR's version is not above `main`'s, rebase on `main` and bump again.
+Every mode that opens a PR bumps in that PR with `bun run bump`: `fix` patch, `add-task`, `add-skill` and `upgrade` minor. Only a PR whose every file is in `UNVERSIONED` (the plugin's `scripts/versions.ts`: `scripts/`, `tests/` and each skill's `cli/tests/`, the CI and daily check workflows, and what the plugin adds) takes no bump: it releases nothing, and CI passes it. A renamed or removed command is a major bump the maintainer asks for. Never edit a version by hand: the version-sync test fails on any copy that differs. When CI says the PR's version is not above `main`'s, rebase on `main` and bump again.
 
 ## Fix mode
 
@@ -117,4 +117,4 @@ Every mode that opens a PR bumps in that PR with `bun run bump`: `fix` patch, `a
 
 ## Maintainer handover
 
-The maintainer is whoever ran `new`, named in `generated.json` (`maintainer`) and the plugin's `README.md`. A handover is an ordinary PR with a patch bump (CI requires every PR's version to be above `main`'s) in which a person with admin rights on the repo and their own site account updates both. After it merges, reopen the `needs-account` issues their account can perform and run `add-task` for them.
+The maintainer is whoever ran `new`, named in `generated.json` (`maintainer`) and the plugin's `README.md`. A handover is an ordinary PR with a patch bump in which a person with admin rights on the repo and their own site account updates both. After it merges, reopen the `needs-account` issues their account can perform and run `add-task` for them.

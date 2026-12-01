@@ -2,7 +2,7 @@
 
 Brings a plugin's Starter code (runtime, `install.sh`, `build.ts`, workflows, scripts, Feedback and Deploy skills) up to this generator's version, as a PR. Use it when the maintainer asks for it, or when a Starter code fix or feature they want (such as the daily drift check, `.github/workflows/drift-check.yml`) came after the plugin was made: `generated.json`'s `generatedWith` is older than this generator's version (`.claude-plugin/plugin.json` two levels above `<gen>`). The site's own code (`site.ts`, `registry.ts`, `operations/`, `commands/`, `lib/`, `captures/`) is never touched, except the `generatedWith` line in each `site.ts`, which the tool moves to the new version.
 
-Done when no conflict marker is left, `bun test` and every skill's `check --writes` passed, and the PR, with a minor bump and a body that states each conflict decision, is reviewed and merged ([merge.md](merge.md)).
+Done when no conflict marker is left, `bun run test` and every skill's `check --writes` passed, and the PR, with a minor bump and a body that states each conflict decision, is reviewed and merged ([merge.md](merge.md)).
 
 ## 1. Branch
 
@@ -73,14 +73,16 @@ cd <skill>/cli && bun install                       # package.json may pin new d
 bun <gen>/tools/regen.ts --skill-dir <skill>        # before the typecheck: it rewrites registry.ts for the new runtime
 cd <skill>/cli && bun run typecheck
 cd <skill>/cli && SITE_CLI_NONINTERACTIVE=1 bun src/main.ts check --writes
-cd <plugin> && bun test
+cd <plugin> && bun run test
 ```
 
 **When `regen` fails** (it imports every command, Operation and `site.ts`, and runs `help`), its error names only the first cause: run the typecheck, ignore its errors in `registry.ts`, fix the rest (a leftover import of a deleted hand port, a `site.ts` field step 4 missed), then run the block from `regen` again. Never edit `registry.ts` by hand.
 
-Before `bun test`, run `bun install` in every folder the plugin's CI installs in (the "Install dependencies" step of `.github/workflows/ci.yml`: the plugin root, each `skills/*/cli`, and any other folder of the plugin's own with a `package.json`, such as a `server/`): a folder left uninstalled fails with `Cannot find package`, which is not the upgrade's doing.
+Before `bun run test`, run `bun install` in every folder the plugin's CI installs in (the "Install dependencies" step of `.github/workflows/ci.yml`: the plugin root, each `skills/*/cli`, and any other folder of the plugin's own with a `package.json`, such as a `server/`): a folder left uninstalled fails with `Cannot find package`, which is not the upgrade's doing.
 
 **`lines` fields (0.24.0, [#165](https://github.com/hoaj/site-cli-creator/issues/165)).** When the upgrade crosses 0.24.0, a `{ css, lines: true }` field reads null when its element is missing, where it read `[]` before. For each such field in `operations/`, check its Zod: add `.nullable()` where an item or page may lack the element, and keep it unchanged where a missing element should be Drift. A command that reads a nullable one handles null. A `.min(1)` field's Drift now says `invalid_type` where it said `too_small`. Name each field in the PR.
+
+**CI (0.29.0, [#183](https://github.com/hoaj/site-cli-creator/issues/183)).** The tests that start Chrome run in CI only, once for each version of the runtime that `main` does not have (`scripts/browser-tests.ts`), and `bun run test` leaves them out. A plugin that found its own way to the same end (a raised `timeout-minutes`, a step or a test that runs them for one skill) drops it: keep the Starter's side. A test that requires every skill's runtime to be the same must go, since a new skill may be on a later Starter version than the others. `UNVERSIONED` in `scripts/versions.ts` names what no release holds, as globs: keep the plugin's own entries beside the Starter's (a folder `server/` is `server/**`).
 
 A failure the upgrade caused is fixed in this branch. A `check` that fails because of Drift is not the upgrade's: open it as a Drift issue for `fix` and say so in the PR.
 

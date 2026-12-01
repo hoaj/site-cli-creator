@@ -24,7 +24,7 @@ gh issue list --repo <owner/name> --state open --label bug
 
 **A plugin in a shared repo** (its `generated.json` has a `pluginDir` other than `.`, such as `plugins/<plugin>`): add `--label <plugin>` to both, since the repo holds other plugins' issues too (an issue filed through the link may lack labels; its title starts with `<plugin>:` or `bug: <plugin>:`). Run every `cd <plugin>` below in that folder, and read release tags as `generated.json`'s `tagPrefix` plus the version (`<plugin>-v1.2.3`); a plugin whose `generated.json` has no `tagPrefix` uses `v`.
 
-Done when `check --writes` passed (or the PR is labelled `unverified`), and the PR, with a patch bump and `Fixes #<n>`, is reviewed and merged ([merge.md](merge.md)).
+Done when `check --writes` passed (or the PR is labelled `unverified`), and the PR, with a patch bump (none when no release holds what changed: SKILL.md, Versioning) and `Fixes #<n>`, is reviewed and merged ([merge.md](merge.md)).
 
 ## 1. Read the issue
 
@@ -94,8 +94,8 @@ When the maintainer's account can't reach the failing Task or field (a different
 ## 2b. Bug
 
 1. Find the frame in the bug key (`commands/subscription-show.ts#render`) and the stack in the issue.
-2. Reproduce it in a test under `<skill>/cli/tests/` that fails before the fix. Use a fake `fetch` the way the runtime tests do; never paste site values from the maintainer's account into a test, invent them.
-3. Fix it in the plugin's own code, wherever it sits, and run `bun test` in `<skill>/cli` and in `<plugin>`.
+2. Reproduce it in a test that fails before the fix, under `<skill>/cli/tests/`, or `<plugin>/tests/` for a script. Use a fake `fetch` the way the runtime tests do; never paste site values from the maintainer's account into a test, invent them.
+3. Fix it in the plugin's own code, wherever it sits, and run the tests you touched in `<skill>/cli` (`bun run test ./tests/<file>`) and `bun run test` in `<plugin>`.
 4. If the file came from the Starter code (`main.ts`, `runtime/*`, `build.ts`, `install.sh`, the workflows, `scripts/`), tell the user the generator's Starter code likely has the same bug, and offer to file it with `site-cli-creator-feedback` (file only on a yes). Other plugins are not touched.
 
 ## 2c. A bot block
@@ -115,7 +115,7 @@ A `bug: plugin:skill:blocked:<blocked>` issue (the Feedback skill files it when 
 ## 3. Bump, PR, merge
 
 ```sh
-cd <plugin> && bun run bump patch && bun test
+cd <plugin> && bun run bump patch && bun run test     # no bump when no release holds what changed (SKILL.md, Versioning)
 git add -A && git commit -m "fix: $key" && git push -u origin HEAD
 gh pr create --title "fix: $key" --body "<what changed and why, check result>
 

@@ -6,6 +6,17 @@ import { join } from "node:path";
 export const SOURCE = ".claude-plugin/plugin.json";
 export const MANIFESTS = [SOURCE, ".cursor-plugin/plugin.json", ".codex-plugin/plugin.json", ".github/plugin/plugin.json"];
 
+/**
+ * What no release holds: a PR that changes only these needs no bump. Globs, relative to the plugin root. Not the
+ * release workflow, whose Bun compiles the binaries. A plugin adds its own (a website beside the skills).
+ */
+export const UNVERSIONED = ["tests/**", "scripts/**", "skills/*/cli/tests/**", ".github/workflows/*ci.yml", ".github/workflows/*drift-check.yml"];
+const unversioned = UNVERSIONED.map((g) => new Bun.Glob(g));
+
+/** Whether a PR that changes these files (at least one) needs no bump. */
+export const needsNoBump = (files: string[]): boolean =>
+  files.length > 0 && files.every((f) => unversioned.some((g) => g.match(f)));
+
 export type Level = "patch" | "minor" | "major";
 export const LEVELS: readonly Level[] = ["patch", "minor", "major"];
 

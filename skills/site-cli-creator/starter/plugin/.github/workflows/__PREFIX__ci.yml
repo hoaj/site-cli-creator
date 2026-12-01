@@ -1,5 +1,6 @@
-# __PLUGIN__'s CI. Pull requests: run every test (version sync, runtime) and require the PR's
-# plugin version to be above main's, so two merges never release the same number. A push to main
+# __PLUGIN__'s CI. Pull requests: require the PR's plugin version to be above main's (unless it changes
+# nothing that is released), so two merges never release the same number, and run the tests: those that
+# start Chrome once for each version of the runtime that main does not have. A push to main
 # re-checks every open PR against the new main: a PR whose version no longer is above it goes red
 # (a failing "version above main" status), so a stale green result never lets it merge (SPEC §9).
 # PLUGIN_DIR is the plugin's folder in the repo: "." when the plugin is the repo, else
@@ -43,6 +44,10 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.4.3"
+      - name: Version above the base branch
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: bun scripts/version-check.ts "origin/$BASE_REF"
       - name: Install dependencies
         run: |
           for dir in . skills/*/cli; do
@@ -55,11 +60,10 @@ jobs:
             fi
           done
       - name: Test
-        run: bun test --parallel=3
-      - name: Version above the base branch
-        env:
-          BASE_REF: ${{ github.base_ref }}
-        run: bun scripts/version-check.ts "origin/$BASE_REF"
+        run: bun run test
+      # against main whatever the base: a pull request on top of another one may be moved to main without a new run
+      - name: Browser tests
+        run: bun scripts/browser-tests.ts origin/main .github/workflows/__PREFIX__ci.yml
 
   stale-prs:
     if: github.event_name == 'push'

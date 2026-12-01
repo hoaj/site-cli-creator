@@ -3,14 +3,13 @@ import { markStalePrs, STATUS_CONTEXT } from "../scripts/stale-prs";
 
 const manifest = (version: string) => Buffer.from(JSON.stringify({ name: "p", version })).toString("base64");
 
-function fakeGh(pulls: { number: number; headRefOid: string; version?: string; files?: string[] }[], manifestPath = ".claude-plugin/plugin.json") {
+function fakeGh(pulls: { number: number; headRefOid: string; version?: string; files?: string[]; changedFiles?: number }[], manifestPath = ".claude-plugin/plugin.json") {
   const calls: string[][] = [];
   const run = async (cmd: string[]) => {
     calls.push(cmd);
     if (cmd[1] === "pr" && cmd[2] === "list") {
-      const withFiles = cmd.at(-1)!.includes("files");
       return JSON.stringify(
-        pulls.map(({ number, headRefOid, files }) => ({ number, headRefOid, ...(withFiles ? { files: (files ?? []).map((path) => ({ path })) } : {}) })),
+        pulls.map(({ number, headRefOid, files = ["skills/a/SKILL.md"], changedFiles = files.length }) => ({ number, headRefOid, changedFiles, files: files.map((path) => ({ path })) })),
       );
     }
     const prefix = `repos/acme/p/contents/${manifestPath}?ref=`;
@@ -55,7 +54,7 @@ describe("markStalePrs", () => {
     );
     const stale = await markStalePrs({ repo: "acme/p", base: "main", mainVersion: "0.3.1", dir: "plugins/logbuy/" }, gh.run, () => {});
     expect(stale).toEqual([7]);
-    expect(gh.calls[0]!.at(-1)).toBe("number,headRefOid,files");
+    expect(gh.calls[0]!.at(-1)).toBe("number,headRefOid,changedFiles,files");
     expect(gh.calls.filter((c) => c[2]?.includes("/contents/")).map((c) => c[2])).toEqual([
       "repos/acme/p/contents/plugins/logbuy/.claude-plugin/plugin.json?ref=aaa",
       "repos/acme/p/contents/plugins/logbuy/.claude-plugin/plugin.json?ref=ccc",
@@ -65,7 +64,29 @@ describe("markStalePrs", () => {
   test("--dir . (a plugin at its repo's root) compares every PR by the root manifest", async () => {
     const gh = fakeGh([{ number: 7, headRefOid: "aaa", version: "0.1.0" }]);
     expect(await markStalePrs({ repo: "acme/p", base: "main", mainVersion: "0.1.0", dir: "." }, gh.run, () => {})).toEqual([7]);
-    expect(gh.calls[0]!.at(-1)).toBe("number,headRefOid");
+    expect(gh.calls[0]!.at(-1)).toBe("number,headRefOid,changedFiles,files");
+  });
+
+  test("a PR that changes only what is not released needs no bump; one that changes anything else does", async () => {
+    const gh = fakeGh([
+      { number: 7, headRefOid: "aaa", version: "0.1.0", files: ["tests/x.test.ts", "scripts/x.ts", "skills/a/cli/tests/x.test.ts", ".github/workflows/ci.yml"] },
+      { number: 8, headRefOid: "bbb", version: "0.1.0", files: ["tests/x.test.ts", "skills/a/cli/src/day.ts"] },
+      { number: 9, headRefOid: "ccc", version: "0.1.0", files: [".github/workflows/release.yml"] },
+      { number: 10, headRefOid: "ddd", version: "0.1.0", files: [".github/plugin/plugin.json"] },
+      { number: 11, headRefOid: "eee", version: "0.1.0", files: [], changedFiles: 0 },
+    ]);
+    expect(await markStalePrs({ repo: "acme/p", base: "main", mainVersion: "0.1.0" }, gh.run, () => {})).toEqual([8, 9, 10, 11]);
+  });
+
+  test("a PR with more files than gh lists is compared, since one it does not list may need a bump", async () => {
+    const files = Array.from({ length: 100 }, (_, i) => `tests/${i}.test.ts`);
+    const gh = fakeGh([{ number: 7, headRefOid: "aaa", version: "0.1.0", files, changedFiles: 101 }]);
+    expect(await markStalePrs({ repo: "acme/p", base: "main", mainVersion: "0.1.0" }, gh.run, () => {})).toEqual([7]);
+  });
+
+  test("in a shared repo the plugin's own tests/ needs no bump, and files outside the folder do not matter", async () => {
+    const gh = fakeGh([{ number: 7, headRefOid: "aaa", version: "0.1.0", files: ["plugins/p/tests/x.test.ts", "plugins/other/skills/x/SKILL.md"] }], "plugins/p/.claude-plugin/plugin.json");
+    expect(await markStalePrs({ repo: "acme/p", base: "main", mainVersion: "0.1.0", dir: "plugins/p" }, gh.run, () => {})).toEqual([]);
   });
 
   test("no open PRs: nothing to do", async () => {

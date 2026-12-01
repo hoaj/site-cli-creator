@@ -86,7 +86,7 @@ Rewrite the `description` in `<skill>/SKILL.md` to name the site and the Tasks, 
 Skip inside `new`, and for every further skill added before the plugin's first push: they all ship as `0.1.0`.
 
 ```sh
-cd <plugin> && bun run bump minor && bun test
+cd <plugin> && bun run bump minor && bun run test
 git add -A && git commit -m "add-skill: <skill>" && git push -u origin HEAD
 gh pr create --title "add-skill: <skill>" --body "<Tasks, Operations, check result>"
 ```

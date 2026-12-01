@@ -385,7 +385,9 @@ describe.skipIf(!realStarterReady)("against the real Starter code", () => {
       "package.json",
       "scripts/bump.ts",
       "scripts/version-check.ts",
+      "scripts/browser-tests.ts",
       "tests/version-sync.test.ts",
+      "tests/browser-tests.test.ts",
       "generated.json",
       "README.md",
       ".gitignore",
@@ -483,6 +485,7 @@ describe.skipIf(!realStarterReady)("against the real Starter code", () => {
     const cli = join(dir, "skills", "shop-login", "cli");
     const noChrome = { SITE_CLI_SKIP_BROWSER: "1" };
     passes(dir, [], noChrome);
+    expect(JSON.parse(readFileSync(join(dir, "package.json"), "utf8")).scripts.test).toBe("SITE_CLI_SKIP_BROWSER=1 bun test --parallel=3");
     passes(cli, ["tests/site.test.ts"], noChrome);
     if (full) {
       const chrome = passes(dir, ["browser.test.ts", "transport.test.ts"], {}, 2); // not 3: this suite runs beside two others
@@ -583,6 +586,7 @@ describe.skipIf(!realStarterReady)("new.ts --into a shared marketplace repo", ()
     }
     expect(ci).toMatch(/pull_request:\n {4}paths:/);
     expect(ci).toContain('--base main --dir "$PLUGIN_DIR"');
+    expect(ci).toContain("run: bun scripts/browser-tests.ts origin/main .github/workflows/shop-ci.yml\n");
     expect(release).toContain("TAG_PREFIX: shop-v\n");
     expect(release).toContain('tag="$TAG_PREFIX$version"');
     expect(release).toContain('--title "shop v$VERSION" "${notes[@]}" --latest=false');

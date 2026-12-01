@@ -30,10 +30,10 @@ describe("manifests", () => {
   const paths = [".claude-plugin/plugin.json", ".cursor-plugin/plugin.json", ".github/plugin/plugin.json"];
   const manifests = paths.map((p) => JSON.parse(read(join(PLUGIN, p))));
 
-  test("version 0.28.0, both skills exist", () => {
+  test("version 0.29.0, both skills exist", () => {
     manifests.forEach((m) => {
       expect(m.name).toBe("site-cli-creator");
-      expect(m.version).toBe("0.28.0");
+      expect(m.version).toBe("0.29.0");
       expect(m.skills).toEqual(["./skills/site-cli-creator", "./skills/site-cli-creator-feedback"]);
       for (const s of m.skills) expect(existsSync(join(PLUGIN, s, "SKILL.md"))).toBe(true);
     });
@@ -450,6 +450,17 @@ describe.skipIf(!IN_REPO)(`generator CI workflow${REPO_REASON}`, () => {
     expect(timeouts(files[0])).toEqual({ test: 20, smoke: 15, docker: 15 });
     expect(timeouts(files[1]).test).toBe(15);
     expect(timeouts(files[2]).build).toBe(15);
+  });
+
+  test("a plugin's CI checks the version first, and no doc tells an agent to run the Chrome tests of every skill", () => {
+    const ci = read(join(GEN, "starter/plugin/.github/workflows/__PREFIX__ci.yml"));
+    const at = ["version-check.ts", "name: Install dependencies", "run: bun run test", "browser-tests.ts origin/main .github/workflows/__PREFIX__ci.yml"].map((t) => ci.indexOf(t));
+    expect(at).not.toContain(-1);
+    expect(at).toEqual(at.toSorted((a, b) => a - b));
+    expect(ci).toContain("fetch-depth: 0");
+    expect(JSON.parse(read(join(GEN, "starter/skill/cli/package.json"))).scripts.test).toBe("SITE_CLI_SKIP_BROWSER=1 bun test");
+    expect(read(join(GEN, "SKILL.md"))).not.toMatch(/CI requires every PR's version/);
+    for (const f of ["SKILL.md", ...["new", "add-skill", "add-task", "fix", "upgrade", "merge"].map((m) => `reference/${m}.md`)]) expect(read(join(GEN, f)), f).not.toMatch(/(?<!run )bun test(?! \.\/)/);
   });
 
   test("releases put binaries on a draft release and publish it last", () => {
