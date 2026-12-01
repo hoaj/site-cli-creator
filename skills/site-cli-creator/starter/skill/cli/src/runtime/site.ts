@@ -5,6 +5,8 @@ import { selectorProblem } from "./html";
 import { neverListProblems } from "./never";
 import type { Method } from "./operation";
 
+export { loginHostName, onSiteDomain, siteDomain } from "./hosts";
+
 export type Auth = "login" | "none";
 /**
  * How Operations reach the site. "fetch": from the CLI itself. "browser": from a tab of the user's
@@ -260,29 +262,6 @@ export function decodeJwt(token: string): Record<string, unknown> {
 
 export function tokenMatches(pattern: string | RegExp, url: string): boolean {
   return typeof pattern === "string" ? url.includes(pattern) : pattern.test(url);
-}
-
-/**
- * The site's domain: the origin's host name without `www.`. It and its subdomains are the site's
- * hosts, the ones the generator's Capture tool records (`api.example.com` for `www.example.com`).
- */
-export function siteDomain(origin: string): string {
-  return new URL(origin).hostname.toLowerCase().replace(/^www\./, "");
-}
-
-/** Whether a host name is on the site's domain (siteDomain): the domain itself or a subdomain. */
-export function onSiteDomain(domain: string, host: string): boolean {
-  const h = host.toLowerCase();
-  return h === domain || h.endsWith(`.${domain}`);
-}
-
-/** A host name from a login host entry (`login.example.com`, `localhost:4100`, or a URL). */
-export function loginHostName(entry: string): string {
-  try {
-    return new URL(entry.includes("://") ? entry : `http://${entry}`).hostname.toLowerCase();
-  } catch {
-    return entry.toLowerCase();
-  }
 }
 
 export function isLoginHost(site: Site, url: string): boolean {

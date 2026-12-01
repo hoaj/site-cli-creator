@@ -4,7 +4,8 @@ import { existsSync } from "node:fs";
 import type { BrowserContext, Cookie } from "playwright-core";
 import { chromeLaunchOptions, chromeNotFound, findChrome } from "./chrome";
 import { Failure, ProfileUnavailable } from "./envelope";
-import { effectiveOrigin, isLoginHost, loginHostName, onSiteDomain, siteDomain, type Env, type Site } from "./site";
+import { loginHostName, onSiteDomain, siteDomain } from "./hosts";
+import { effectiveOrigin, isLoginHost, type Env, type Site } from "./site";
 
 /**
  * Whether a cookie, by its domain, belongs to the site: what `login --from-profile` carries over.

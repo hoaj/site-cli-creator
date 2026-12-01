@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "bump": "bun scripts/bump.ts",
-    "test": "bun test",
+    "test": "bun test --parallel=3",
     "version-check": "bun scripts/version-check.ts"
   },
   "devDependencies": {

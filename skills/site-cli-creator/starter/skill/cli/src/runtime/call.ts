@@ -27,6 +27,7 @@ import { ContractError, DryRun, Failure, ProfileUnavailable, notResentNext, sign
 import { blockHost, blockSignal } from "./bot-wall";
 import { decodeBody, parsedBody, readBody } from "./decode-body";
 import { gqlCode, gqlErrors, gqlMessage, gqlPath, gqlServerError, hasRootData, INPUT_CODES, isValidation, unauthenticated } from "./graphql-answer";
+import { onSiteDomain, siteDomain } from "./hosts";
 import { extractHtml, htmlMatches, isHtmlType, type HtmlContract } from "./html";
 import { driftFingerprint, errorName, fieldPath, zodDiff, type BreakType } from "./fingerprint";
 import { withSiteHeaders } from "./browser-headers";
@@ -34,7 +35,7 @@ import { forbiddenOperation, forbiddenRequest, guardFetch, NeverSent } from "./n
 import type { Operation } from "./operation";
 import { rejectedFields } from "./rejected-fields";
 import { loadSession, saveSession, stateDir, withRenewLock, type Session } from "./session";
-import { decodeJwt, effectiveOrigin, nonInteractive, onSiteDomain, signedOutSelector, signedOutUrl, siteDomain, type Env, type Fetch, type NeverRule, type RefreshConfig, type Site, type SiteCtx } from "./site";
+import { decodeJwt, effectiveOrigin, nonInteractive, signedOutSelector, signedOutUrl, type Env, type Fetch, type NeverRule, type RefreshConfig, type Site, type SiteCtx } from "./site";
 
 // Where these lived before 0.27.0: a plugin's own code or tests may import them from here.
 export { blockHost, blockSignal } from "./bot-wall";

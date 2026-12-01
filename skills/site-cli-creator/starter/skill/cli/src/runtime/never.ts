@@ -4,9 +4,9 @@
 // regen refuses the Contract, and tests/never-sent.test.ts fails the plugin's CI.
 import { ContractError, type Surface } from "./envelope";
 import { stripNoise, topLevelDefinitions } from "./graphql";
+import { onSiteDomain, siteDomain } from "./hosts";
 import type { Method, Operation } from "./operation";
-// A cycle with site.ts (it imports neverListProblems): these are used only at call time, never at load.
-import { onSiteDomain, siteDomain, type Fetch, type NeverRule, type Site } from "./site";
+import type { Fetch, NeverRule, Site } from "./site";
 
 const METHODS: string[] = ["GET", "POST", "PUT", "PATCH", "DELETE"] satisfies Method[];
 const GRAPHQL_NAME = /^[_A-Za-z][_0-9A-Za-z]*$/;
