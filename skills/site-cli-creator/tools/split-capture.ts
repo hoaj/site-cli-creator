@@ -9,30 +9,13 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseFlags, requireKebab } from "./lib/args";
 import { writeJson } from "./lib/manifests";
+import { EXPLORE, type CaptureEntry } from "./lib/operation-shape";
 import { fail, runTool } from "./lib/output";
 import { toolCommand } from "./lib/paths";
 
 const USAGE = "bun tools/split-capture.ts --skill-dir <dir> --task <slug> --op <operation> [--op <operation>]... [--start-path <path>]";
 
-const EXPLORE = "explore";
-
-type Entry = {
-  operation: string;
-  effect: "read" | "write";
-  file: string;
-  host: string;
-  pages?: string[];
-  seen: number;
-  aborted: number;
-  effectUnknown?: true;
-  loginFlow?: true;
-  navigation?: true;
-  html?: true;
-  serverAction?: true;
-  rsc?: true;
-};
-
-type ExploreIndex = { startPath?: string; loginHosts?: string[]; operations: Entry[] };
+type ExploreIndex = { startPath?: string; loginHosts?: string[]; operations: CaptureEntry[] };
 
 function readExplore(skillDir: string): { dir: string; index: ExploreIndex } {
   const dir = join(skillDir, "captures", EXPLORE);
@@ -51,11 +34,11 @@ function readExplore(skillDir: string): { dir: string; index: ExploreIndex } {
 }
 
 /** The one entry `op` names: its Operation name, or its shape file when the name is on several hosts. */
-function choose(entries: Entry[], op: string): Entry {
+function choose(entries: CaptureEntry[], op: string): CaptureEntry {
   const byFile = entries.find((e) => e.file === op);
   if (byFile) return byFile;
   const named = entries.filter((e) => e.operation === op);
-  if (named.length === 1) return named[0] as Entry;
+  if (named.length === 1) return named[0] as CaptureEntry;
   if (named.length > 1) {
     fail(`${op} is recorded on ${named.length} hosts: pass --op with one of its files instead (${named.map((e) => e.file).join(", ")})`);
   }
@@ -63,7 +46,7 @@ function choose(entries: Entry[], op: string): Entry {
 }
 
 /** Why `e` cannot be part of a Task's Capture, or undefined when it can. */
-function refusal(e: Entry, task: string): string | undefined {
+function refusal(e: CaptureEntry, task: string): string | undefined {
   const op = e.operation;
   if (e.loginFlow) return `${op} is a sign-in step (loginFlow): it belongs in site.ts, never in a Task's Capture`;
   // A page load that answered HTML is an HTML Operation when the page itself carries the data (#102).
@@ -77,7 +60,7 @@ function refusal(e: Entry, task: string): string | undefined {
 }
 
 /** The page that called the most chosen Operations (the first such page in call order), else the explore start page. */
-function startPage(chosen: Entry[], fallback: string): string {
+function startPage(chosen: CaptureEntry[], fallback: string): string {
   const counts = new Map<string, number>();
   for (const e of chosen) for (const page of e.pages ?? []) counts.set(page, (counts.get(page) ?? 0) + 1);
   let best: string | undefined;

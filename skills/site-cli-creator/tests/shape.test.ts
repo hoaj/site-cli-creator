@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { describeQuery, graphqlFromBody, graphqlFromSearch, isGraphqlPath, NUMBERS_REDACTED, redactQuery } from "../tools/lib/graphql";
-import { bearerClaims, CaptureRecorder, isSignInStep, setCookieNames, shapeFileNames, type RequestInfo } from "../tools/lib/recorder";
+import { shapeFileNames } from "../tools/lib/operation-shape";
+import { bearerClaims, CaptureRecorder, setCookieNames, type RequestInfo } from "../tools/lib/recorder";
+import { isSignInStep } from "../tools/lib/sign-in-steps";
 import { htmlInJson, htmlOutline } from "../tools/lib/html-outline";
 import { bodyShape, isIdLike, isValueLikeKey, mergeShapes, redactPath, shapeOf } from "../tools/lib/shape";
 

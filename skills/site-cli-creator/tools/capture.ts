@@ -16,9 +16,10 @@ import type { BrowserContext, Page, Request } from "playwright-core";
 import { parseFlags, requireKebab } from "./lib/args";
 import { captureHints } from "./lib/capture-hints";
 import { writeJson } from "./lib/manifests";
+import { EXPLORE, markers, shapeFileNames, type CaptureEntry } from "./lib/operation-shape";
 import { fail, firstLine, progress, runTool } from "./lib/output";
 import { toolCommand } from "./lib/paths";
-import { CaptureRecorder, markers, shapeFileNames, type Planned } from "./lib/recorder";
+import { CaptureRecorder, type Planned } from "./lib/recorder";
 import { LoadLog, pageAnswer, refusedPage, type PageAnswer } from "./lib/refused-page";
 import { parseHttpUrl, parseOrigin } from "./lib/scaffold";
 import { redactPath } from "./lib/shape";
@@ -37,11 +38,6 @@ const NOTES = [
 
 const SETTLE_MS = 5_000;
 
-/** The folder under captures/ an explore Capture goes to; never a Task's slug. */
-const EXPLORE = "explore";
-
-type IndexEntry = { operation: string; loginFlow?: true; navigation?: true; serverAction?: true; rsc?: true; html?: true; pages?: string[] };
-
 type PageSummary = { path: string; document?: string; operations: string[] };
 
 /**
@@ -50,7 +46,7 @@ type PageSummary = { path: string; document?: string; operations: string[] };
  * `document` when it answered HTML: an HTML Operation when the page itself carries the data (a site
  * with no JSON calls), else page chrome.
  */
-function pageSummary(entries: IndexEntry[]): PageSummary[] {
+function pageSummary(entries: CaptureEntry[]): PageSummary[] {
   const pages = new Map<string, PageSummary>();
   const page = (path: string) => pages.get(path) ?? pages.set(path, { path, operations: [] }).get(path)!;
   for (const e of entries) {
@@ -527,7 +523,7 @@ await runTool(async () => {
   operations.forEach(({ pages: _pages, ...op }, i) => writeJson(join(dir, files[i] as string), op));
   // Host names only: where the sign-in went, so site.ts login.hosts can list them.
   const signInHosts = [...recorder.signInHosts].sort();
-  const entries = operations.map((op, i) => ({
+  const entries = operations.map((op, i): CaptureEntry => ({
     operation: op.operation,
     kind: op.kind,
     effect: op.effect,

@@ -1,5 +1,5 @@
 // What a finished Capture tells the agent to look at next (`hints` in its output).
-import type { OperationShape } from "./recorder";
+import type { OperationShape } from "./operation-shape";
 
 export type CaptureFacts = {
   /** refusedPage()'s sentence, when the site refused this Chrome. */
