@@ -13,7 +13,7 @@ import { mountsForm } from "./login";
 import { forbiddenRequest, neverRuleLabel } from "./never";
 import type { Operation } from "./operation";
 import { ensureProfileDir } from "./session";
-import { effectiveOrigin, isLoginHost, isLoginPath, tokenMatches, type NeverRule, type Site } from "./site";
+import { effectiveOrigin, isLoginHost, signedOutSelector, signedOutUrl, tokenMatches, type NeverRule, type Site } from "./site";
 
 /**
  * Checks write Operations; returns one entry per Operation, null when its request still matches.
@@ -339,13 +339,10 @@ async function checkOne(
   await context.route("**/*", handler);
   const page = await context.newPage();
   page.on("framenavigated", (frame) => {
-    if (frame.parentFrame() || site.auth !== "login") return;
-    if (isLoginHost(site, frame.url())) signedOut = true;
-    try {
-      onLoginPath = isLoginPath(site, new URL(frame.url()), origin);
-    } catch {
-      onLoginPath = false;
-    }
+    if (frame.parentFrame()) return;
+    const at = signedOutUrl(site, frame.url(), origin);
+    if (at === "host") signedOut = true;
+    onLoginPath = at === "path";
   });
   let triggerError: unknown;
   try {
@@ -355,7 +352,7 @@ async function checkOne(
   }
   for (let waited = 0; !captured && triggerError === undefined && waited < REQUEST_WAIT_MS; waited += 100) await Bun.sleep(100);
   // login.signedOutSelector: a sign-in form rendered in place, with no navigation to tell it by.
-  const selector = site.auth === "login" ? site.login?.signedOutSelector : undefined;
+  const selector = signedOutSelector(site);
   if (!captured && !signedOut && !onLoginPath && selector) {
     signedOut = await mountsForm(() => page.content(), selector);
   }

@@ -23,7 +23,7 @@
 // the table holds as it is.
 import { existsSync } from "node:fs";
 import type { Call } from "./command";
-import { ContractError, DryRun, Failure, ProfileUnavailable, notResentNext, type Account, type DiffEntry, type Surface } from "./envelope";
+import { ContractError, DryRun, Failure, ProfileUnavailable, notResentNext, signInStep, type Account, type DiffEntry, type Surface } from "./envelope";
 import { blockHost, blockSignal } from "./bot-wall";
 import { decodeBody, parsedBody, readBody } from "./decode-body";
 import { gqlCode, gqlErrors, gqlMessage, gqlPath, gqlServerError, hasRootData, INPUT_CODES, isValidation, unauthenticated } from "./graphql-answer";
@@ -34,7 +34,7 @@ import { forbiddenOperation, forbiddenRequest, guardFetch, NeverSent } from "./n
 import type { Operation } from "./operation";
 import { rejectedFields } from "./rejected-fields";
 import { loadSession, saveSession, stateDir, withRenewLock, type Session } from "./session";
-import { decodeJwt, effectiveOrigin, isLoginHost, isLoginPath, nonInteractive, onSiteDomain, siteDomain, type Env, type Fetch, type NeverRule, type RefreshConfig, type Site, type SiteCtx } from "./site";
+import { decodeJwt, effectiveOrigin, nonInteractive, onSiteDomain, signedOutSelector, signedOutUrl, siteDomain, type Env, type Fetch, type NeverRule, type RefreshConfig, type Site, type SiteCtx } from "./site";
 
 // Where these lived before 0.27.0: a plugin's own code or tests may import them from here.
 export { blockHost, blockSignal } from "./bot-wall";
@@ -110,18 +110,49 @@ export type Request = { method: string; url: string; headers: Record<string, str
 /**
  * `bytes` and `contentType`: the raw answer, for an HTML Operation, which decodes its page by the page's own charset
  * (`decodeBody`) and reads an HTML text that happens to parse as JSON as HTML.
- * `blocked`: the bot protection that refused the request (blockSignal), when one did.
+ * `end`: an answer that is none of the request's own (AnswerEnd).
  */
-type Response_ = { status: number; body: unknown; bytes?: Uint8Array; contentType?: string; loginRedirect?: boolean; signedOut?: "path" | "selector"; offsite?: boolean; blocked?: string };
+type Answer = { status: number; body: unknown; bytes?: Uint8Array; contentType?: string; end?: AnswerEnd };
 
-/** A `loginRedirect` answer, as a message names it. */
-const signInAnswer = (r: Response_) => (r.signedOut === "path" ? "a redirect to its sign-in page" : r.signedOut === "selector" ? "its sign-in form" : "a redirect to a login host");
+/**
+ * What the site answered with instead:
+ * - "signed-out": its sign-in, as a redirect to a login `host`, a redirect to a login.paths page (`path`)
+ *   or a page showing login.signedOutSelector (`selector`);
+ * - "offsite": a redirect to another origin, or more redirects than fetchFollowing follows;
+ * - "blocked": the refusal of the bot protection `by` (bot-wall.ts).
+ */
+type AnswerEnd = { kind: "signed-out"; by: "host" | "path" | "selector" } | { kind: "offsite" } | { kind: "blocked"; by: string };
+
+/** A signed-out answer, as a message names it. */
+const SIGN_IN_ANSWERS = { host: "a redirect to a login host", path: "a redirect to its sign-in page", selector: "its sign-in form" };
+const signInAnswer = ({ end }: Answer) => (end?.kind === "signed-out" ? SIGN_IN_ANSWERS[end.by] : "");
+
+/**
+ * Why a write that got this answer may have taken effect all the same, so it is never sent again:
+ * - "ran": a GraphQL write whose root field answered (it ran) with an UNAUTHENTICATED error below it;
+ * - "signed-out": a POST's redirect to a sign-in page, or a 200 sign-in form, cannot be told from a success that landed there.
+ * Undefined when it may be sent again, and always for a read.
+ */
+function unsafeToResend(op: Operation, res: Answer): "ran" | "signed-out" | undefined {
+  if (op.effect === "read") return undefined;
+  if (op.graphql !== undefined && hasRootData(res.body) && unauthenticated(res.body)) return "ran";
+  return res.end?.kind === "signed-out" ? "signed-out" : undefined;
+}
+
+/**
+ * Answered with success: 2xx, and for GraphQL no errors or a data object with a non-null root field (partial success).
+ * A 2xx may also be a page that is no answer to the write.
+ */
+function answeredWithSuccess(op: Operation, res: Answer): boolean {
+  if (res.status < 200 || res.status >= 300) return false;
+  return op.graphql === undefined || gqlErrors(res.body).length === 0 || hasRootData(res.body);
+}
 
 /** What a browser asks for when it loads a page. */
 const HTML_ACCEPT = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
 
 /** The headers an Operation's request goes with: accept, then the session's, then what the Operation fixes. */
-function requestHeaders(op: Operation, session: Record<string, string>, contentType?: string): Record<string, string> {
+function requestHeaders(op: Pick<Operation, "html">, session: Record<string, string>, contentType?: string): Record<string, string> {
   const headers: Record<string, string> = { accept: "application/json" };
   for (const [k, v] of Object.entries(session)) headers[k.toLowerCase()] = v;
   // An HTML Operation asks for the page; one whose HTML comes inside JSON (html.from) asks for JSON.
@@ -204,9 +235,9 @@ function requestUrl(input: Parameters<Fetch>[0], origin: string): string {
 
 export class Client {
   readonly site: Site;
-  readonly deps: Deps;
+  readonly deps: Deps & { plainFetch: Fetch };
   readonly confirm: boolean;
-  /** True once this run signed in or bootstrapped: a further 401/403 is Drift. */
+  /** True once this run signed in or bootstrapped, and from the start with reauth false: a further 401/403 is Drift. */
   fresh = false;
   /** True once this run asked login.sessionProbe whether the saved session is still signed in. */
   private probed = false;
@@ -219,9 +250,7 @@ export class Client {
   /** True once this Client signed in with Chrome. */
   private signedInHere = false;
   private session: Session | null;
-  private readonly reauthAllowed: boolean;
-  /** reauth "renew": login.refresh only, never a sign-in. */
-  private readonly renewOnly: boolean;
+  private readonly reauth: boolean | "renew";
   private readonly surface: Surface;
   private persisted: boolean;
   /** The account list fetched in this run, labels included. Only the ids are saved (SPEC §7). */
@@ -241,10 +270,9 @@ export class Client {
     this.confirm = options.confirm ?? false;
     this.session = options.session ?? null;
     this.persisted = !options.session;
-    this.reauthAllowed = options.reauth === undefined || options.reauth === true;
-    this.renewOnly = options.reauth === "renew";
+    this.reauth = options.reauth ?? true;
     this.surface = options.surface ?? "cli";
-    if (options.reauth === false) this.fresh = true;
+    if (this.reauth === false) this.fresh = true;
   }
 
   get origin() { return effectiveOrigin(this.site, this.deps.env); }
@@ -264,7 +292,7 @@ export class Client {
       throw new Failure("session", `There is no sign-in to ${this.site.origin} yet.`);
     }
     if (this.site.auth === "login") return this.signInOrFail();
-    if (this.site.bootstrap && this.reauthAllowed) return this.bootstrap();
+    if (this.site.bootstrap && this.reauth === true) return this.bootstrap();
     this.session = { headers: {}, ids: {}, savedAt: new Date().toISOString() };
     return this.session;
   }
@@ -402,10 +430,11 @@ export class Client {
     if (refresh.from !== undefined && Object.keys(current.refresh ?? {}).length === 0) return false; // nothing kept to trade
     this.deps.note(`renewing the sign-in to ${this.site.origin} with its refresh token`);
     let renewed: Awaited<ReturnType<typeof refresh.renew>>;
+    const adopt = ({ headers, refresh: rotated }: NonNullable<typeof renewed>) => this.adopt({ ...current, headers, ...(rotated && { refresh: rotated }), savedAt: new Date().toISOString() });
     // A refusal is remembered even when renew catches it: nothing left, so the record stays.
     const before = this.refusals.count;
     const refused = () => (this.refusals.count > before ? this.refusals.last : undefined);
-    const plain = this.deps.plainFetch ?? this.deps.fetch;
+    const plain = this.deps.plainFetch;
     for (let attempt = 0; ; attempt++) {
       // Plain fetch, never transport "browser"'s Chrome; bounded, and cancelled when time runs out,
       // so no request is left open after the lock is released.
@@ -451,7 +480,7 @@ export class Client {
     const refusal = refused();
     if (refusal) {
       // renew caught a refusal: a renewal it still made is kept (the old token may be spent), then the bug is reported.
-      if (renewed?.headers) await this.adopt({ ...current, headers: renewed.headers, ...(renewed.refresh && { refresh: renewed.refresh }), savedAt: new Date().toISOString() });
+      if (renewed?.headers) await adopt(renewed);
       throw refusal;
     }
     if (!renewed?.headers) {
@@ -462,7 +491,7 @@ export class Client {
       if (disk.kind === "same") this.dropRefresh(current);
       return false;
     }
-    return this.adopt({ ...current, headers: renewed.headers, ...(renewed.refresh && { refresh: renewed.refresh }), savedAt: new Date().toISOString() });
+    return adopt(renewed);
   }
 
   /** Forgets a refresh record that is spent or may be: it is never sent again. */
@@ -561,7 +590,7 @@ export class Client {
    */
   private async probeSession(): Promise<void> {
     const probe = this.site.auth === "login" ? this.site.login?.sessionProbe : undefined;
-    if (!probe || this.probed || this.fresh || (!this.reauthAllowed && !this.renewOnly)) return;
+    if (!probe || this.probed || this.fresh) return;
     this.probed = true;
     const url = new URL(probe, this.origin);
     if (url.origin !== new URL(this.origin).origin) return; // the session's headers stay on the site (siteProblems refuses this)
@@ -570,7 +599,7 @@ export class Client {
     this.deps.note(`the saved sign-in to ${this.site.origin} has expired (${probe} says signed out)`);
     if ((await this.renew()) && (await this.askProbe(url)) !== "signed-out") return;
     // No sign-in here (the Setup page's check): an upload that is still signed out is refused.
-    if (this.renewOnly) throw this.renewWall() ?? new Failure("session", `The session for ${this.site.origin} is signed out (${probe}).`);
+    if (this.reauth === "renew") throw this.renewWall() ?? new Failure("session", `The session for ${this.site.origin} is signed out (${probe}).`);
     await this.signInAfterRenew();
   }
 
@@ -591,17 +620,15 @@ export class Client {
 
   /** login.sessionProbe with the current session: "signed-out", or undefined (signed in, or the site is struggling). */
   private async askProbe(url: URL): Promise<"signed-out" | undefined> {
-    const headers: Record<string, string> = { accept: "application/json" };
-    for (const [k, v] of Object.entries(this.session?.headers ?? {})) headers[k.toLowerCase()] = v;
-    let res: Response_;
+    let res: Answer;
     try {
-      res = await this.fetchFollowing({ method: "GET", url: url.toString(), headers });
+      res = await this.fetchFollowing({ method: "GET", url: url.toString(), headers: requestHeaders({}, this.session?.headers ?? {}) });
     } catch (e) {
       if (e instanceof NeverSent) throw e; // site.never forbids the probe
       return undefined; // network trouble: the Operation itself reports it
     }
-    if (res.blocked) return undefined; // a bot wall, not a sign-out: the Operation reports it
-    if (res.status >= 200 && res.status < 300 && !res.loginRedirect && !res.offsite) return undefined;
+    if (res.end?.kind === "blocked") return undefined; // a bot wall, not a sign-out: the Operation reports it
+    if (res.status >= 200 && res.status < 300 && !res.end) return undefined;
     if (res.status >= 500 || res.status === 429) return undefined; // the site is struggling, not signed out
     return "signed-out";
   }
@@ -622,8 +649,7 @@ export class Client {
    */
   private async reauthenticate(): Promise<boolean> {
     if (this.fresh) return false;
-    if (this.renewOnly) return this.renew();
-    if (!this.reauthAllowed) return false;
+    if (this.reauth === "renew") return this.renew();
     if (this.site.auth === "login") {
       if (await this.renew()) return true;
       await this.signInAfterRenew();
@@ -652,78 +678,72 @@ export class Client {
     if (op.effect === "write" && !this.confirm) throw new DryRun(op.name, v.data);
     await this.ensureSession();
     await this.probeSession();
-    // A write answered with a sign-in page (a redirect to a login host or a login.paths entry, or a login.signedOutSelector
-    // match) is never sent again, whichever answer it is (the first, or the resend after a renew): a POST's redirect to a
-    // sign-in page or a 200 form cannot be told from a success that landed there, so it may have taken effect. So is a
-    // GraphQL write whose root field answered (it ran) with an UNAUTHENTICATED error below it.
-    const neverResend = async (r: Response_): Promise<Response_> => {
-      if (op.effect === "read") return r;
-      const ran = op.graphql !== undefined && hasRootData(r.body) && unauthenticated(r.body);
-      if (r.loginRedirect || ran) {
-        const how = ran ? "a sign-in error (UNAUTHENTICATED) after the write ran" : signInAnswer(r);
-        // Before renewing: whatever fails from here on (renew's own request refused by site.never, a lock or save error)
-        // still says the write may have taken effect (main.ts marks the envelope writeNotResent).
-        this.writeNotResent = true;
-        // The write is not sent again, but the sign-in is still renewed where reauthenticate() would (login.refresh, plain
-        // fetch, no Chrome), so the next run is signed in. Nothing proves the renewal took, so `next` keeps the login step
-        // for a run that ends this way again. A site.never refusal of renew's own request is the bug it is everywhere.
-        let renewed: boolean;
-        try {
-          renewed = !this.fresh && (this.reauthAllowed || this.renewOnly) && (await this.renew());
-        } catch (e) {
-          // Kept for runTask too: a command that catches what renewing threw still ends with it (#194).
-          this.notResent = e;
-          throw e;
-        }
-        // Its own `next`: the generic session one ("run login, then rerun the command") could duplicate the write.
-        const login = this.surface === "mcp" ? "call the login tool" : `run \`${this.site.skill} login\``;
-        // Kept for runTask: a command that catches it and returns still ends with it (#194).
-        this.notResent = new Failure("session", `${op.name}: the site answered with ${how}. The write may have taken effect, and it was not sent again: check on the site before running it again.`, {
-          writeNotResent: true,
-          ...(renewed && { signInRenewed: true }),
-          next: notResentNext(renewed, login),
-        });
-        throw this.notResent;
-      }
-      return r;
+    const attempt = async (): Promise<Answer> => {
+      const answer = await this.send(op, v.data, built?.req);
+      const why = unsafeToResend(op, answer);
+      // Whichever answer it is: the first, or the resend's after a renew.
+      return why ? this.refuseResend(op, answer, why) : answer;
     };
-    let res = await neverResend(await this.send(op, v.data, built?.req));
+    let res = await attempt();
     // Renew, then sign in (or rerun bootstrap): each at most once a run, so this ends. A bot wall
     // is no sign-out: no sign-in gets past it, so none is spent on it.
-    while (!res.blocked && this.isAuthFailure(op, res) && (await this.reauthenticate())) res = await neverResend(await this.send(op, v.data, built?.req));
-    if (res.blocked) throw this.blockedFailure(op, res.blocked);
-    if (this.isAuthFailure(op, res)) {
-      // Renew met a bot wall and no Chrome sign-in followed (the Setup page's check): the wall, not Drift.
-      if (!this.signedInHere) {
-        const wall = this.renewWall();
-        if (wall) throw wall;
-      }
-      // The site's own sign-in page (login.paths, login.signedOutSelector) after the one sign-in a run is allowed: the
-      // sign-in did not take, which is a session failure, not a change of the site away from a Contract.
-      if (res.signedOut) {
-        const how = signInAnswer(res);
-        const after = this.signedInHere ? "a fresh sign-in" : this.renewed ? "renewing the sign-in" : "a check of the saved sign-in";
-        throw new Failure("session", `${op.name}: the site still answers with ${how} after ${after}.`);
-      }
-      const after =
-        this.site.auth === "login"
-          ? this.signedInHere ? "a fresh sign-in" : this.renewed ? "renewing the sign-in" : "a check of the saved sign-in"
-          : this.site.bootstrap ? "rerunning bootstrap" : "a call without login";
-      throw this.drift(op, "auth", "", res.loginRedirect ? "redirect" : String(res.status), `the site refused the request (HTTP ${res.status}) after ${after}`);
-    }
-    // Answered with success: 2xx, and for GraphQL no errors or a data object with a non-null root field (partial success).
-    // Set before classify, whose Contract check may still fail. A 2xx may also be a page that is no answer to the write.
-    if (op.effect === "write" && res.status >= 200 && res.status < 300 && (op.graphql === undefined || gqlErrors(res.body).length === 0 || hasRootData(res.body))) this.writeSent = true;
+    while (res.end?.kind !== "blocked" && this.isAuthFailure(op, res) && (await this.reauthenticate())) res = await attempt();
+    if (res.end?.kind === "blocked") throw this.blockedFailure(op, res.end.by);
+    if (this.isAuthFailure(op, res)) throw this.authFailure(op, res);
+    // Set before classify, whose Contract check may still fail.
+    if (op.effect === "write" && answeredWithSuccess(op, res)) this.writeSent = true;
     return this.classify(op, res);
   }) as Call;
 
-  /** A write Operation was sent and the site answered with success (main.ts: any failure after it must say so). */
+  /** Ends a write that may have taken effect (unsafeToResend): it is never sent again, and the user checks on the site first. */
+  private async refuseResend(op: Operation, res: Answer, why: "ran" | "signed-out"): Promise<never> {
+    const how = why === "ran" ? "a sign-in error (UNAUTHENTICATED) after the write ran" : signInAnswer(res);
+    // Before renewing: whatever fails from here on (renew's own request refused by site.never, a lock or save error)
+    // still says the write may have taken effect (runTask marks the envelope writeNotResent).
+    this.writeNotResent = true;
+    // The write is not sent again, but the sign-in is still renewed where reauthenticate() would (login.refresh, plain
+    // fetch, no Chrome), so the next run is signed in. Nothing proves the renewal took, so `next` keeps the login step
+    // for a run that ends this way again. A site.never refusal of renew's own request is the bug it is everywhere.
+    let renewed: boolean;
+    try {
+      renewed = !this.fresh && (await this.renew());
+    } catch (e) {
+      // Kept for runTask too: a command that catches what renewing threw still ends with it (#194).
+      this.notResent = e;
+      throw e;
+    }
+    // Its own `next`: the generic session one ("run login, then rerun the command") could duplicate the write.
+    // Kept for runTask: a command that catches it and returns still ends with it (#194).
+    this.notResent = new Failure("session", `${op.name}: the site answered with ${how}. The write may have taken effect, and it was not sent again: check on the site before running it again.`, {
+      writeNotResent: true,
+      ...(renewed && { signInRenewed: true }),
+      next: notResentNext(renewed, signInStep(this.site.skill, this.surface)),
+    });
+    throw this.notResent;
+  }
+
+  /** A refusal that is still one after everything reauthenticate() may try. */
+  private authFailure(op: Operation, res: Answer): Failure {
+    // Renew met a bot wall and no Chrome sign-in followed (the Setup page's check): the wall, not Drift.
+    const wall = this.signedInHere ? undefined : this.renewWall();
+    if (wall) return wall;
+    const signIn = this.signedInHere ? "a fresh sign-in" : this.renewed ? "renewing the sign-in" : "a check of the saved sign-in";
+    // The site's own sign-in page (login.paths, login.signedOutSelector) after the one sign-in a run is allowed: the
+    // sign-in did not take, which is a session failure, not a change of the site away from a Contract.
+    if (res.end?.kind === "signed-out" && res.end.by !== "host") {
+      return new Failure("session", `${op.name}: the site still answers with ${signInAnswer(res)} after ${signIn}.`);
+    }
+    const after = this.site.auth === "login" ? signIn : this.site.bootstrap ? "rerunning bootstrap" : "a call without login";
+    return this.drift(op, "auth", "", res.end ? "redirect" : String(res.status), `the site refused the request (HTTP ${res.status}) after ${after}`);
+  }
+
+  /** A write Operation was sent and the site answered with success (runTask: any failure after it must say so). */
   writeSent = false;
 
-  /** A write Operation got a sign-in page and was not sent again (main.ts: any failure after it must say so). */
+  /** A write Operation got a sign-in page and was not sent again (runTask: any failure after it must say so). */
   writeNotResent = false;
 
-  /** What neverResend threw for that write (the last one): its session failure, or what renewing the sign-in there threw. */
+  /** What refuseResend threw for that write (the last one): its session failure, or what renewing the sign-in there threw. */
   notResent: unknown;
 
   /**
@@ -768,7 +788,7 @@ export class Client {
   }
 
   private savesSession(): boolean {
-    return this.site.auth === "login" || (this.site.bootstrap !== undefined && this.reauthAllowed);
+    return this.site.auth === "login" || (this.site.bootstrap !== undefined && this.reauth === true);
   }
 
   /** The account a command runs for: --account (checked against the list), else the only one. */
@@ -788,17 +808,17 @@ export class Client {
     return undefined;
   }
 
-  private isAuthFailure(op: Operation, res: Response_): boolean {
-    if (res.status === 401 || res.status === 403 || res.loginRedirect) return true;
+  private isAuthFailure(op: Operation, res: Answer): boolean {
+    if (res.status === 401 || res.status === 403 || res.end?.kind === "signed-out") return true;
     return op.graphql !== undefined && unauthenticated(res.body);
   }
 
-  private async send(op: Operation, vars: unknown, prebuilt?: Request): Promise<Response_> {
+  private async send(op: Operation, vars: unknown, prebuilt?: Request): Promise<Answer> {
     const session = this.session ?? (await this.ensureSession());
     const req = prebuilt ? withSessionHeaders(op, prebuilt, session.headers) : buildRequest(op, vars, { origin: this.origin, graphqlPath: this.site.graphqlPath, headers: session.headers });
     const delays = this.deps.retryDelays;
     for (let attempt = 0; ; attempt++) {
-      let res: Response_ | undefined;
+      let res: Answer | undefined;
       let transport: string | undefined;
       try {
         res = await this.fetchFollowing(req);
@@ -806,7 +826,7 @@ export class Client {
         if (e instanceof Failure || e instanceof NeverSent) throw e; // no Chrome to send from (transport "browser"), or site.never
         transport = (e as { code?: string })?.code || (e as Error)?.name || "error";
       }
-      if (res?.blocked) return res; // a bot wall answers the same way again: call() reports it
+      if (res?.end?.kind === "blocked") return res; // a bot wall answers the same way again: call() reports it
       const serverError = res && op.graphql !== undefined ? gqlServerError(res.body) : undefined;
       const failed = transport !== undefined || res!.status === 429 || res!.status >= 500 || serverError !== undefined;
       if (!failed) return res!;
@@ -823,53 +843,54 @@ export class Client {
   }
 
   /** fetch with redirects followed by hand: a login-host redirect means logged out, an off-site one is reported. */
-  private async fetchFollowing(req: Request): Promise<Response_> {
+  private async fetchFollowing(req: Request): Promise<Answer> {
     let { url, method, body } = req;
     // A read may pass through the site's own sign-in page on its way to the page (a valid session forwarded on): only an
     // answer that ends on a login.paths page is signed out. Any other method stops at the first hop onto one.
     const read = req.method === "GET" || req.method === "HEAD";
-    const onLoginPath = (u: string) => this.site.auth === "login" && isLoginPath(this.site, new URL(u), this.origin);
+    const signInPage = (u: string) => signedOutUrl(this.site, u, this.origin);
     for (let hop = 0; hop < 6; hop++) {
       // deps.fetch is site.never's guard: every hop is checked, a redirect may lead to a forbidden path.
       const r = await this.deps.fetch(url, { method, headers: req.headers, body, redirect: "manual" });
       const location = r.headers.get("location");
       if (r.status < 300 || r.status >= 400 || !location) {
         const { body, bytes } = await readBody(r);
-        const blocked = blockSignal(r.status, r.headers, body);
         const contentType = r.headers.get("content-type") ?? undefined;
+        const answer: Answer = { status: r.status, body, bytes, contentType };
+        const blocked = blockSignal(r.status, r.headers, body);
+        if (blocked) answer.end = { kind: "blocked", by: blocked };
         // The answer's own page is the site's sign-in page: signed out, whatever it holds (a read that was sent there).
-        if (!blocked && hop > 0 && onLoginPath(url)) return { status: r.status, body, bytes, contentType, loginRedirect: true, signedOut: "path" };
+        else if (hop > 0 && signInPage(url) === "path") answer.end = { kind: "signed-out", by: "path" };
         // login.signedOutSelector: a 2xx that renders the sign-in form in place. An HTML answer only, never a JSON one.
-        if (!blocked && this.signedOutPage(r.status, contentType, bytes)) return { status: r.status, body, bytes, contentType, loginRedirect: true, signedOut: "selector" };
-        return { status: r.status, body, bytes, contentType, ...(blocked && { blocked }) };
+        else if (this.showsSignInForm(r.status, contentType, bytes)) answer.end = { kind: "signed-out", by: "selector" };
+        return answer;
       }
       const next = new URL(location, url);
+      const redirect = (end: AnswerEnd): Answer => ({ status: r.status, body: undefined, end });
       const blocked = blockHost(next);
-      if (blocked) return { status: r.status, body: undefined, blocked };
-      if (this.site.auth === "login" && isLoginHost(this.site, next.toString())) return { status: r.status, body: undefined, loginRedirect: true };
-      // login.paths: the site's own sign-in page. `next` is resolved, so a relative Location counts too.
-      if (!read && this.site.auth === "login" && isLoginPath(this.site, next, this.origin)) return { status: r.status, body: undefined, loginRedirect: true, signedOut: "path" };
-      if (next.origin !== new URL(url).origin) return { status: r.status, body: undefined, offsite: true };
+      if (blocked) return redirect({ kind: "blocked", by: blocked });
+      const signIn = signInPage(next.href); // `next` is resolved, so a relative Location counts too
+      if (signIn === "host" || (signIn === "path" && !read)) return redirect({ kind: "signed-out", by: signIn });
+      if (next.origin !== new URL(url).origin) return redirect({ kind: "offsite" });
       if (r.status === 303 || ((r.status === 301 || r.status === 302) && method !== "GET" && method !== "HEAD")) {
         method = "GET";
         body = undefined;
       }
       url = next.toString();
     }
-    if (onLoginPath(url)) return { status: 310, body: undefined, loginRedirect: true, signedOut: "path" };
-    return { status: 310, body: undefined, offsite: true };
+    return { status: 310, body: undefined, end: signInPage(url) === "path" ? { kind: "signed-out", by: "path" } : { kind: "offsite" } };
   }
 
   /** Whether a 2xx HTML answer shows login.signedOutSelector's element. */
-  private signedOutPage(status: number, contentType: string | undefined, bytes: Uint8Array): boolean {
-    const selector = this.site.auth === "login" ? this.site.login?.signedOutSelector : undefined;
+  private showsSignInForm(status: number, contentType: string | undefined, bytes: Uint8Array): boolean {
+    const selector = signedOutSelector(this.site);
     if (!selector || status < 200 || status >= 300 || !isHtmlType(contentType)) return false;
     return htmlMatches(decodeBody(bytes, contentType), selector);
   }
 
-  private classify(op: Operation, res: Response_): unknown {
+  private classify(op: Operation, res: Answer): unknown {
     const { status, body } = res;
-    if (res.offsite) return this.fail(op, "http", "", String(status), `the site now redirects this request elsewhere (HTTP ${status})`);
+    if (res.end?.kind === "offsite") return this.fail(op, "http", "", String(status), `the site now redirects this request elsewhere (HTTP ${status})`);
     if (status === 404 || status === 405) return this.fail(op, "http", "", String(status), `the site no longer serves this request (HTTP ${status})`);
     if (op.graphql !== undefined) {
       const errors = gqlErrors(body);
@@ -901,7 +922,7 @@ export class Client {
   }
 
   /** The values html.fields picks from the page (or from the HTML html.from finds in a JSON answer); a changed layout is Drift. */
-  private pickHtml(op: Operation, html: HtmlContract, res: Response_): Record<string, unknown> {
+  private pickHtml(op: Operation, html: HtmlContract, res: Answer): Record<string, unknown> {
     const out = extractHtml(this.htmlOf(op, html, res), html.fields);
     if (out.ok) return out.value;
     const why = out.code === "no_match" ? `the page no longer has the element html.fields looks for at ${out.path}` : `the inline JSON at ${out.path} no longer parses`;
@@ -909,7 +930,7 @@ export class Client {
   }
 
   /** The HTML an HTML Operation reads: what html.from finds in the JSON, or the answer's own text; else Drift. */
-  private htmlOf(op: Operation, html: HtmlContract, res: Response_): string {
+  private htmlOf(op: Operation, html: HtmlContract, res: Answer): string {
     if (html.from) {
       let found: unknown;
       try {

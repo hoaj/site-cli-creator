@@ -1,12 +1,12 @@
 // Sign-in through the user's Chrome on the tool-owned profile (SPEC §7). Headed for `login`,
 // headless for the silent refresh. Under SITE_CLI_TEST=1 the headed sign-in runs headless too.
-import type { Request, Response } from "playwright-core";
+import type { Request } from "playwright-core";
 import type { SignedIn } from "./call";
 import { closeContext, launch, launchInMemory, profileState } from "./chrome-context";
 import { ContractError } from "./envelope";
 import { ensureProfileDir } from "./session";
 import { htmlMatches } from "./html";
-import { effectiveOrigin, isLoginHost, isLoginPath, isTest, rebase, tokenMatches, type Env, type Site } from "./site";
+import { effectiveOrigin, isTest, rebase, signedOutUrl, tokenMatches, type Env, type Site } from "./site";
 
 // Where these lived before 0.27.0: a plugin's own code or tests may import them from here.
 export { chromeMissing, closeContext, launch, launchInMemory, profileState, siteCookie, type LaunchOptions, type ProfileState } from "./chrome-context";
@@ -90,7 +90,7 @@ export async function chromeLogin(site: Site, options: LoginOptions): Promise<Si
         exchanged = true; // even when keep reads nothing from it, it may have rotated the old token
         keeping = keeping
           .then(async () => {
-            const picked = keep({ request: requestBody(res.request()), response: await responseBody(res) });
+            const picked = keep({ request: requestBody(res.request()), response: await res.json().catch(() => undefined) });
             const record = Object.fromEntries(Object.entries(picked ?? {}).filter(([, v]) => v !== undefined && v !== null).map(([k, v]) => [k, String(v)]));
             // A later match keep picks nothing from (an introspection call) never wipes a kept record.
             if (Object.keys(record).length) kept = record;
@@ -98,10 +98,10 @@ export async function chromeLogin(site: Site, options: LoginOptions): Promise<Si
           .catch(() => {}); // a keep that throws keeps nothing (and `exchanged` stops the old record)
       });
     }
-    const done = new Promise<Request | "logged-out" | null>((resolve) => {
+    const done = new Promise<Request | null>((resolve) => {
       const timer = setTimeout(() => resolve(null), timeoutMs);
       let grace: ReturnType<typeof setTimeout> | undefined;
-      const finish = (v: Request | "logged-out" | null) => {
+      const finish = (v: Request | null) => {
         clearTimeout(timer);
         clearTimeout(grace);
         resolve(v);
@@ -121,16 +121,12 @@ export async function chromeLogin(site: Site, options: LoginOptions): Promise<Si
         // Each top-frame navigation clears the timer, so a valid session that passes through a sign-in page still signs in;
         // `navigation` lets a content check that started on an earlier page see it is stale.
         let navigation = 0;
-        const signedOutAfterGrace = () => (grace = setTimeout(() => finish("logged-out"), LOGIN_HOST_GRACE_MS));
+        const signedOutAfterGrace = () => (grace = setTimeout(() => finish(null), LOGIN_HOST_GRACE_MS));
         context.on("framenavigated", (frame) => {
           if (frame.parentFrame()) return;
           const mine = ++navigation;
           clearTimeout(grace);
-          let onLoginPath = false;
-          try {
-            onLoginPath = isLoginPath(site, new URL(frame.url()), origin);
-          } catch {}
-          if (isLoginHost(site, frame.url()) || onLoginPath) {
+          if (signedOutUrl(site, frame.url(), origin)) {
             signedOutAfterGrace();
             return;
           }
@@ -152,7 +148,7 @@ export async function chromeLogin(site: Site, options: LoginOptions): Promise<Si
     page.goto(rebase(login.startUrl, site, env)).catch(() => {});
     if (!options.headless) options.note?.(`waiting for sign-in at ${login.startUrl} (up to ${Math.round(timeoutMs / 60_000)} min)`);
     const req = await done;
-    if (!req || req === "logged-out") return null;
+    if (!req) return null;
     const sent = await req.allHeaders().catch(() => req.headers());
     const headers: Record<string, string> = {};
     if (sent.authorization) headers.authorization = sent.authorization;
@@ -165,7 +161,7 @@ export async function chromeLogin(site: Site, options: LoginOptions): Promise<Si
       await Promise.race([keeping, new Promise<void>((resolve) => (timer = setTimeout(resolve, KEEP_WAIT_MS)))]);
       clearTimeout(timer);
     }
-    if (kept && Object.keys(kept).length) return { headers, refresh: kept };
+    if (kept) return { headers, refresh: kept };
     return exchanged ? { headers, exchanged: true } : { headers };
   } finally {
     await closeContext(context);
@@ -181,8 +177,4 @@ function requestBody(req: Request): unknown {
   } catch {
     return /^[^=&\s]+=/.test(raw) ? Object.fromEntries(new URLSearchParams(raw)) : undefined;
   }
-}
-
-async function responseBody(res: Response): Promise<unknown> {
-  return res.json().catch(() => undefined);
 }

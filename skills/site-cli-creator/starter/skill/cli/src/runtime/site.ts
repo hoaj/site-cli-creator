@@ -294,6 +294,19 @@ export function isLoginHost(site: Site, url: string): boolean {
   }
 }
 
+/** login.signedOutSelector, for a site that signs in. */
+export const signedOutSelector = (site: Site): string | undefined => (site.auth === "login" ? site.login?.signedOutSelector : undefined);
+
+/**
+ * Which of the site's sign-in pages a URL is: "host" for a page on a login host, "path" for one of
+ * login.paths on the origin, undefined for any other page, for no URL, and for auth "none".
+ */
+export function signedOutUrl(site: Site, url: string, origin: string): "host" | "path" | undefined {
+  if (site.auth !== "login") return undefined;
+  if (isLoginHost(site, url)) return "host";
+  return URL.canParse(url) && isLoginPath(site, new URL(url), origin) ? "path" : undefined;
+}
+
 /**
  * A path as login.paths compares it: without its query or fragment, without a `;parameter` on the last segment
  * (`/login;jsessionid=A1`), without one trailing slash (`/login/` is `/login`; `/` stays), percent-escapes in capitals.

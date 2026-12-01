@@ -96,7 +96,7 @@ export async function runTask(client: Client, command: Command, args: unknown, a
       account: chosen,
       note: deps.note,
     }));
-    // So does a write not sent again (#194): the user checks on the site first. It ends with what neverResend threw (its
+    // So does a write not sent again (#194): the user checks on the site first. It ends with what refuseResend threw (its
     // session failure, or a bug renewing the sign-in there), marked writeNotResent below.
     if (client.writeNotResent) throw client.notResent;
     const value = result ?? null;
