@@ -153,6 +153,23 @@ const site = () =>
   });
 
 describe.skipIf(skip)("Chrome", () => {
+  /** The write every check --writes test here is about, with its trigger. */
+  const rename = (trigger: (p: any) => Promise<void>) =>
+    defineOperation({
+      name: "PATCH /api/orders/:orderId",
+      effect: "write",
+      rest: { method: "PATCH", path: "/api/orders/:orderId", body: (v) => ({ name: v.name }) },
+      variables: z.object({ orderId: z.string(), name: z.string() }),
+      response: z.object({ ok: z.boolean() }),
+      trigger,
+    });
+  /** One write checked (it is its own only declared write), with the warnings about requests site.never forbids. */
+  const checkWithWarnings = async (s: ReturnType<typeof makeSite>, op: ReturnType<typeof rename>) => {
+    const warnings: string[] = [];
+    const out = await chromeWriteChecker(s, { SITE_CLI_HOME: home.dir })([op], [], [op], (m) => warnings.push(m));
+    return { out, warnings };
+  };
+
   test("login captures the authorization header and cookies (SITE_CLI_TEST runs it headless)", async () => {
     const signedIn = await chromeLogin(site(), { headless: false, env: { SITE_CLI_TEST: "1", SITE_CLI_HOME: home.dir } });
     expect(signedIn).toEqual({ headers: { authorization: "Bearer tok-1", cookie: "sid=abc" } });
@@ -234,17 +251,10 @@ describe.skipIf(skip)("Chrome", () => {
       s.login = { ...s.login!, paths: [], signedOutSelector: "form:contains(Sign in)", startUrl: `${server.url.origin}/contains` };
       expect(await chromeLogin(s, { headless: true, env: { SITE_CLI_HOME: home.dir } })).toBeNull();
 
-      const op = defineOperation({
-        name: "PATCH /api/orders/:orderId",
-        effect: "write",
-        rest: { method: "PATCH", path: "/api/orders/:orderId", body: (v) => ({ name: v.name }) },
-        variables: z.object({ orderId: z.string(), name: z.string() }),
-        response: z.object({ ok: z.boolean() }),
-        trigger: async (p) => {
-          await p.goto("/shell");
-          await p.waitForTimeout(500);
-          throw new Error("the trigger gave up before the form mounted");
-        },
+      const op = rename(async (p) => {
+        await p.goto("/shell");
+        await p.waitForTimeout(500);
+        throw new Error("the trigger gave up before the form mounted");
       });
       const err = await chromeWriteChecker(ownSite(), { SITE_CLI_HOME: home.dir })([op], []).catch((e) => e);
       expect(err?.kind).toBe("session");
@@ -259,16 +269,9 @@ describe.skipIf(skip)("Chrome", () => {
 
     test("check --writes: a trigger that lands on login.paths or the form is kind session, not trigger Drift", async () => {
       for (const path of ["/expired", "/form-expired"]) {
-        const op = defineOperation({
-          name: "PATCH /api/orders/:orderId",
-          effect: "write",
-          rest: { method: "PATCH", path: "/api/orders/:orderId", body: (v) => ({ name: v.name }) },
-          variables: z.object({ orderId: z.string(), name: z.string() }),
-          response: z.object({ ok: z.boolean() }),
-          trigger: async (p) => {
-            await p.goto(path);
-            await p.click("#save", { timeout: 500 });
-          },
+        const op = rename(async (p) => {
+          await p.goto(path);
+          await p.click("#save", { timeout: 500 });
         });
         const checker = chromeWriteChecker(ownSite(), { SITE_CLI_HOME: home.dir });
         const err = await checker([op], []).catch((e) => e);
@@ -281,33 +284,16 @@ describe.skipIf(skip)("Chrome", () => {
     test("check --writes: a trigger that passes through login.paths and then fails on a missing locator is trigger Drift", async () => {
       const s = site();
       s.login = { ...s.login!, hosts: [], paths: ["/login"] };
-      const op = defineOperation({
-        name: "PATCH /api/orders/:orderId",
-        effect: "write",
-        rest: { method: "PATCH", path: "/api/orders/:orderId", body: (v) => ({ name: v.name }) },
-        variables: z.object({ orderId: z.string(), name: z.string() }),
-        response: z.object({ ok: z.boolean() }),
-        trigger: async (p) => {
-          await p.goto("/login?forward=1");
-          await p.waitForURL("**/orders");
-          await p.click("#gone", { timeout: 500 });
-        },
+      const op = rename(async (p) => {
+        await p.goto("/login?forward=1");
+        await p.waitForURL("**/orders");
+        await p.click("#gone", { timeout: 500 });
       });
       const out = await chromeWriteChecker(s, { SITE_CLI_HOME: home.dir })([op], []);
       const drift = out.get(op.name) as DriftEntry;
       expect(drift.fingerprint).toContain(":trigger:");
     }, 60_000);
   });
-
-  const rename = (trigger: (p: any) => Promise<void>) =>
-    defineOperation({
-      name: "PATCH /api/orders/:orderId",
-      effect: "write",
-      rest: { method: "PATCH", path: "/api/orders/:orderId", body: (v) => ({ name: v.name }) },
-      variables: z.object({ orderId: z.string(), name: z.string() }),
-      response: z.object({ ok: z.boolean() }),
-      trigger,
-    });
 
   test("check --writes intercepts the write, compares its shape and aborts every write", async () => {
     received.length = 0;
@@ -392,8 +378,7 @@ describe.skipIf(skip)("Chrome", () => {
       await p.goto("/never-orders");
       await p.click("#save");
     });
-    const warnings: string[] = [];
-    const out = await chromeWriteChecker(s, { SITE_CLI_HOME: home.dir })([op], [], [op], (m) => warnings.push(m));
+    const { out, warnings } = await checkWithWarnings(s, op);
     expect(out.get(op.name)).toBeNull();
     expect(warnings).toEqual([
       "PATCH /api/orders/:orderId's trigger sent a request site.never forbids (POST /api/order/place*: Placing an order: the user always pays); it was aborted. Change the trigger so it stops before that request.",
@@ -411,8 +396,7 @@ describe.skipIf(skip)("Chrome", () => {
       await p.goto("/never-gate");
       await p.click("#save");
     });
-    const warnings: string[] = [];
-    const out = await chromeWriteChecker(s, { SITE_CLI_HOME: home.dir })([op], [], [op], (m) => warnings.push(m));
+    const { out, warnings } = await checkWithWarnings(s, op);
     const drift = out.get(op.name) as DriftEntry;
     expect(drift.fingerprint).toBe("acme:shop:PATCH /api/orders/{orderId}:trigger::no_request");
     expect(drift.diff).toEqual([
@@ -432,8 +416,7 @@ describe.skipIf(skip)("Chrome", () => {
       await p.evaluate(() => fetch("/api/order/place", { method: "POST", body: "{}" }).catch(() => {}));
       await p.click("#gone", { timeout: 500 });
     });
-    const warnings: string[] = [];
-    const out = await chromeWriteChecker(s, { SITE_CLI_HOME: home.dir })([op], [], [op], (m) => warnings.push(m));
+    const { out, warnings } = await checkWithWarnings(s, op);
     const drift = out.get(op.name) as DriftEntry;
     expect(drift.fingerprint).toBe("acme:shop:PATCH /api/orders/{orderId}:trigger:locator('#gone'):TimeoutError");
     expect(drift.diff).toEqual([

@@ -29,6 +29,17 @@ function git(cwd: string, ...args: string[]): string {
   return proc.stdout.toString();
 }
 
+function commitAll(dir: string, message: string) {
+  git(dir, "add", "-A");
+  git(dir, "commit", "-qm", message);
+}
+
+/** A repo with everything in `dir` in one commit: what upgrade, which writes into a clean checkout, starts from. */
+function initRepo(dir: string) {
+  git(dir, "init", "-q");
+  commitAll(dir, "plugin");
+}
+
 const read = (p: string) => readFileSync(p, "utf8");
 const edit = (p: string, from: string, to: string) => {
   const text = read(p);
@@ -78,11 +89,14 @@ function makePlugin(where: { dir: string } | { into: string }, starter: string):
   return dir;
 }
 
-/** Marks the plugin as made with the old generator, as a plugin from before this one would be. */
-function setGeneratedWith(dir: string, version: string) {
+/** Changes fields of the plugin's generated.json. */
+function setGenerated(dir: string, fields: Record<string, unknown>) {
   const path = join(dir, "generated.json");
-  writeFileSync(path, `${JSON.stringify({ ...JSON.parse(read(path)), generatedWith: version }, null, 2)}\n`);
+  writeFileSync(path, `${JSON.stringify({ ...JSON.parse(read(path)), ...fields }, null, 2)}\n`);
 }
+
+/** Marks the plugin as made with the old generator, as a plugin from before this one would be. */
+const setGeneratedWith = (dir: string, version: string) => setGenerated(dir, { generatedWith: version });
 
 beforeAll(() => {
   work = mkdtempSync(join(tmpdir(), "upgrade-test-"));
@@ -133,9 +147,7 @@ describe("upgrade, a plugin in its own repo", () => {
     // A Windows checkout (core.autocrlf): CRLF on a file the plugin never edited.
     const crlf = join(dir, "skills/bank/install.sh");
     writeFileSync(crlf, read(crlf).replace(/\n/g, "\r\n"));
-    git(dir, "init", "-q");
-    git(dir, "add", "-A");
-    git(dir, "commit", "-qm", "plugin");
+    initRepo(dir);
     for (const f of files(dir)) if (/skills\/[^/]+\/(cli\/src\/(site|registry)\.ts|cli\/src\/(operations|commands)\/|captures\/)/.test(f)) siteCode[f] = read(join(dir, f));
 
     result = run(UPGRADE, ["--dir", dir, "--starters", starters], REAL_STARTER);
@@ -209,11 +221,9 @@ describe("upgrade, a CLI skill with Starter code newer than the plugin's", () =>
     expect(late.code).toBe(0);
     // The plugin was made with OLD; "late" came from LATER, with no record (an add-skill from before it kept one), "shop" with one.
     const path = join(dir, "generated.json");
-    writeFileSync(path, `${JSON.stringify({ ...JSON.parse(read(path)), generatedWith: OLD, skills: { shop: OLD } }, null, 2)}\n`);
+    setGenerated(dir, { generatedWith: OLD, skills: { shop: OLD } });
     edit(join(dir, "skills/late/cli/src/runtime/envelope.ts"), "export const EXIT", "// a plugin edit\nexport const EXIT");
-    git(dir, "init", "-q");
-    git(dir, "add", "-A");
-    git(dir, "commit", "-qm", "plugin");
+    initRepo(dir);
     const result = run(UPGRADE, ["--dir", dir, "--starters", starters], REAL_STARTER);
     expect(result.code).toBe(0);
     expect(result.out.bases.skills).toMatchObject({ late: { version: OLD, from: "generatedWith" }, shop: { version: OLD, from: "generated.json" } });
@@ -232,9 +242,7 @@ describe("upgrade, a CLI skill with Starter code newer than the plugin's", () =>
     setGeneratedWith(dir, OLD);
     // The hand port: LATER's envelope.ts line, but not LATER's install.sh line.
     edit(join(dir, "skills/shop/cli/src/runtime/envelope.ts"), "// stdout carries one JSON document", "// stdout carries exactly one JSON document");
-    git(dir, "init", "-q");
-    git(dir, "add", "-A");
-    git(dir, "commit", "-qm", "plugin");
+    initRepo(dir);
     const result = run(UPGRADE, ["--dir", dir, "--starters", starters], REAL_STARTER);
     expect(result.code).toBe(0);
     expect(result.out.updated).toContain("skills/shop/install.sh");
@@ -266,9 +274,7 @@ describe("upgrade, binary files and file modes (review)", () => {
     const dir = makePlugin({ dir: join(edge, "plugin") }, oldStarter);
     setGeneratedWith(dir, OLD);
     writeFileSync(join(dir, "assets/logo.bin"), Buffer.from([0, 5, 5, 5]));
-    git(dir, "init", "-q");
-    git(dir, "add", "-A");
-    git(dir, "commit", "-qm", "plugin");
+    initRepo(dir);
     const result = run(UPGRADE, ["--dir", dir, "--starters", join(edge, "starters")], target);
     expect(result.code).toBe(0);
     expect(result.out.binaryConflicts).toEqual(["assets/logo.bin"]);
@@ -285,9 +291,7 @@ describe("upgrade, a plugin in a shared repo", () => {
     writeFileSync(join(root, ".claude-plugin/marketplace.json"), JSON.stringify({ name: "hoaj", owner: { name: "test-owner" }, plugins: [] }));
     const dir = makePlugin({ into: root }, base);
     setGeneratedWith(dir, OLD);
-    git(root, "init", "-q");
-    git(root, "add", "-A");
-    git(root, "commit", "-qm", "shared");
+    initRepo(root);
     const result = run(UPGRADE, ["--dir", dir, "--starters", starters], REAL_STARTER);
     expect(result.code).toBe(0);
     expect(result.out.updated).toEqual(expect.arrayContaining([".github/workflows/demo-ci.yml", "plugins/demo/skills/shop/cli/src/runtime/envelope.ts"]));
@@ -306,16 +310,14 @@ describe.skipIf(!existsSync(VERSION_TAGS))("version-tags.sh (the generator's tag
     mkdirSync(join(repo, ".claude-plugin"), { recursive: true });
     const bump = (version: string, message: string) => {
       writeFileSync(join(repo, ".claude-plugin/plugin.json"), JSON.stringify({ name: "g", version }));
-      git(repo, "add", "-A");
-      git(repo, "commit", "-qm", message);
+      commitAll(repo, message);
       return git(repo, "rev-parse", "HEAD").trim();
     };
     git(repo, "init", "-q", "-b", "main");
     bump("0.1.0", "first");
     git(repo, "tag", "v0.1.0");
     writeFileSync(join(repo, "notes.md"), "docs only\n");
-    git(repo, "add", "-A");
-    git(repo, "commit", "-qm", "docs, same version");
+    commitAll(repo, "docs, same version");
     git(repo, "switch", "-qc", "feature");
     bump("0.1.5", "a branch's own step");
     bump("0.2.0", "the branch's version");
@@ -323,8 +325,7 @@ describe.skipIf(!existsSync(VERSION_TAGS))("version-tags.sh (the generator's tag
     git(repo, "merge", "-q", "--no-ff", "feature", "-m", "merge feature");
     const merge = git(repo, "rev-parse", "HEAD").trim();
     writeFileSync(join(repo, "notes.md"), "later docs\n");
-    git(repo, "add", "-A");
-    git(repo, "commit", "-qm", "docs, still 0.2.0");
+    commitAll(repo, "docs, still 0.2.0");
     const proc = Bun.spawnSync(["bash", VERSION_TAGS, "main"], { cwd: repo, stdout: "pipe", stderr: "pipe" });
     expect(proc.stderr.toString()).toBe("");
     expect(proc.stdout.toString()).toBe(`v0.2.0 ${merge}\n`);
@@ -336,8 +337,7 @@ describe.skipIf(!existsSync(VERSION_TAGS))("version-tags.sh (the generator's tag
     git(repo, "init", "-q", "-b", "main");
     const commit = (manifest: string, message: string) => {
       writeFileSync(join(repo, ".claude-plugin/plugin.json"), manifest);
-      git(repo, "add", "-A");
-      git(repo, "commit", "-qm", message);
+      commitAll(repo, message);
       return git(repo, "rev-parse", "HEAD").trim();
     };
     return { repo, commit, bump: (version: string) => commit(JSON.stringify({ name: "g", version }), version) };
@@ -387,9 +387,7 @@ describe("upgrade, review round 2", () => {
     const install = join(dir, "skills/shop/install.sh");
     edit(install, "# Run it when the binary is missing", "# Run it once, when the binary is missing");
     edit(install, "#   5. macOS: strip quarantine", "#   5. macOS (plugin edit): strip quarantine");
-    git(dir, "init", "-q");
-    git(dir, "add", "-A");
-    git(dir, "commit", "-qm", "plugin");
+    initRepo(dir);
     const result = run(UPGRADE, ["--dir", dir, "--starters", starters], REAL_STARTER);
     expect(result.code).toBe(0);
     expect(result.out.newerBases).toEqual({ "skills/shop/install.sh": LATER });
@@ -398,17 +396,14 @@ describe("upgrade, review round 2", () => {
 
   test("a plugin already at this version merges only the skill a record holds back, and ignores a record for a skill it no longer has", () => {
     const dir = makePlugin({ dir: join(work, "r2-current") }, REAL_STARTER);
-    const path = join(dir, "generated.json");
-    writeFileSync(path, `${JSON.stringify({ ...JSON.parse(read(path)), skills: { shop: OLD, gone: OLD } }, null, 2)}\n`);
+    setGenerated(dir, { skills: { shop: OLD, gone: OLD } });
     // shop's Starter code is OLD's; the plugin's own files and bank are this version's, with an edit.
     rmSync(join(dir, "skills/shop"), { recursive: true });
     const shop = run(ADD_SKILL, ["--dir", dir, "--skill", "shop", "--origin", "https://shop.example.com", "--auth", "none", "--daily-check", "on"], base);
     expect(shop.code).toBe(0);
-    writeFileSync(path, `${JSON.stringify({ ...JSON.parse(read(path)), skills: { shop: OLD, gone: OLD } }, null, 2)}\n`);
+    setGenerated(dir, { skills: { shop: OLD, gone: OLD } });
     edit(join(dir, "README.md"), "# demo", "# demo (plugin edit)");
-    git(dir, "init", "-q");
-    git(dir, "add", "-A");
-    git(dir, "commit", "-qm", "plugin");
+    initRepo(dir);
     const result = run(UPGRADE, ["--dir", dir, "--starters", starters], REAL_STARTER);
     expect(result.code).toBe(0);
     expect(result.out.bases.plugin).toEqual({ version: generatorVersion() });
@@ -425,9 +420,7 @@ describe("upgrade, review round 2", () => {
     const site = join(dir, "skills/shop/cli/src/site.ts");
     edit(site, /generatedWith: "[^"]*"/.exec(read(site))![0], `generatedWith: "${OLD}"`);
     const before = read(site);
-    git(dir, "init", "-q");
-    git(dir, "add", "-A");
-    git(dir, "commit", "-qm", "plugin");
+    initRepo(dir);
     expect(run(UPGRADE, ["--dir", dir, "--starters", starters], REAL_STARTER).code).toBe(0);
     expect(read(site)).toBe(before.replace(`generatedWith: "${OLD}"`, `generatedWith: "${generatorVersion()}"`));
   }, 60_000);
