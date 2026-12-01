@@ -1,8 +1,8 @@
 # Review and merge
 
-Every mode that opens a PR ends here. Whoever runs the mode reviews and merges the PR: it is never left for the maintainer, whatever the mode or label. Run every command in `<plugin>`, before the merge on the PR's branch.
+Every mode that opens a PR ends here. In Claude Code, you review and merge the PR yourself, whatever the mode or label. In any other agent, do steps 1 and 2, then merge only a Drift `fix` without `unverified`; with any other PR, stop, leave it open and tell the maintainer it is green and reviewed. Run every command in `<plugin>`, before the merge on the PR's branch.
 
-Done when the PR is merged and its release is published, or you stopped at one of the stops below and told the maintainer why.
+Done when the PR is merged and its release is published, or you stopped at one of the stops on this page and told the maintainer why.
 
 ## 1. Wait for green
 

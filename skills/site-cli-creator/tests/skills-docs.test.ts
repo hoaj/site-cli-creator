@@ -281,6 +281,9 @@ describe("SPEC behaviours in the skills", () => {
     for (const f of ["add-skill", "add-task", "fix", "upgrade"])
       expect(read(join(GEN, `reference/${f}.md`)).split("\n").find((l) => l.startsWith("Done when"))).toContain("reviewed and merged ([merge.md](merge.md))");
     for (const f of ["new", "merge"]) expect(read(join(GEN, `reference/${f}.md`))).not.toMatch(/`gh run watch(?! <run>)/);
+    // Only Claude Code has the standing yes; any other agent merges what it could before, a verified Drift fix.
+    for (const f of ["SKILL.md", "reference/merge.md"]) expect(read(join(GEN, f))).toMatch(/Claude Code[^\n]*any other agent[^\n]*Drift[^\n]*`unverified`/);
+    expect(read(join(REPO, "SPEC.md"))).toMatch(/Claude Code[^\n]*any other agent[^\n]*Drift/);
     // A failed version-check must never reach the merge when the block is pasted whole.
     expect(read(join(GEN, "reference/merge.md"))).toMatch(/bun run version-check origin\/main && \\\n +gh pr merge/);
     const merge = read(join(GEN, "reference/merge.md"));

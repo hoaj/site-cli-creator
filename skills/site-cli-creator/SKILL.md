@@ -112,7 +112,7 @@ Every mode that opens a PR bumps in that PR with `bun run bump`: `fix` patch, `a
 ## Pull requests
 
 - Branch `<mode>/<short-slug>`; title `<mode>: <what changed>`; body lists Tasks, Operations and Contracts touched, the `check` result, and `Fixes #<n>` for every issue it resolves (the release labels those issues `fixed-in:vX.Y.Z`, `fixed-in:<plugin>-vX.Y.Z` in a shared repo).
-- Review and merge every PR you open yourself: wait for green, fix what your review finds, merge. When the pipeline fails, fix it and review again before merging. Steps and the three cases that stop for the maintainer's answer: [reference/merge.md](reference/merge.md).
+- In Claude Code, review and merge every PR you open yourself; any other agent merges only a Drift `fix` without `unverified`. Wait for green, fix what your review finds, merge. When the pipeline fails, fix it and review again before merging. Steps and the three cases that stop for the maintainer's answer: [reference/merge.md](reference/merge.md).
 - A generator problem (a tool fails, this guidance misleads, Starter code is wrong): offer `site-cli-creator-feedback`.
 
 ## Maintainer handover
