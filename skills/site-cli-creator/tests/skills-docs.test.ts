@@ -457,7 +457,10 @@ describe.skipIf(!IN_REPO)(`generator CI workflow${REPO_REASON}`, () => {
     const at = ["version-check.ts", "name: Install dependencies", "run: bun run test", "browser-tests.ts origin/main .github/workflows/__PREFIX__ci.yml"].map((t) => ci.indexOf(t));
     expect(at).not.toContain(-1);
     expect(at).toEqual(at.toSorted((a, b) => a - b));
-    expect(ci).toContain("fetch-depth: 0");
+    expect(ci.match(/fetch-depth: 0/g)).toHaveLength(2);
+    // two PRs, each green, may land a version together that neither ran; a new plugin's first push has no PR
+    expect(ci.slice(ci.indexOf("\n  stale-prs:"))).toContain('bun scripts/browser-tests.ts "$BEFORE" .github/workflows/__PREFIX__ci.yml');
+    expect(read(join(REPO, "ARCHITECTURE.md"))).not.toContain("120-minute");
     expect(JSON.parse(read(join(GEN, "starter/skill/cli/package.json"))).scripts.test).toBe("SITE_CLI_SKIP_BROWSER=1 bun test");
     expect(read(join(GEN, "SKILL.md"))).not.toMatch(/CI requires every PR's version/);
     for (const f of ["SKILL.md", ...["new", "add-skill", "add-task", "fix", "upgrade", "merge"].map((m) => `reference/${m}.md`)]) expect(read(join(GEN, f)), f).not.toMatch(/(?<!run )bun test(?! \.\/)/);

@@ -1,7 +1,7 @@
 // Every copy ("pin") of the plugin version, and how to read and rewrite each one.
 // The source of truth is .claude-plugin/plugin.json; every other pin must equal it.
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 export const SOURCE = ".claude-plugin/plugin.json";
 export const MANIFESTS = [SOURCE, ".cursor-plugin/plugin.json", ".codex-plugin/plugin.json", ".github/plugin/plugin.json"];
@@ -13,9 +13,16 @@ export const MANIFESTS = [SOURCE, ".cursor-plugin/plugin.json", ".codex-plugin/p
 export const UNVERSIONED = ["tests/**", "scripts/**", "skills/*/cli/tests/**", ".github/workflows/*ci.yml", ".github/workflows/*drift-check.yml"];
 const unversioned = UNVERSIONED.map((g) => new Bun.Glob(g));
 
-/** Whether a PR that changes these files (at least one) needs no bump. */
-export const needsNoBump = (files: string[]): boolean =>
-  files.length > 0 && files.every((f) => unversioned.some((g) => g.match(f)));
+/**
+ * Whether a PR must bump. `paths`: what it changed, from the repo's root, a moved file's old path too. `dir`: the
+ * plugin's folder in its repo, "" when it is the repo; its workflows are then outside it, named after it. A PR that
+ * changes this list bumps: version-check reads the PR's and stale-prs main's.
+ */
+export function needsBump(paths: string[], dir: string): boolean {
+  if (dir && paths.includes(`.github/workflows/${basename(dir)}-release.yml`)) return true;
+  const own = dir ? paths.filter((p) => p.startsWith(`${dir}/`)).map((p) => p.slice(dir.length + 1)) : paths;
+  return own.length ? own.some((f) => f === "scripts/versions.ts" || !unversioned.some((g) => g.match(f))) : !dir;
+}
 
 export type Level = "patch" | "minor" | "major";
 export const LEVELS: readonly Level[] = ["patch", "minor", "major"];

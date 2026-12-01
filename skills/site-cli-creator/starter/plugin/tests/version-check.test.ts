@@ -118,7 +118,7 @@ test("a PR that changes only what is not released needs no bump", () => {
 });
 
 test("one other file, or one that only looks alike, needs the bump", () => {
-  for (const file of ["skills/a/cli/src/day.ts", "skills/a/cli/src/tests/x.ts", "skills/a/tests/x.ts", "skills/a/SKILL.md", ".github/workflows/release.yml", ".github/workflows/shop-release.yml", ".github/plugin/plugin.json", ".github/workflows.yml", "testsuite/x.ts", "scripts.ts", "README.md"]) {
+  for (const file of ["skills/a/cli/src/day.ts", "skills/a/cli/src/tests/x.ts", "skills/a/tests/x.ts", "skills/a/SKILL.md", ".github/workflows/release.yml", ".github/workflows/shop-release.yml", ".github/plugin/plugin.json", ".github/workflows.yml", "testsuite/x.ts", "scripts.ts", "README.md", "scripts/versions.ts"]) {
     expect([file, passes(["tests/x.test.ts", file])]).toEqual([file, false]);
   }
 });
@@ -139,5 +139,7 @@ test("in a folder of its repo: the plugin's own files count, and a PR of others'
   // the release workflow's Bun compiles the binaries
   expect(passes(["../../.github/workflows/shop-ci.yml", "../../.github/workflows/shop-release.yml"], "plugins/shop")).toBe(false);
   expect(passes(["tests/x.test.ts", "../../.github/workflows/shop-release.yml"], "plugins/shop")).toBe(false);
+  // another plugin's are its own
+  expect(passes(["tests/x.test.ts", "../../.github/workflows/other-release.yml"], "plugins/shop")).toBe(true);
   expect(passes(["../other/skills/a/SKILL.md", "tests/x.test.ts"], "plugins/shop")).toBe(true);
 });

@@ -4,7 +4,7 @@
 // the branch changes only files that are not released (UNVERSIONED in versions.ts).
 // Needs the base ref locally: check out with fetch-depth: 0.
 import { join } from "node:path";
-import { compareVersions, needsNoBump, readPin, SOURCE, sourceVersion } from "./versions";
+import { compareVersions, needsBump, readPin, SOURCE, sourceVersion } from "./versions";
 
 type Git = (args: string[], cwd: string) => { code: number; stdout: string; stderr: string };
 
@@ -29,13 +29,9 @@ export function versionCheck(root: string, base: string, run: Git = git): CheckR
     return { ok: true, message: `version ${head} is above ${base}'s ${baseVersion}` };
   }
   // What the branch changed since it left the base. --no-renames: a file moved out of skills/ must show its old path too.
-  const changed = (...args: string[]) => run(["diff", "--name-only", "--no-renames", "-z", ...args, `${base}...HEAD`], root);
-  const own = changed("--relative");
-  const files = own.stdout.split("\0").filter(Boolean);
-  // In a folder of a shared repo the plugin's workflows are outside it, and a PR may change nothing else.
-  const inFolder = run(["rev-parse", "--show-prefix"], root).stdout.trim() !== "";
-  const release = inFolder && changed().stdout.split("\0").some((f) => /^\.github\/workflows\/[^/]*release\.yml$/.test(f));
-  if (own.code === 0 && !release && (files.length ? needsNoBump(files) : inFolder)) {
+  const changed = run(["diff", "--name-only", "--no-renames", "-z", `${base}...HEAD`], root);
+  const dir = run(["rev-parse", "--show-prefix"], root).stdout.trim().replace(/\/$/, "");
+  if (changed.code === 0 && !needsBump(changed.stdout.split("\0").filter(Boolean), dir)) {
     return { ok: true, message: `only what no release holds changed (UNVERSIONED in scripts/versions.ts): version ${head} needs no bump` };
   }
   return {

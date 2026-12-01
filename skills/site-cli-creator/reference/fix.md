@@ -95,7 +95,7 @@ When the maintainer's account can't reach the failing Task or field (a different
 
 1. Find the frame in the bug key (`commands/subscription-show.ts#render`) and the stack in the issue.
 2. Reproduce it in a test that fails before the fix, under `<skill>/cli/tests/`, or `<plugin>/tests/` for a script. Use a fake `fetch` the way the runtime tests do; never paste site values from the maintainer's account into a test, invent them.
-3. Fix it in the plugin's own code, wherever it sits, and run the tests you touched in `<skill>/cli` (`bun run test ./tests/<file>`) and `bun run test` in `<plugin>`.
+3. Fix it in the plugin's own code, wherever it sits, and run the tests you touched in `<skill>/cli` (`bun run test ./tests/<file>`; one of a browser or transport test's with `bun test ./tests/<file> -t "<name>"`, which starts Chrome, since `bun run test` skips it) and `bun run test` in `<plugin>`.
 4. If the file came from the Starter code (`main.ts`, `runtime/*`, `build.ts`, `install.sh`, the workflows, `scripts/`), tell the user the generator's Starter code likely has the same bug, and offer to file it with `site-cli-creator-feedback` (file only on a yes). Other plugins are not touched.
 
 ## 2c. A bot block

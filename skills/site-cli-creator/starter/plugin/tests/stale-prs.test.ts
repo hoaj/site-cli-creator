@@ -3,15 +3,14 @@ import { markStalePrs, STATUS_CONTEXT } from "../scripts/stale-prs";
 
 const manifest = (version: string) => Buffer.from(JSON.stringify({ name: "p", version })).toString("base64");
 
-function fakeGh(pulls: { number: number; headRefOid: string; version?: string; files?: string[]; changedFiles?: number }[], manifestPath = ".claude-plugin/plugin.json") {
+function fakeGh(pulls: { number: number; headRefOid: string; version?: string; files?: string[] }[], manifestPath = ".claude-plugin/plugin.json") {
   const calls: string[][] = [];
   const run = async (cmd: string[]) => {
     calls.push(cmd);
-    if (cmd[1] === "pr" && cmd[2] === "list") {
-      return JSON.stringify(
-        pulls.map(({ number, headRefOid, files = ["skills/a/SKILL.md"], changedFiles = files.length }) => ({ number, headRefOid, changedFiles, files: files.map((path) => ({ path })) })),
-      );
-    }
+    if (cmd[1] === "pr" && cmd[2] === "list") return JSON.stringify(pulls.map(({ number, headRefOid }) => ({ number, headRefOid })));
+    // the files as GitHub lists them, a moved one's old path too
+    const of = /^repos\/acme\/p\/pulls\/(\d+)\/files$/.exec(cmd[3] ?? "");
+    if (of) return `${(pulls.find((p) => p.number === Number(of[1]))!.files ?? ["skills/a/SKILL.md"]).map((f) => `${f}\n`).join("")}`;
     const prefix = `repos/acme/p/contents/${manifestPath}?ref=`;
     const contents = cmd[2]?.startsWith(prefix) ? [cmd[2], cmd[2].slice(prefix.length)] : null;
     if (contents) {
@@ -54,17 +53,18 @@ describe("markStalePrs", () => {
     );
     const stale = await markStalePrs({ repo: "acme/p", base: "main", mainVersion: "0.3.1", dir: "plugins/logbuy/" }, gh.run, () => {});
     expect(stale).toEqual([7]);
-    expect(gh.calls[0]!.at(-1)).toBe("number,headRefOid,changedFiles,files");
+    expect(gh.calls[0]!.at(-1)).toBe("number,headRefOid");
     expect(gh.calls.filter((c) => c[2]?.includes("/contents/")).map((c) => c[2])).toEqual([
       "repos/acme/p/contents/plugins/logbuy/.claude-plugin/plugin.json?ref=aaa",
+      "repos/acme/p/contents/plugins/logbuy/.claude-plugin/plugin.json?ref=bbb",
       "repos/acme/p/contents/plugins/logbuy/.claude-plugin/plugin.json?ref=ccc",
+      "repos/acme/p/contents/plugins/logbuy/.claude-plugin/plugin.json?ref=ddd",
     ]);
   });
 
   test("--dir . (a plugin at its repo's root) compares every PR by the root manifest", async () => {
     const gh = fakeGh([{ number: 7, headRefOid: "aaa", version: "0.1.0" }]);
     expect(await markStalePrs({ repo: "acme/p", base: "main", mainVersion: "0.1.0", dir: "." }, gh.run, () => {})).toEqual([7]);
-    expect(gh.calls[0]!.at(-1)).toBe("number,headRefOid,changedFiles,files");
   });
 
   test("a PR that changes only what is not released needs no bump; one that changes anything else does", async () => {
@@ -73,20 +73,28 @@ describe("markStalePrs", () => {
       { number: 8, headRefOid: "bbb", version: "0.1.0", files: ["tests/x.test.ts", "skills/a/cli/src/day.ts"] },
       { number: 9, headRefOid: "ccc", version: "0.1.0", files: [".github/workflows/release.yml"] },
       { number: 10, headRefOid: "ddd", version: "0.1.0", files: [".github/plugin/plugin.json"] },
-      { number: 11, headRefOid: "eee", version: "0.1.0", files: [], changedFiles: 0 },
+      { number: 11, headRefOid: "eee", version: "0.1.0", files: [] },
+      { number: 12, headRefOid: "fff", version: "0.1.0", files: ["scripts/day.ts", "skills/a/cli/src/day.ts"] }, // moved
+      { number: 13, headRefOid: "999", version: "0.1.0", files: ["scripts/versions.ts"] }, // the rule itself
     ]);
-    expect(await markStalePrs({ repo: "acme/p", base: "main", mainVersion: "0.1.0" }, gh.run, () => {})).toEqual([8, 9, 10, 11]);
+    expect(await markStalePrs({ repo: "acme/p", base: "main", mainVersion: "0.1.0" }, gh.run, () => {})).toEqual([8, 9, 10, 11, 12, 13]);
+    expect(gh.calls.find((c) => c[3]?.endsWith("/files"))).toEqual(["gh", "api", "--paginate", "repos/acme/p/pulls/7/files", "--jq", ".[] | .filename, (.previous_filename // empty)"]);
   });
 
-  test("a PR with more files than gh lists is compared, since one it does not list may need a bump", async () => {
-    const files = Array.from({ length: 100 }, (_, i) => `tests/${i}.test.ts`);
-    const gh = fakeGh([{ number: 7, headRefOid: "aaa", version: "0.1.0", files, changedFiles: 101 }]);
-    expect(await markStalePrs({ repo: "acme/p", base: "main", mainVersion: "0.1.0" }, gh.run, () => {})).toEqual([7]);
+  test("only a PR whose version is not above is asked for its files", async () => {
+    const gh = fakeGh([{ number: 7, headRefOid: "aaa", version: "0.2.0", files: ["skills/a/SKILL.md"] }]);
+    expect(await markStalePrs({ repo: "acme/p", base: "main", mainVersion: "0.1.0" }, gh.run, () => {})).toEqual([]);
+    expect(gh.calls.filter((c) => c[3]?.endsWith("/files"))).toEqual([]);
   });
 
-  test("in a shared repo the plugin's own tests/ needs no bump, and files outside the folder do not matter", async () => {
-    const gh = fakeGh([{ number: 7, headRefOid: "aaa", version: "0.1.0", files: ["plugins/p/tests/x.test.ts", "plugins/other/skills/x/SKILL.md"] }], "plugins/p/.claude-plugin/plugin.json");
-    expect(await markStalePrs({ repo: "acme/p", base: "main", mainVersion: "0.1.0", dir: "plugins/p" }, gh.run, () => {})).toEqual([]);
+  test("in a shared repo: the plugin's own tests/ and others' files need no bump, its release workflow does", async () => {
+    const gh = fakeGh([
+      { number: 7, headRefOid: "aaa", version: "0.1.0", files: ["plugins/p/tests/x.test.ts", "plugins/other/skills/x/SKILL.md", ".github/workflows/other-release.yml"] },
+      { number: 8, headRefOid: "bbb", version: "0.1.0", files: ["plugins/p/tests/x.test.ts", ".github/workflows/p-release.yml"] },
+      { number: 9, headRefOid: "ccc", version: "0.1.0", files: [".github/workflows/p-ci.yml"] },
+      { number: 10, headRefOid: "ddd", version: "0.1.0", files: ["plugins/p/tests/x.ts", "plugins/p/skills/a/cli/src/x.ts"] },
+    ], "plugins/p/.claude-plugin/plugin.json");
+    expect(await markStalePrs({ repo: "acme/p", base: "main", mainVersion: "0.1.0", dir: "plugins/p" }, gh.run, () => {})).toEqual([8, 10]);
   });
 
   test("no open PRs: nothing to do", async () => {

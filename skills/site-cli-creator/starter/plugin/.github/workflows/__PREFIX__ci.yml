@@ -81,3 +81,21 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bun scripts/stale-prs.ts --repo "$GITHUB_REPOSITORY" --base main --dir "$PLUGIN_DIR"
+
+  # Two pull requests, each green, may land a version of the runtime together that neither of them ran, and a new plugin's
+  # first push has no pull request.
+  browser-tests:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.3"
+      - name: Browser tests of the versions the push brought
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: bun scripts/browser-tests.ts "$BEFORE" .github/workflows/__PREFIX__ci.yml

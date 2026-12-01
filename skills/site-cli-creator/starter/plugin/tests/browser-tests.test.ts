@@ -101,7 +101,7 @@ test("an upgrade that leaves two versions runs each once", () => expect(changed(
 test("a changed workflow, which names Bun's version, runs each version once", () => {
   expect(pr((root) => write(root, { [CI]: "ci 2\n", ...skill("c", "2") }))).toEqual(["a", "c"]);
 });
-test("a skill with no browser test has nothing to run", () => expect(changed({ [X("d", "src/main.ts")]: "main\n" })).toEqual([]));
+test("a skill with no runtime has nothing to run", () => expect(changed({ [X("d", "src/main.ts")]: "main\n" })).toEqual([]));
 test("what main changed after the branch left it is not the branch's", () => {
   const root = mkdtempSync(join(tmpdir(), "browser-tests-"));
   roots.push(root);
@@ -141,4 +141,28 @@ test("a flag is a mistake, not a base: it runs none", () => {
   const p = Bun.spawnSync([process.execPath, join(import.meta.dir, "../scripts/browser-tests.ts"), "--help"], { stderr: "pipe" });
   expect(p.exitCode).toBe(2);
   expect(p.stderr.toString()).toStartWith("usage: bun scripts/browser-tests.ts");
+});
+const bare = (files: Record<string, string>) => {
+  const root = mkdtempSync(join(tmpdir(), "browser-tests-"));
+  roots.push(root);
+  git(root, "init", "-q", "-b", "main");
+  write(root, files);
+  commit(root);
+  return root;
+};
+test("what git cannot read is an error, never nothing to run", () => {
+  const root = bare(skill("a"));
+  const object = Bun.spawnSync(["git", "rev-parse", "HEAD:skills/a/cli/src"], { cwd: root }).stdout.toString().trim();
+  rmSync(join(root, ".git/objects", object.slice(0, 2), object.slice(2)));
+  expect(() => pending(root, "nope", CI)).toThrow("git");
+  const none = mkdtempSync(join(tmpdir(), "browser-tests-"));
+  roots.push(none);
+  expect(() => pending(none, "main", CI)).toThrow("git");
+});
+test("a runtime with no browser test is an error: the switch may have been renamed", () => {
+  const root = bare({ ...skill("a"), ...skill("b"), [X("b", "tests/browser.test.ts")]: "renamed\n" });
+  expect(() => pending(root, "nope", CI)).toThrow("skills/b");
+});
+test("the first push to main: each version once", () => {
+  expect(pending(bare({ ...skill("a"), ...skill("b"), ...skill("c", "2") }), "0".repeat(40), CI)).toEqual(["a", "c"]);
 });
