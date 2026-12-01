@@ -100,6 +100,8 @@ const html = (status: number, body: string, headers: Record<string, string> = {}
 const redirect = (status: 302 | 303, location: string, headers: Record<string, string> = {}) =>
   new Response(null, { status, headers: { location, ...headers } });
 
+const gqlError = (message: string, code: string): GraphQLError => ({ message, extensions: { code } });
+
 const failure = (status: number, code: string, message: string) => json(status, { error: { code, message } });
 
 function readCookies(req: Request): Record<string, string> {
@@ -187,7 +189,7 @@ export function startFixtureSite(opts: { port?: number; auth: Auth; control?: bo
     try {
       body = (await req.json()) as typeof body;
     } catch {
-      return json(400, { errors: [{ message: "Body must be JSON.", extensions: { code: "BAD_REQUEST" } }] });
+      return json(400, { errors: [gqlError("Body must be JSON.", "BAD_REQUEST")] });
     }
     const operationName = typeof body.operationName === "string" ? body.operationName : undefined;
     entry.operationName = operationName;
@@ -195,19 +197,19 @@ export function startFixtureSite(opts: { port?: number; auth: Auth; control?: bo
     const anon = auth === "login" && anonymous && !loggedIn(req);
     const blocked = gate(req, false, anon);
     if (blocked) return blocked;
-    if (anon) return json(200, { data: null, errors: [{ message: "Not found.", extensions: { code: "NOT_FOUND" } }] });
+    if (anon) return json(200, { data: null, errors: [gqlError("Not found.", "NOT_FOUND")] });
 
     const errors = (status: number, list: GraphQLError[]) => json(status, { errors: list });
-    if (typeof body.query !== "string") return errors(400, [{ message: "Missing query.", extensions: { code: "BAD_REQUEST" } }]);
+    if (typeof body.query !== "string") return errors(400, [gqlError("Missing query.", "BAD_REQUEST")]);
     let ops;
     try {
       ops = parse(body.query);
     } catch (e) {
-      if (e instanceof GraphQLFailure) return errors(400, [{ message: e.message, extensions: { code: e.code } }]);
+      if (e instanceof GraphQLFailure) return errors(400, [gqlError(e.message, e.code)]);
       throw e;
     }
     const op = operationName ? ops.find((o) => o.name === operationName) : ops.length === 1 ? ops[0] : undefined;
-    if (!op) return errors(400, [{ message: "Unknown operation.", extensions: { code: "GRAPHQL_VALIDATION_FAILED" } }]);
+    if (!op) return errors(400, [gqlError("Unknown operation.", "GRAPHQL_VALIDATION_FAILED")]);
 
     const schema = buildSchema({ withoutPrice: drift === "graphql-validation", noteArg: noteForm(drift).arg });
     const invalid = validate(schema, op);
@@ -218,9 +220,7 @@ export function startFixtureSite(opts: { port?: number; auth: Auth; control?: bo
     if (missing.length) return errors(400, missing);
     if (drift === "input-rejected" && op.variables.length) {
       const first = op.variables[0]!;
-      return errors(400, [
-        { message: `Variable "$${first.name}" got invalid value; Expected type "${first.type}".`, extensions: { code: "BAD_USER_INPUT" } },
-      ]);
+      return errors(400, [gqlError(`Variable "$${first.name}" got invalid value; Expected type "${first.type}".`, "BAD_USER_INPUT")]);
     }
 
     const result = await execute(schema, op, variables, { store, customerId: auth === "login" ? USER.customerId : null });
@@ -279,7 +279,7 @@ export function startFixtureSite(opts: { port?: number; auth: Auth; control?: bo
       if (signInBlocked) return html(200, loginPage("Log ind er midlertidigt lukket."));
       return url.searchParams.get("autologin") === "1" ? signedIn() : html(200, loginPage());
     }
-    if (route === "POST /u/flow/begin") return new Response(JSON.stringify({ ok: true }), { headers: { "content-type": "application/json" } });
+    if (route === "POST /u/flow/begin") return json(200, { ok: true });
     if (route === "POST /login") {
       if (signInBlocked) return html(503, loginPage("Log ind er midlertidigt lukket."));
       const form = await req.formData().catch(() => null);
@@ -287,6 +287,70 @@ export function startFixtureSite(opts: { port?: number; auth: Auth; control?: bo
       return ok ? signedIn() : html(401, loginPage("Forkert brugernavn eller adgangskode."));
     }
     return failure(404, "NOT_FOUND", "No such route.");
+  };
+
+  /**
+   * GET /notices, a server-rendered page: a browser's page load sends the session cookie and no bearer, so that is
+   * all it asks for (login); without a login it is public. Outages and the auth switch apply as to the APIs.
+   */
+  const notices = (req: Request, url: URL): Response => {
+    if (drift === "auth") return html(401, "<!doctype html><title>Log ind</title><p>Log ind for at se siden.");
+    if (drift === "server-error") return html(500, "<!doctype html><title>Fejl</title><p>Noget gik galt.");
+    if (drift === "rate-limit") return html(429, "<!doctype html><title>For mange</title><p>Prøv igen om lidt.");
+    if (auth === "login" && !sessionOf(req)) return redirect(302, `${loginUrl}/login`);
+    return html(200, noticesPage(NOTICES, url.searchParams.get("area"), drift === "html-layout" ? "moved" : "list"));
+  };
+
+  /** GET /auth/callback: trades the login host's one-time code for the site's session cookies. */
+  const authCallback = (url: URL): Response => {
+    const code = url.searchParams.get("code") ?? "";
+    const sid = codes.get(code);
+    codes.delete(code);
+    if (!sid || !sessions.has(sid)) return redirect(302, `${loginUrl}/login`);
+    const res = redirect(303, "/");
+    res.headers.append("set-cookie", `${SESSION_COOKIE}=${sid}; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400`);
+    // Readable by the frontend, which keys its cached token to this login session.
+    res.headers.append("set-cookie", `${HINT_COOKIE}=${randomId()}; Path=/; SameSite=Lax; Max-Age=86400`);
+    return res;
+  };
+
+  /**
+   * POST /oauth/token: JSON from the frontend, a form from an OAuth client: grant_type login_cookie (the login session's
+   * cookie) or refresh_token (a refresh token, rotated: each works once, with the client id).
+   */
+  const oauthToken = async (req: Request): Promise<Response> => {
+    const raw = await req.text();
+    let body: Record<string, unknown> = {};
+    try {
+      body = (req.headers.get("content-type") ?? "").includes("json") ? JSON.parse(raw) : Object.fromEntries(new URLSearchParams(raw));
+    } catch {}
+    let sid: string | undefined;
+    if (body.grant_type === "refresh_token") {
+      const old = String(body.refresh_token ?? "");
+      sid = refreshTokens.get(old);
+      if (!sid || body.client_id !== OAUTH_CLIENT_ID || !sessions.has(sid)) return json(400, { error: "invalid_grant" });
+      refreshTokens.delete(old);
+    } else {
+      sid = sessionOf(req);
+      if (!sid) return failure(401, "UNAUTHENTICATED", "No login session.");
+    }
+    const token = makeToken();
+    tokens.set(token, sid);
+    const refresh = randomId();
+    refreshTokens.set(refresh, sid);
+    return json(200, { access_token: token, refresh_token: refresh, token_type: "Bearer", expires_in: 3600 });
+  };
+
+  /** POST /api/session/post-login: the signed-in user's chain-root ids, for claims that match the token's. */
+  const postLogin = async (req: Request): Promise<Response> => {
+    if (!loggedIn(req)) return failure(401, "UNAUTHENTICATED", "Authentication required.");
+    const body = (await req.json().catch(() => null)) as { accountRef?: unknown; personRef?: unknown } | null;
+    if (body?.accountRef !== USER.accountRef || body?.personRef !== USER.personRef)
+      return failure(403, "FORBIDDEN", "Claims do not match the token.");
+    return json(200, {
+      personalInfo: { customerId: USER.customerId, cpr: USER.cpr, email: USER.email, phone: null },
+      segments: ["residential"],
+    });
   };
 
   const handleSite = async (req: Request, route: string, url: URL, entry: RequestLogEntry): Promise<Response> => {
@@ -307,64 +371,14 @@ export function startFixtureSite(opts: { port?: number; auth: Auth; control?: bo
     if (route === "GET /favicon.ico") return new Response(null, { status: 204 });
     if (route === "POST /graphql") return graphql(req, entry);
     if (req.method === "GET" && /^\/api\/invoices(\/[^/]+)?$/.test(url.pathname)) return invoices(req, url);
-    if (route === "GET /notices") {
-      // A server-rendered page: a browser's page load sends the session cookie and no bearer, so that is
-      // all it asks for (login); without a login it is public. Outages and the auth switch apply as to the APIs.
-      if (drift === "auth") return html(401, "<!doctype html><title>Log ind</title><p>Log ind for at se siden.");
-      if (drift === "server-error") return html(500, "<!doctype html><title>Fejl</title><p>Noget gik galt.");
-      if (drift === "rate-limit") return html(429, "<!doctype html><title>For mange</title><p>Prøv igen om lidt.");
-      if (auth === "login" && !sessionOf(req)) return redirect(302, `${loginUrl}/login`);
-      return html(200, noticesPage(NOTICES, url.searchParams.get("area"), drift === "html-layout" ? "moved" : "list"));
-    }
+    if (route === "GET /notices") return notices(req, url);
 
     if (auth === "login") {
       // Who is signed in, as a frontend asks on load: 401 without a session, also under serveAnonymous.
       if (route === "GET /api/me") return loggedIn(req) ? json(200, { signedIn: true }) : failure(401, "UNAUTHENTICATED", "Authentication required.");
-      if (route === "GET /auth/callback") {
-        const code = url.searchParams.get("code") ?? "";
-        const sid = codes.get(code);
-        codes.delete(code);
-        if (!sid || !sessions.has(sid)) return redirect(302, `${loginUrl}/login`);
-        const res = redirect(303, "/");
-        res.headers.append("set-cookie", `${SESSION_COOKIE}=${sid}; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400`);
-        // Readable by the frontend, which keys its cached token to this login session.
-        res.headers.append("set-cookie", `${HINT_COOKIE}=${randomId()}; Path=/; SameSite=Lax; Max-Age=86400`);
-        return res;
-      }
-      if (route === "POST /oauth/token") {
-        // JSON from the frontend, a form from an OAuth client: grant_type login_cookie (the login session's
-        // cookie) or refresh_token (a refresh token, rotated: each works once, with the client id).
-        const raw = await req.text();
-        let body: Record<string, unknown> = {};
-        try {
-          body = (req.headers.get("content-type") ?? "").includes("json") ? JSON.parse(raw) : Object.fromEntries(new URLSearchParams(raw));
-        } catch {}
-        let sid: string | undefined;
-        if (body.grant_type === "refresh_token") {
-          const old = String(body.refresh_token ?? "");
-          sid = refreshTokens.get(old);
-          if (!sid || body.client_id !== OAUTH_CLIENT_ID || !sessions.has(sid)) return json(400, { error: "invalid_grant" });
-          refreshTokens.delete(old);
-        } else {
-          sid = sessionOf(req);
-          if (!sid) return failure(401, "UNAUTHENTICATED", "No login session.");
-        }
-        const token = makeToken();
-        tokens.set(token, sid);
-        const refresh = randomId();
-        refreshTokens.set(refresh, sid);
-        return json(200, { access_token: token, refresh_token: refresh, token_type: "Bearer", expires_in: 3600 });
-      }
-      if (route === "POST /api/session/post-login") {
-        if (!loggedIn(req)) return failure(401, "UNAUTHENTICATED", "Authentication required.");
-        const body = (await req.json().catch(() => null)) as { accountRef?: unknown; personRef?: unknown } | null;
-        if (body?.accountRef !== USER.accountRef || body?.personRef !== USER.personRef)
-          return failure(403, "FORBIDDEN", "Claims do not match the token.");
-        return json(200, {
-          personalInfo: { customerId: USER.customerId, cpr: USER.cpr, email: USER.email, phone: null },
-          segments: ["residential"],
-        });
-      }
+      if (route === "GET /auth/callback") return authCallback(url);
+      if (route === "POST /oauth/token") return oauthToken(req);
+      if (route === "POST /api/session/post-login") return postLogin(req);
     }
     return failure(404, "NOT_FOUND", "No such route.");
   };
