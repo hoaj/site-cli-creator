@@ -7,7 +7,7 @@
 // each MCP tool call, the Client around a sign-in).
 import type { BrowserContext, Page, Response as PlaywrightResponse } from "playwright-core";
 import { Failure } from "./envelope";
-import { closeContext, launchInMemory } from "./login";
+import { closeContext, launchInMemory } from "./chrome-context";
 import { effectiveOrigin, isTest, onSiteDomain, siteDomain, type Env, type Fetch, type Site } from "./site";
 
 /** `cookies()`: what Chrome holds for the origin, by name, the tab opened first (SiteCtx.cookies). */

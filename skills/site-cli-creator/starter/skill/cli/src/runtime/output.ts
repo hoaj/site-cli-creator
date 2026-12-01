@@ -4,7 +4,8 @@
 import { z } from "zod";
 import type { Command } from "./command";
 import { ContractError, Failure } from "./envelope";
-import { driftFingerprint, unwrap, zodDiff } from "./fingerprint";
+import { driftFingerprint, zodDiff } from "./fingerprint";
+import { unwrap } from "./zod-schema";
 
 type Names = { plugin: string; skill: string };
 

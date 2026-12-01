@@ -4,7 +4,7 @@ import type { Command } from "./command";
 import { EXIT, nextStep, type Kind } from "./envelope";
 import { neverList } from "./never";
 import { outputShape } from "./output";
-import { unwrap } from "./fingerprint";
+import { unwrap } from "./zod-schema";
 import type { Site } from "./site";
 
 export type FlagType = "boolean" | "string" | "number" | "enum";
