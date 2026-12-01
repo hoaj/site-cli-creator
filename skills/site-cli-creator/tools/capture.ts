@@ -16,6 +16,7 @@ import type { BrowserContext, Page, Request } from "playwright-core";
 import { parseFlags, requireKebab } from "./lib/args";
 import { captureHints } from "./lib/capture-hints";
 import { writeJson } from "./lib/manifests";
+import { slugHint } from "./lib/linked-slugs";
 import { EXPLORE, markers, shapeFileNames, type CaptureEntry } from "./lib/operation-shape";
 import { fail, firstLine, progress, runTool } from "./lib/output";
 import { toolCommand } from "./lib/paths";
@@ -540,7 +541,7 @@ await runTool(async () => {
   const index = {
     task,
     ...(explore ? { explore: true } : {}),
-    startPath: recorder.redactValues(redactPath(new URL(startUrl).pathname)),
+    startPath: recorder.redactValues(redactPath(new URL(startUrl).pathname), true),
     write: options.write,
     ...(recorder.wrote ? { wrote: recorder.wrote } : {}),
     ...(signInHosts.length ? { loginHosts: signInHosts } : {}),
@@ -557,7 +558,7 @@ await runTool(async () => {
     writeOp: options.writeOp,
     wrote: recorder.wrote,
     operations,
-    files,
+    slugs: slugHint(operations, files, (s) => recorder.isListedSlug(s)),
     loginHosts,
     signInHosts,
     suspects,

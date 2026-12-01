@@ -180,7 +180,7 @@ describe("checkSkill", () => {
 
   test("a login skill without its secret is skipped before anything is installed", () => {
     calls.length = 0;
-    expect(checkSkill(SKILL, {}, exec({})).result).toBe("no-session");
+    expect(checkSkill(SKILL, {}, exec({}), {}).result).toBe("no-session");
     expect(calls).toEqual([]);
   });
 

@@ -44,6 +44,13 @@ const SAFE_TYPE = /^[a-z0-9.+/-]{1,40}$/i;
 
 const CHROME_TAGS = new Set(["nav", "header", "footer", "aside"]);
 const CHROME_CLASS = /(?:^|[-_])(?:menu|nav|navbar|navigation|breadcrumbs?|footer|header|pager|pagination)(?:$|[-_])/i;
+/** What is chrome even inside the content: a list item or an article may have a header and a footer of its own. */
+const MENU_CLASS = /(?:^|[-_])(?:menu|nav|navbar|navigation|breadcrumbs?|pager|pagination)(?:$|[-_])/i;
+
+/** A menu, a breadcrumb or a pager, by tag or by a class that names one. */
+export function isMenuElement(tag: string, classes: string[] = []): boolean {
+  return tag === "nav" || (tag !== "html" && tag !== "body" && classes.some((c) => MENU_CLASS.test(c)));
+}
 
 /**
  * The site's own chrome: navigation, header and footer, by tag or by a class that names one. Never `html` or `body`,

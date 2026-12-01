@@ -802,17 +802,21 @@ describe("HTML outlines (#102)", () => {
         const p = r.plan(req({ url: `${origin}${path}`, resourceType: isJson ? "xhr" : "document", page: `${origin}${path}` }))!;
         r.record(p, { response: { status: 200, headers: { "content-type": isJson ? "application/json" : "text/html" }, body: Buffer.from(body) } });
       }
-      return { r, ops: r.operations(), all: JSON.stringify(r.operations()) + shapeFileNames(r.operations(), "www.shop.example").join() };
+      const files = shapeFileNames(r.operations(), "www.shop.example");
+      return { r, ops: r.operations(), hint: slugHint(r.operations(), files, (s) => r.isListedSlug(s)), all: JSON.stringify(r.operations()) + shapeFileNames(r.operations(), "www.shop.example").join() };
     };
     const detail = "<main><h1>x</h1></main>";
 
-    test("becomes :id in the Operation, the path, its pages, the file name and an API call that carries it", () => {
+    test("becomes :id in the page load's Operation, path, pages and file name; a call that carries it is named in the hint", () => {
       const slugs = TITLES.slice(0, 3);
-      const { r, ops, all } = captured([["/kalender", list(slugs.map((s) => `kalender/${s}/`))], [`/kalender/${slugs[0]}/`, detail], [`/kalender/${slugs[1]}/billetter`, detail], [`/api/events/${slugs[1]}`, "{}"]]);
-      expect(ops.map((o) => o.operation)).toEqual(["GET /kalender", "GET /kalender/:id/", "GET /kalender/:id/billetter", "GET /api/events/:id"]);
+      const { r, ops, all } = captured([["/kalender", list(slugs.map((s) => `kalender/${s}/`))], [`/kalender/${slugs[0]}/`, detail], [`/kalender/${slugs[1]}/billetter`, detail]]);
+      expect(ops.map((o) => o.operation)).toEqual(["GET /kalender", "GET /kalender/:id/", "GET /kalender/:id/billetter"]);
       for (const s of slugs) expect(all).not.toContain(s);
-      expect(r.redactValues(`/kalender/${slugs[2]}`)).toBe("/kalender/:id");
-      expect(r.redactValues(`/${slugs[2]}`)).toBe("/:id");
+      expect(r.redactValues(`/kalender/${slugs[2]}`, true)).toBe("/kalender/:id");
+      expect(r.redactValues(`/${slugs[2]}`, true)).toBe("/:id");
+      const call = captured([["/kalender", list(slugs.map((s) => `kalender/${s}`))], [`/api/events/${slugs[1]}`, "{}"]]);
+      expect(call.ops.map((o) => o.operation)).toEqual(["GET /kalender", `GET /api/events/${slugs[1]}`]);
+      expect(call.hint).toContain(`GET /api/events/${slugs[1]} (GET-api-events-${slugs[1]}.shape.json)`);
     });
 
     test("a link may be absolute, relative to <base>, percent-encoded, or in HTML inside JSON", () => {
@@ -837,27 +841,55 @@ describe("HTML outlines (#102)", () => {
       expect(captured([["/", list(TITLES.slice(0, 2).map((s) => `/info/${s}`))], [`/info/${TITLES[0]}`, detail]]).ops.map((o) => o.operation)).toContain(`GET /info/${TITLES[0]}`);
     });
 
+    test("two API methods named like linked help pages stay two Operations (review)", () => {
+      const help = ["skift-dit-abonnement", "opsig-dit-abonnement", "flyt-dit-abonnement"];
+      const r = new CaptureRecorder({ origin, allowWrite: true, writeOp: "POST /api/opsig-dit-abonnement" });
+      const page = r.plan(req({ url: `${origin}/hjaelp`, resourceType: "document" }))!;
+      r.record(page, { response: { status: 200, headers: { "content-type": "text/html" }, body: Buffer.from(list(help.map((s) => `/hjaelp/${s}`))) } });
+      for (const s of help.slice(0, 2)) {
+        const post = r.plan(req({ url: `${origin}/api/${s}`, method: "POST", resourceType: "fetch" }))!;
+        r.record(post, { aborted: r.shouldAbort(post) });
+      }
+      expect(r.operations().map((o) => o.operation)).toEqual(["GET /hjaelp", "POST /api/skift-dit-abonnement", "POST /api/opsig-dit-abonnement"]);
+      expect(r.wrote).toBe("POST /api/opsig-dit-abonnement");
+    });
+
+    test("a list item's own header is content, a menu inside the content is not (review)", () => {
+      const slugs = TITLES.slice(0, 3);
+      const cards = (html: (s: string) => string) => captured([["/k", `<body><main>${slugs.map(html).join("")}</main></body>`], [`/k/${slugs[0]}`, detail]]).ops.map((o) => o.operation);
+      expect(cards((s) => `<article><header class="entry-header"><h2><a href="/k/${s}">x</a></h2></header></article>`)).toContain("GET /k/:id");
+      expect(cards((s) => `<div class="card"><div class="card-header"><a href="/k/${s}">x</a></div></div>`)).toContain("GET /k/:id");
+      expect(cards((s) => `<a class="nav-link" href="/k/${s}">x</a>`)).toContain(`GET /k/${slugs[0]}`);
+      expect(cards((s) => `<ul class="menu"><li><a href="/k/${s}">x</a></li></ul>`)).toContain(`GET /k/${slugs[0]}`);
+    });
+
+    test("a page nested thousands deep is read like any other (review)", () => {
+      const r = new CaptureRecorder({ origin });
+      const p = r.plan(req({ url: `${origin}/deep`, resourceType: "document" }))!;
+      r.record(p, { response: { status: 200, headers: { "content-type": "text/html" }, body: Buffer.from("<div>".repeat(30_000)) } });
+      expect(r.operations()).toHaveLength(1);
+    });
+
     test("wrote and blockedElsewhere are redacted like the Operations they name", () => {
       const r = new CaptureRecorder({ origin, allowWrite: true });
-      const page = r.plan(req({ url: `${origin}/kalender`, resourceType: "document" }))!;
-      r.record(page, { response: { status: 200, headers: { "content-type": "text/html" }, body: Buffer.from(list(TITLES.slice(0, 3).map((s) => `/kalender/${s}`))) } });
+      const me = r.plan(req({ url: `${origin}/api/me` }))!;
+      r.record(me, { response: { status: 200, headers: { "content-type": "application/json" }, body: json({ username: "mette-larsen" }) } });
       r.noteGesture();
-      const post = r.plan(req({ url: `${origin}/api/events/${TITLES[0]}/like`, method: "POST", resourceType: "fetch" }))!;
+      const post = r.plan(req({ url: `${origin}/api/users/mette-larsen/follow`, method: "POST" }))!;
       expect(r.shouldAbort(post)).toBe(false);
-      r.record(post, { response: { status: 200, headers: { "content-type": "application/json" }, body: json({ ok: true }) } });
-      r.allowElsewhere({ method: "POST", url: `https://cart.example.net/add/${TITLES[0]}`, resourceType: "fetch" });
-      expect(r.wrote).toBe("POST /api/events/:id/like");
+      r.record(post, {});
+      r.allowElsewhere({ method: "POST", url: "https://cart.example.net/add/mette-larsen", resourceType: "fetch" });
+      expect(r.wrote).toBe("POST /api/users/:id/follow");
       expect(r.operations().map((o) => o.operation)).toContain(r.wrote!);
       expect(r.blockedElsewhere).toEqual(["POST cart.example.net/add/:id"]);
     });
 
-    test("what may still be one is named in a hint, with every place that holds it", () => {
-      const { ops } = captured([["/kalender", detail], [`/kalender/${TITLES[0]}`, detail], ["/mine-regninger", detail], ["/api/get-my-plan", "{}"]]);
-      expect(slugHint(ops, ["a.json", "b.json", "c.json", "d.json"])).toContain(`GET /kalender/${TITLES[0]}`);
-      expect(slugHint(ops, ["a.json", "b.json", "c.json", "d.json"])).toContain("b.json");
+    test("a page load that may still hold one is named in a hint, with every place that holds it", () => {
+      const { hint } = captured([["/kalender", detail], [`/kalender/${TITLES[0]}`, detail], ["/mine-regninger", detail], ["/api/get-my-plan", "{}"]]);
+      for (const s of [`GET /kalender/${TITLES[0]} (GET-kalender-${TITLES[0]}.shape.json)`, "startPath", "wrote", "pages", "grep -r"]) expect(hint).toContain(s);
       // A two-word route and an API's method name are left alone.
-      expect(slugHint(ops, ["a.json", "b.json", "c.json", "d.json"])).not.toMatch(/mine-regninger|get-my-plan/);
-      expect(slugHint(captured([["/kalender", detail]]).ops, ["a.json"])).toBeUndefined();
+      expect(hint).not.toMatch(/mine-regninger|get-my-plan/);
+      expect(captured([["/kalender", detail]]).hint).toBeUndefined();
     });
   });
 

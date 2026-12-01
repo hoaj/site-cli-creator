@@ -494,23 +494,28 @@ export class CaptureRecorder {
 
   /**
    * A redacted path with every segment that matches a value seen in this Capture replaced by
-   * `:id`: a username or a search term the page also sent or received (`/users/jens.hansen`), or
-   * the slug of a page in a list the Capture saw (linked-slugs.ts).
+   * `:id`: a username or a search term the page also sent or received (`/users/jens.hansen`). In a
+   * page's path also the slug of a page in a list the Capture saw (linked-slugs.ts).
    */
-  redactValues(path: string): string {
+  redactValues(path: string, page = false): string {
     return path
       .split("/")
       .map((seg) => {
         if (!seg || seg.startsWith(":")) return seg;
         const decoded = safeDecode(seg);
         if (decoded.length < 3) return seg;
-        if (this.linked.has(decoded)) return ":id";
+        if (page && this.linked.has(decoded)) return ":id";
         // A whole value (`jens.hansen`), or a capitalised word inside one (`Vesterbrogade` from "Vesterbrogade 1").
         if (this.values.has(decoded)) return ":id";
         if (/[A-Z]/.test(decoded) && this.valueWords.has(decoded)) return ":id";
         return seg;
       })
       .join("/");
+  }
+
+  /** Whether a path segment (decoded) is the slug of a page in a list the Capture saw. */
+  isListedSlug(segment: string): boolean {
+    return this.linked.has(segment);
   }
 
   /** The write that went through with --write, named as its Operation is. */
@@ -530,9 +535,9 @@ export class CaptureRecorder {
     for (const [key, { first, shape }] of this.ops) {
       let k = key;
       let s = shape;
-      if (shape.pages) s = { ...s, pages: [...new Set(shape.pages.map((p) => this.redactValues(p)))] };
+      if (shape.pages) s = { ...s, pages: [...new Set(shape.pages.map((p) => this.redactValues(p, true)))] };
       if (shape.kind === "rest") {
-        const path = this.redactValues(shape.path);
+        const path = this.redactValues(shape.path, shape.navigation);
         if (path !== shape.path) {
           s = { ...s, path, operation: `${shape.method} ${path}` };
           k = `rest ${shape.host} ${shape.method} ${path}`;
