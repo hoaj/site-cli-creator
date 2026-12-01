@@ -91,9 +91,8 @@ export function addSkillToManifests(pluginDir: string, skill: string): string[] 
   return changed;
 }
 
-/** A plugin's entry in a shared repo's marketplace file (`new --into`), in that file's format. */
-export function marketplaceEntry(kind: keyof typeof MARKETPLACES, info: PluginInfo): Record<string, unknown> {
-  const path = `./${info.pluginDir}`;
+/** A marketplace file's entry for the plugin at `path`, in that file's format. */
+function listing(kind: keyof typeof MARKETPLACES, info: PluginInfo, path: string): Record<string, unknown> {
   if (kind === "codex") {
     return {
       name: info.plugin,
@@ -103,6 +102,11 @@ export function marketplaceEntry(kind: keyof typeof MARKETPLACES, info: PluginIn
     };
   }
   return { name: info.plugin, source: path, description: info.description };
+}
+
+/** A plugin's entry in a shared repo's marketplace file (`new --into`). */
+export function marketplaceEntry(kind: keyof typeof MARKETPLACES, info: PluginInfo): Record<string, unknown> {
+  return listing(kind, info, `./${info.pluginDir}`);
 }
 
 /**
@@ -157,27 +161,20 @@ export function appendPluginEntry(text: string, entry: Record<string, unknown>):
  * script and version-sync test own every version pin, and a marketplace needs none.
  */
 export function buildMarketplaces(info: PluginInfo): Record<keyof typeof MARKETPLACES, Record<string, unknown>> {
-  const listing = {
+  const marketplace = {
     name: info.plugin,
     owner: { name: info.maintainer },
     metadata: { description: info.description },
-    plugins: [{ name: info.plugin, source: "./", description: info.description }],
+    plugins: [listing("claude", info, "./")],
   };
   return {
-    claude: listing,
-    cursor: listing,
-    copilot: listing,
+    claude: marketplace,
+    cursor: marketplace,
+    copilot: marketplace,
     codex: {
       name: info.plugin,
       interface: { displayName: info.plugin },
-      plugins: [
-        {
-          name: info.plugin,
-          source: { source: "local", path: "./" },
-          policy: { installation: "AVAILABLE", authentication: "ON_INSTALL" },
-          category: "Productivity",
-        },
-      ],
+      plugins: [listing("codex", info, "./")],
     },
   };
 }
