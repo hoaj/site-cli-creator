@@ -200,13 +200,26 @@ export function render(doc: unknown): string {
 }
 
 /**
- * Writes the run's one stdout document and exits with its code. The write is awaited:
- * process.stdout.write + process.exit cuts piped output at 64 KB. A reader that closed the
+ * Writes text to stdout; resolves once all of it is written, rejects when the reader closed the pipe. Not
+ * Bun.write(Bun.stdout, …): on a pipe that is non-blocking (loading Playwright makes it so) Bun 1.4.3 starts over
+ * when the pipe is full, so the first 64 KB print twice. Not process.stdout.write without waiting either: process.exit
+ * then cuts the output at 64 KB.
+ */
+export function writeStdout(text: string): Promise<void> {
+  // A closed pipe also emits "error", which ends the process with a stack trace when nothing listens.
+  if (process.stdout.listenerCount("error") === 0) process.stdout.on("error", () => {});
+  return new Promise((resolve, reject) => {
+    process.stdout.write(text, (e) => (e ? reject(e) : resolve()));
+  });
+}
+
+/**
+ * Writes the run's one stdout document and exits with its code. A reader that closed the
  * pipe early (EPIPE) must not turn into a crash.
  */
 export async function emit(doc: unknown, code: number = EXIT.ok): Promise<never> {
   try {
-    await Bun.write(Bun.stdout, render(doc));
+    await writeStdout(render(doc));
   } catch {}
   process.exit(code);
 }

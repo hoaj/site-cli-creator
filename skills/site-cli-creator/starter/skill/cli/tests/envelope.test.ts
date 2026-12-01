@@ -150,6 +150,31 @@ describe("as a process", () => {
     expect(oneDocument(stdout)).toHaveLength(20000);
   });
 
+  // Between one pipe buffer and Bun.write's threshold for another code path, it wrote the first 64 KB twice
+  // (hoaj/cph-activities#99). A shell's pipe: Bun.spawn's "pipe" is a socket with a larger buffer.
+  test("a result somewhat above a pipe's 64 KB prints once, also when the pipe is non-blocking", async () => {
+    for (const rows of ["900", "1500", "2800"]) {
+      const proc = Bun.spawn(["bash", "-o", "pipefail", "-c", '"$@" | cat', "bash", process.execPath, join(import.meta.dir, "fixtures", "cli.ts"), "big", "list", "--rows", rows], {
+        env: { ...process.env, SITE_CLI_HOME: home.dir },
+        stdout: "pipe",
+        stderr: "ignore",
+      });
+      const stdout = await new Response(proc.stdout).text();
+      expect(await proc.exited).toBe(0);
+      expect(stdout.length).toBeGreaterThan(65_536);
+      expect(oneDocument(stdout)).toHaveLength(Number(rows));
+    }
+  });
+
+  test("a reader that closed the pipe does not change the exit code", async () => {
+    const script = `import { emit } from ${JSON.stringify(join(import.meta.dir, "../src/runtime/envelope"))}; void process.stdout; await Bun.sleep(300); await emit({ pad: "x".repeat(2_000_000) }, 3);`;
+    for (const reader of ["true", "head -c 10 >/dev/null"]) {
+      const proc = Bun.spawn(["bash", "-o", "pipefail", "-c", `"$@" | ${reader}`, "bash", process.execPath, "-e", script], { stdout: "ignore", stderr: "pipe" });
+      expect(await new Response(proc.stderr).text()).toBe("");
+      expect(await proc.exited).toBe(3);
+    }
+  });
+
   test("SITE_CLI_ORIGIN is ignored without SITE_CLI_TEST=1", async () => {
     const proc = Bun.spawn([process.execPath, join(import.meta.dir, "fixtures", "cli.ts"), "products", "show"], {
       env: { ...process.env, SITE_CLI_TEST: "", SITE_CLI_ORIGIN: server.url.origin, SITE_CLI_HOME: home.dir },
