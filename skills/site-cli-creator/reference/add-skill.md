@@ -91,4 +91,4 @@ git add -A && git commit -m "add-skill: <skill>" && git push -u origin HEAD
 gh pr create --title "add-skill: <skill>" --body "<Tasks, Operations, check result>"
 ```
 
-The maintainer merges. For a plugin in its own repo, an `auth: login` skill with the daily check on and no CI session yet: tell the maintainer it is skipped until its session is stored as a secret (the README's "Daily drift check").
+Review and merge it: [merge.md](merge.md). For a plugin in its own repo, an `auth: login` skill with the daily check on and no CI session yet: tell the maintainer it is skipped until its session is stored as a secret (the README's "Daily drift check").

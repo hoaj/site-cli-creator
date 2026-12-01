@@ -1,0 +1,36 @@
+# Review and merge
+
+Every mode that opens a PR ends here. Whoever runs the mode reviews and merges the PR: it is never left for the maintainer, whatever the mode or label. Run every command in `<plugin>`, on the PR's branch.
+
+Done when the PR is merged and its release is published, or you stopped at one of the two stops below and told the maintainer why.
+
+## 1. Wait for green
+
+```sh
+gh pr checks <pr> --watch --fail-fast
+```
+
+"no checks reported" right after a push means CI has not started: wait and run it again. Checks that run only for changed paths (a shared repo's `<plugin>-ci.yml`) always run here, since every PR changes the plugin's version.
+
+**When a check fails:** read the log (`gh run view <run> --log-failed`), fix the cause on the branch, push, and go back to the top of this step. A failure before any test ran (a runner, a download) may be rerun once: `gh run rerun <run> --failed`. Once it is green, review again (step 2), because the fix is code nobody has reviewed. Fix a test only when the test is wrong, never to get past it.
+
+## 2. Review
+
+Review the PR's whole diff (`gh pr diff <pr>`) for correctness, against the issue or card it implements: with your agent's code review when it has one, else with a fresh subagent that gets the diff and the issue but not your reasoning, else by rereading it yourself. Say in the final report which of the three it was.
+
+Fix every finding that holds up, with a red test first for a bug, push, and go back to step 1. When that run is green at once, go on to step 3: fixes to findings are not reviewed again. When it fails, step 1's rule applies: fix, then review again.
+
+**Stop and ask the maintainer** when a finding holds up, you can't fix it in this PR, and it is critical: an unwanted or repeated write, wrong data in a command's output, leaked personal data, a security hole, or a broken sign-in, CI, release or install. File any other finding you leave open as an issue in the plugin's repo.
+
+## 3. Merge
+
+**Stop and ask the maintainer first** when the mode left a decision to them that they have not made: a major change (a renamed or removed command or output field, a changed type), a loosened `output` schema, or a file an `upgrade` lists under "Left for the maintainer". The answer settles the decision; the merge is still yours.
+
+```sh
+git fetch origin && bun run version-check origin/main
+gh pr merge <pr> --squash --delete-branch --match-head-commit "$(git rev-parse HEAD)"
+```
+
+Merge only when `version-check` exits 0. A green check can be stale: it compared the version with `main` as it was when the PR was pushed. The local `version-check` against a fresh `origin/main` catches a release that landed since, and every push to `main` marks open PRs whose version is no longer above it with a failing `version above main` status. When either fails, another release landed first: `git fetch origin && git rebase origin/main`, resolve the version files to `main`'s, `bun run bump <the mode's level>`, push with `--force-with-lease`, and go back to step 1. Review the rebase (step 2) only when you resolved a conflict by hand outside the version files.
+
+After the merge, `release.yml` (`<plugin>-release.yml` at the root of a shared repo) publishes `vX.Y.Z` (`<plugin>-vX.Y.Z`) and labels the issues the PR fixed `fixed-in:` plus that tag. Confirm with `gh run watch` and tell the user the version and what the review found.

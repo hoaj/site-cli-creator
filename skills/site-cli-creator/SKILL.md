@@ -26,11 +26,11 @@ Run these before any mode. Stop at the first failure and tell the user the fix. 
 
 | Mode | Trigger | Read first | Version bump | PR |
 |---|---|---|---|---|
-| `new` | a new site and no plugin yet, in its own repo (`--dir`) or `plugins/<plugin>` of a shared marketplace repo (`--into`) | [reference/new.md](reference/new.md) | none: starts at `0.1.0` | own repo: none, first push to `main` releases `v0.1.0`; shared repo: maintainer merges, releases `<plugin>-v0.1.0` |
-| `add-skill` | another site or another login in an existing plugin | [reference/add-skill.md](reference/add-skill.md) | minor | maintainer merges |
-| `add-task` | a `feature` issue, or the maintainer wants a new Task | [reference/add-task.md](reference/add-task.md) | minor | maintainer merges |
-| `fix` | an issue titled with a Fingerprint (Drift) or `bug: <key>` | [reference/fix.md](reference/fix.md) | patch | Drift: merge when checks are green; bug: maintainer merges |
-| `upgrade` | the plugin's `generated.json` `generatedWith` is older than this generator, or the maintainer wants a later Starter code fix or feature | [reference/upgrade.md](reference/upgrade.md) | minor | maintainer merges |
+| `new` | a new site and no plugin yet, in its own repo (`--dir`) or `plugins/<plugin>` of a shared marketplace repo (`--into`) | [reference/new.md](reference/new.md) | none: starts at `0.1.0` | own repo: none, first push to `main` releases `v0.1.0`; shared repo: review and merge, releases `<plugin>-v0.1.0` |
+| `add-skill` | another site or another login in an existing plugin | [reference/add-skill.md](reference/add-skill.md) | minor | review and merge |
+| `add-task` | a `feature` issue, or the maintainer wants a new Task | [reference/add-task.md](reference/add-task.md) | minor | review and merge |
+| `fix` | an issue titled with a Fingerprint (Drift) or `bug: <key>` | [reference/fix.md](reference/fix.md) | patch | review and merge |
+| `upgrade` | the plugin's `generated.json` `generatedWith` is older than this generator, or the maintainer wants a later Starter code fix or feature | [reference/upgrade.md](reference/upgrade.md) | minor | review and merge |
 
 `new` runs `add-skill` for the first CLI skill, and `add-skill` runs `add-task` for each Task, all inside the one mode's change and its one bump. Before writing any Operation, command or `site.ts`, read [reference/contracts.md](reference/contracts.md).
 
@@ -104,15 +104,15 @@ Every mode that opens a PR bumps in that PR with `bun run bump`: `fix` patch, `a
 
 ## Fix mode
 
-- Drift: re-capture only the affected Task first (the Capture signs in), then `login --from-profile ~/.site-cli-creator/profile` (or the `--profile` you gave `capture.ts`) so the maintainer signs in once, correct the Contract, `check --writes`, patch bump, PR, merge when checks are green and the PR's version is still above `main`'s.
-- The maintainer's account can't reach the Task: correct the Contract from the issue's diff (field path and type), label the PR `unverified`, leave it for the maintainer to merge, and after the release ask the reporter on the issue to run `check --op <name>`.
+- Drift: re-capture only the affected Task first (the Capture signs in), then `login --from-profile ~/.site-cli-creator/profile` (or the `--profile` you gave `capture.ts`) so the maintainer signs in once, correct the Contract, `check --writes`, patch bump, PR, review and merge.
+- The maintainer's account can't reach the Task: correct the Contract from the issue's diff (field path and type), label the PR `unverified`, and after the release ask the reporter on the issue to run `check --op <name>`.
 - Bug: fix it in the plugin's own code and add a test that fails without the fix. If the code came from the Starter code, offer the user an issue through `site-cli-creator-feedback` so new plugins get the fix.
 - `add-task` for a Task the maintainer's account can't perform: close the issue with an explanation and the label `needs-account`.
 
 ## Pull requests
 
 - Branch `<mode>/<short-slug>`; title `<mode>: <what changed>`; body lists Tasks, Operations and Contracts touched, the `check` result, and `Fixes #<n>` for every issue it resolves (the release labels those issues `fixed-in:vX.Y.Z`, `fixed-in:<plugin>-vX.Y.Z` in a shared repo).
-- Merge automatically only a Drift `fix` without `unverified`, and only after `gh pr checks <n> --watch --fail-fast` and a fresh `bun run version-check origin/main` both pass: then `gh pr merge <n> --squash --delete-branch` (details in [reference/fix.md](reference/fix.md)). Everything else waits for the maintainer.
+- Review and merge every PR you open yourself: wait for green, fix what your review finds, merge. When the pipeline fails, fix it and review again before merging. Steps and the two cases that stop for the maintainer's answer: [reference/merge.md](reference/merge.md).
 - A generator problem (a tool fails, this guidance misleads, Starter code is wrong): offer `site-cli-creator-feedback`.
 
 ## Maintainer handover

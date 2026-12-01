@@ -85,5 +85,5 @@ For a repo that already holds other plugins and one marketplace at its root (at 
    cd <clone> && git add -A && git commit -m "new: <plugin> 0.1.0" && git push -u origin HEAD
    gh pr create --repo <owner/name> --title "new: <plugin> 0.1.0" --body "<Tasks, check result>"
    ```
-   `<plugin>-ci.yml` runs on the PR; the maintainer merges. The merge starts `<plugin>-release.yml`, which publishes `<plugin>-v0.1.0` (never marked the repo's "Latest" release). Watch it as in step 5.
+   `<plugin>-ci.yml` runs on the PR. Review and merge it: [merge.md](merge.md). The merge starts `<plugin>-release.yml`, which publishes `<plugin>-v0.1.0` (never marked the repo's "Latest" release). Watch it as in step 5.
 6. **Hand over** as in step 6. The plugin's issues are the ones labelled `<plugin>`: `gh issue list --repo <owner/name> --label <plugin>`.

@@ -30,10 +30,10 @@ describe("manifests", () => {
   const paths = [".claude-plugin/plugin.json", ".cursor-plugin/plugin.json", ".github/plugin/plugin.json"];
   const manifests = paths.map((p) => JSON.parse(read(join(PLUGIN, p))));
 
-  test("version 0.27.0, both skills exist", () => {
+  test("version 0.28.0, both skills exist", () => {
     manifests.forEach((m) => {
       expect(m.name).toBe("site-cli-creator");
-      expect(m.version).toBe("0.27.0");
+      expect(m.version).toBe("0.28.0");
       expect(m.skills).toEqual(["./skills/site-cli-creator", "./skills/site-cli-creator-feedback"]);
       for (const s of m.skills) expect(existsSync(join(PLUGIN, s, "SKILL.md"))).toBe(true);
     });
@@ -89,8 +89,8 @@ describe("skills", () => {
   test("generator SKILL.md stays short and every linked reference exists", () => {
     const md = read(skills.generator);
     expect(md.split("\n").length).toBeLessThanOrEqual(150);
-    for (const f of ["new", "add-skill", "add-task", "fix", "upgrade", "contracts"]) expect(md).toContain(`reference/${f}.md`);
-    for (const p of [skills.generator, ...["new", "add-skill", "add-task", "fix", "upgrade", "contracts"].map((f) => join(GEN, "reference", `${f}.md`))]) {
+    for (const f of ["new", "add-skill", "add-task", "fix", "upgrade", "merge", "contracts"]) expect(md).toContain(`reference/${f}.md`);
+    for (const p of [skills.generator, ...["new", "add-skill", "add-task", "fix", "upgrade", "merge", "contracts"].map((f) => join(GEN, "reference", `${f}.md`))]) {
       for (const l of links(read(p))) expect(existsSync(resolve(dirname(p), l))).toBe(true);
     }
   });
@@ -193,7 +193,7 @@ describe("skills", () => {
 
 // Every `bun <gen>/tools/<tool>.ts ...` line in the guidance uses only flags that tool's USAGE declares.
 describe("guidance matches the tools' interfaces", () => {
-  const docs = [join(GEN, "SKILL.md"), ...["new", "add-skill", "add-task", "fix", "upgrade", "contracts"].map((f) => join(GEN, "reference", `${f}.md`))];
+  const docs = [join(GEN, "SKILL.md"), ...["new", "add-skill", "add-task", "fix", "upgrade", "merge", "contracts"].map((f) => join(GEN, "reference", `${f}.md`))];
   const usage = (tool: string) => {
     const src = read(join(GEN, "tools", `${tool}.ts`));
     const m = src.match(/const USAGE =\s*["'`](.*)["'`];/);
@@ -266,9 +266,19 @@ describe("SPEC behaviours in the skills", () => {
     const md = read(join(GEN, "SKILL.md"));
     for (const s of ["unverified", "needs-account", "check --op", "## Maintainer handover", "generated.json", "ADMIN"]) expect(md).toContain(s);
     const fix = read(join(GEN, "reference/fix.md"));
-    for (const s of ["--label unverified", "gh pr checks", "gh pr merge", "Fixes #<n>", "site-cli-creator-feedback"]) expect(fix).toContain(s);
+    for (const s of ["--label unverified", "Fixes #<n>", "site-cli-creator-feedback"]) expect(fix).toContain(s);
     for (const s of ["gh issue list --repo <owner/name> --state open --label drift", "gh issue list --repo <owner/name> --state open --label bug"]) expect(fix).toContain(s);
     for (const s of ["`drift`", "`bug`"]) expect(read(join(GEN, "reference/new.md"))).toContain(s);
+  });
+
+  test("every mode that opens a PR reviews and merges it with merge.md; none leaves the merge to the maintainer", () => {
+    const files = ["SKILL.md", ...["new", "add-skill", "add-task", "fix", "upgrade", "merge"].map((f) => `reference/${f}.md`)];
+    const texts: [string, string][] = [...files.map((f): [string, string] => [f, read(join(GEN, f))]), ["SPEC.md", read(join(REPO, "SPEC.md"))]];
+    const leaves = /maintainer merges|maintainer to merge|waits? for the maintainer|never merges itself|not auto-merged|\| the maintainer \|$/i;
+    for (const [f, md] of texts) expect({ f, line: md.split("\n").find((l) => leaves.test(l)) ?? null }).toEqual({ f, line: null });
+    for (const f of ["new", "add-skill", "add-task", "fix", "upgrade"]) expect(read(join(GEN, `reference/${f}.md`))).toContain("[merge.md](merge.md)");
+    const merge = read(join(GEN, "reference/merge.md"));
+    for (const s of ["gh pr checks", "gh run view", "gh pr merge", "version-check origin/main", "--match-head-commit", "review again"]) expect(merge).toContain(s);
   });
 
   test("the guidance documents what dogfooding agents had to read source for", () => {
@@ -278,7 +288,7 @@ describe("SPEC behaviours in the skills", () => {
     const contracts = read(join(GEN, "reference/contracts.md"));
     for (const s of ["## Runtime facts", "about:blank", "inputFailure", "bearerClaims", "setCookies", "**File names.**", "every** load of the start page", "don't say either in `summary`"]) expect(contracts).toContain(s);
     const fix = read(join(GEN, "reference/fix.md"));
-    for (const s of ["SITE_CLI_NONINTERACTIVE=1", "A field whose type changed", "grep -l", "version-check origin/main"]) expect(fix).toContain(s);
+    for (const s of ["SITE_CLI_NONINTERACTIVE=1", "A field whose type changed", "grep -l"]) expect(fix).toContain(s);
     expect(read(join(GEN, "reference/new.md"))).toContain("retry");
     expect(read(join(GEN, "SKILL.md"))).toContain("bun build.ts bun-<os>-<arch> ../bin/<skill>");
     const pkg = JSON.parse(read(join(GEN, "starter/skill/cli/package.json")));
