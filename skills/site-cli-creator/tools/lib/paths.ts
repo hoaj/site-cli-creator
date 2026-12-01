@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { MANIFESTS } from "./manifests";
 
 /** skills/site-cli-creator/ */
 export const SKILL_ROOT = resolve(import.meta.dir, "../..");
@@ -13,7 +14,7 @@ export function starterDir(): string {
 
 /** site-cli-creator's own version, recorded in generated plugins as info only. */
 export function generatorVersion(): string {
-  const manifest = join(GENERATOR_ROOT, ".claude-plugin", "plugin.json");
+  const manifest = join(GENERATOR_ROOT, MANIFESTS.claude);
   if (!existsSync(manifest)) return "0.0.0";
   try {
     const version = JSON.parse(readFileSync(manifest, "utf8")).version;

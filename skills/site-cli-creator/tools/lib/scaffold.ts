@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { readJson, writeJson } from "./manifests";
+import { MANIFESTS, readJson, writeJson } from "./manifests";
 import { fail } from "./output";
 
 /** The version comment every SKILL.md carries below its frontmatter (SPEC §8). */
@@ -43,9 +43,9 @@ export function requireDir(path: string, what: string): string {
 /** `https://github.com/owner/name(.git)` or `owner/name` → `owner/name`. */
 export function repoFromManifest(repository: unknown): string {
   const raw = typeof repository === "object" && repository !== null ? (repository as { url?: unknown }).url : repository;
-  if (typeof raw !== "string") fail(`.claude-plugin/plugin.json has no repository`);
+  if (typeof raw !== "string") fail(`${MANIFESTS.claude} has no repository`);
   const m = raw.match(/^(?:https?:\/\/github\.com\/|git@github\.com:)?([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/);
-  if (!m) fail(`.claude-plugin/plugin.json repository is not a GitHub repo: ${raw}`);
+  if (!m) fail(`${MANIFESTS.claude} repository is not a GitHub repo: ${raw}`);
   return m[1] as string;
 }
 

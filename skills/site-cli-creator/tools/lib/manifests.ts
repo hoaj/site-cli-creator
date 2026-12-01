@@ -30,7 +30,7 @@ export type PluginInfo = {
   description: string;
   maintainer: string;
   /** The plugin's folder in its repo: "." (its own repo) or plugins/<plugin> (a shared repo). */
-  pluginDir?: string;
+  pluginDir: string;
 };
 
 type Manifest = Record<string, unknown> & { skills?: string | string[] };
@@ -41,7 +41,7 @@ type Manifest = Record<string, unknown> & { skills?: string | string[] };
  */
 export function buildManifests(info: PluginInfo): Record<keyof typeof MANIFESTS, Manifest> {
   const url = `https://github.com/${info.repo}`;
-  const inFolder = info.pluginDir && info.pluginDir !== ".";
+  const inFolder = info.pluginDir !== ".";
   const base = {
     name: info.plugin,
     description: info.description,
@@ -92,7 +92,7 @@ export function addSkillToManifests(pluginDir: string, skill: string): string[] 
 }
 
 /** A plugin's entry in a shared repo's marketplace file (`new --into`), in that file's format. */
-export function marketplaceEntry(kind: keyof typeof MARKETPLACES, info: PluginInfo & { pluginDir: string }): Record<string, unknown> {
+export function marketplaceEntry(kind: keyof typeof MARKETPLACES, info: PluginInfo): Record<string, unknown> {
   const path = `./${info.pluginDir}`;
   if (kind === "codex") {
     return {

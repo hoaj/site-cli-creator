@@ -12,9 +12,10 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseFlags } from "./lib/args";
-import { readJson, writeJson } from "./lib/manifests";
+import { MANIFESTS, readJson, writeJson } from "./lib/manifests";
 import { fail, progress, runTool } from "./lib/output";
 import { GENERATOR_ROOT, generatorVersion, starterDir } from "./lib/paths";
+import { generatedPath } from "./lib/plugin-files";
 import { repoFromManifest, requireDir } from "./lib/scaffold";
 import { compareVersions, isSiteCode, localStarters, mergeStarter, pickBase, readPlugin, renderStarter, skillOf, type StarterSource } from "./lib/upgrade";
 
@@ -23,7 +24,7 @@ const OFFLINE = "or pass --starters <folder> holding a <X.Y.Z>/ copy of each ver
 
 /** The generator's own GitHub repo, where its version tags are. */
 function generatorRepo(): string {
-  return repoFromManifest(readJson<{ repository?: unknown }>(join(GENERATOR_ROOT, ".claude-plugin", "plugin.json")).repository);
+  return repoFromManifest(readJson(join(GENERATOR_ROOT, MANIFESTS.claude)).repository);
 }
 
 function run(args: string[], cwd?: string): { ok: boolean; out: string; err: string } {
@@ -146,7 +147,7 @@ await runTool(async () => {
       if (next !== text) writeFileSync(site, next);
     }
     // Every part is at this version now, so the per-skill record goes.
-    const genPath = join(dir, "generated.json");
+    const genPath = generatedPath(dir);
     const { skills: _skills, ...generated } = readJson<Record<string, unknown>>(genPath);
     writeJson(genPath, { ...generated, generatedWith: to });
 
