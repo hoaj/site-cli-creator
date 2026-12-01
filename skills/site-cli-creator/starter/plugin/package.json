@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "bump": "bun scripts/bump.ts",
-    "test": "bun test --parallel=3",
+    "test": "SITE_CLI_SKIP_BROWSER=1 bun test --parallel=3",
     "version-check": "bun scripts/version-check.ts"
   },
   "devDependencies": {

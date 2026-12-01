@@ -89,3 +89,57 @@ test("CLI exits 0 or 1 with the message", () => {
   expect(stale.exitCode).toBe(1);
   expect(stale.stderr.toString()).toContain("is not above main's 0.1.1");
 });
+
+/** A branch at main's version that made `change`; `prefix` is the plugin's folder in its repo. */
+function unbumped(change: (root: string) => void, prefix = ""): string {
+  const top = mkdtempSync(join(tmpdir(), "version-check-"));
+  roots.push(top);
+  const root = join(top, prefix);
+  git(top, "init", "-q", "-b", "main");
+  setManifest(root, "0.2.0");
+  write(root, "skills/a/cli/src/day.ts", "export const day = 1;\n".repeat(20));
+  git(top, "add", "-A");
+  git(top, "commit", "-q", "-m", "main");
+  git(top, "checkout", "-q", "-b", "pr");
+  change(root);
+  git(top, "add", "-A");
+  git(top, "commit", "-q", "--allow-empty", "-m", "change");
+  return root;
+}
+const write = (root: string, file: string, text = "changed\n") => {
+  mkdirSync(join(root, file, ".."), { recursive: true });
+  writeFileSync(join(root, file), text);
+};
+const passes = (files: string[], prefix?: string) => versionCheck(unbumped((root) => files.forEach((f) => write(root, f)), prefix), "main").ok;
+
+test("a PR that changes only what is not released needs no bump", () => {
+  const r = versionCheck(unbumped((root) => ["tests/x.test.ts", "tests/.hidden", "scripts/a/områder.ts", "skills/a/cli/tests/fixtures/x.html", ".github/workflows/ci.yml", ".github/workflows/drift-check.yml", ".github/workflows/shop-ci.yml"].forEach((f) => write(root, f))), "main");
+  expect(r).toEqual({ ok: true, message: "only what no release holds changed (UNVERSIONED in scripts/versions.ts): version 0.2.0 needs no bump" });
+});
+
+test("one other file, or one that only looks alike, needs the bump", () => {
+  for (const file of ["skills/a/cli/src/day.ts", "skills/a/cli/src/tests/x.ts", "skills/a/tests/x.ts", "skills/a/SKILL.md", ".github/workflows/release.yml", ".github/workflows/shop-release.yml", ".github/plugin/plugin.json", ".github/workflows.yml", "testsuite/x.ts", "scripts.ts", "README.md", "scripts/versions.ts"]) {
+    expect([file, passes(["tests/x.test.ts", file])]).toEqual([file, false]);
+  }
+});
+
+test("a file moved out of skills/ needs the bump", () => {
+  expect(versionCheck(unbumped((root) => {
+    mkdirSync(join(root, "scripts"));
+    git(root, "mv", "skills/a/cli/src/day.ts", "scripts/day.ts");
+  }), "main").ok).toBe(false);
+});
+
+test("a PR that changes nothing needs the bump", () => expect(passes([])).toBe(false));
+
+test("in a folder of its repo: the plugin's own files count, and a PR of others' needs none", () => {
+  expect(passes(["tests/x.test.ts"], "plugins/shop")).toBe(true);
+  expect(passes(["skills/a/cli/src/day.ts"], "plugins/shop")).toBe(false);
+  expect(passes(["../../.github/workflows/shop-ci.yml"], "plugins/shop")).toBe(true);
+  // the release workflow's Bun compiles the binaries
+  expect(passes(["../../.github/workflows/shop-ci.yml", "../../.github/workflows/shop-release.yml"], "plugins/shop")).toBe(false);
+  expect(passes(["tests/x.test.ts", "../../.github/workflows/shop-release.yml"], "plugins/shop")).toBe(false);
+  // another plugin's are its own
+  expect(passes(["tests/x.test.ts", "../../.github/workflows/other-release.yml"], "plugins/shop")).toBe(true);
+  expect(passes(["../other/skills/a/SKILL.md", "tests/x.test.ts"], "plugins/shop")).toBe(true);
+});

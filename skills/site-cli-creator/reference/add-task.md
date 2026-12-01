@@ -132,7 +132,7 @@ Show the user each read command's output shape against the card, not its values.
 Skip inside `new` and `add-skill`.
 
 ```sh
-cd <plugin> && bun run bump minor && bun test
+cd <plugin> && bun run bump minor && bun run test
 git add -A && git commit -m "add-task: <skill>: <noun> <verb>" && git push -u origin HEAD
 gh pr create --title "add-task: <skill>: <noun> <verb>" --body "<the card, kept/dropped Operations, check result>
 

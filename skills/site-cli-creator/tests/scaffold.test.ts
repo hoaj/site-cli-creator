@@ -385,7 +385,9 @@ describe.skipIf(!realStarterReady)("against the real Starter code", () => {
       "package.json",
       "scripts/bump.ts",
       "scripts/version-check.ts",
+      "scripts/browser-tests.ts",
       "tests/version-sync.test.ts",
+      "tests/browser-tests.test.ts",
       "generated.json",
       "README.md",
       ".gitignore",
@@ -452,7 +454,7 @@ describe.skipIf(!realStarterReady)("against the real Starter code", () => {
     expect(run(NEW, newArgs(dir, ["--no-labels"]), env).code).toBe(0);
     // The generator's own run already drives Chrome through the Starter's browser tests, so the nested
     // suites skip them. With SITE_CLI_FULL_GENERATED=1 (CI sets it on main and on manual runs) they run too,
-    // both skills' files side by side, as in the plugin's CI. cleanEnv() strips SITE_CLI_*.
+    // as in the plugin's CI: scripts/browser-tests.ts, once for the runtime both skills have. cleanEnv() strips SITE_CLI_*.
     const full = process.env.SITE_CLI_FULL_GENERATED === "1";
     const sh = (cmd: string[], cwd: string, extra: Record<string, string> = {}) => {
       const p = Bun.spawnSync(cmd, { cwd, stdout: "pipe", stderr: "pipe", env: { ...cleanEnv(), ...extra } });
@@ -472,8 +474,8 @@ describe.skipIf(!realStarterReady)("against the real Starter code", () => {
     const install = sh([process.execPath, "install"], dir);
     expect(install.code, install.out).toBe(0);
     // The root run covers every skill's tests; one file in one cli proves they also resolve from there.
-    const passes = (cwd: string, only: string[], extra?: Record<string, string>, parallel = 3) => {
-      const tested = sh([process.execPath, "test", `--parallel=${parallel}`, ...only], cwd, extra);
+    const passes = (cwd: string, only: string[], extra?: Record<string, string>) => {
+      const tested = sh([process.execPath, "test", "--parallel=3", ...only], cwd, extra);
       // The summary lines only: under CI, bun also prints every passing test's name ("a non-JSON 200 fails …").
       expect(tested.out, cwd).toMatch(/^ 0 fail$/m);
       expect(tested.out, cwd).not.toMatch(/^ [1-9]\d* fail$/m);
@@ -483,10 +485,24 @@ describe.skipIf(!realStarterReady)("against the real Starter code", () => {
     const cli = join(dir, "skills", "shop-login", "cli");
     const noChrome = { SITE_CLI_SKIP_BROWSER: "1" };
     passes(dir, [], noChrome);
+    expect(JSON.parse(readFileSync(join(dir, "package.json"), "utf8")).scripts.test).toBe("SITE_CLI_SKIP_BROWSER=1 bun test --parallel=3");
     passes(cli, ["tests/site.test.ts"], noChrome);
     if (full) {
-      const chrome = passes(dir, ["browser.test.ts", "transport.test.ts"], {}, 2); // not 3: this suite runs beside two others
-      expect(chrome).not.toMatch(/^ [1-9]\d* skip$/m); // both files skip every test without Chrome
+      const git = (...args: string[]) => {
+        const done = sh(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], dir);
+        expect(done.code, done.out).toBe(0);
+      };
+      git("init", "-q", "-b", "main");
+      git("add", "-A");
+      git("commit", "-q", "-m", "plugin");
+      const script = (base: string) => sh([process.execPath, "scripts/browser-tests.ts", base, ".github/workflows/ci.yml"], dir);
+      const first = script("0".repeat(40)); // the first push to main
+      expect(first.code, first.out).toBe(0);
+      expect(first.out.match(/^browser-tests: .*$/gm)).toEqual(["browser-tests: shop-login: tests/browser.test.ts tests/transport.test.ts"]);
+      expect(first.out).toMatch(/^ [1-9]\d* pass$/m);
+      expect(first.out).not.toMatch(/^ [1-9]\d* skip$/m); // both files skip every test without Chrome
+      const second = script("main");
+      expect([second.code, second.out.trim()]).toEqual([0, "browser-tests: main has every version of the runtime, none to run"]);
     }
   }, 900_000);
 });
@@ -583,6 +599,7 @@ describe.skipIf(!realStarterReady)("new.ts --into a shared marketplace repo", ()
     }
     expect(ci).toMatch(/pull_request:\n {4}paths:/);
     expect(ci).toContain('--base main --dir "$PLUGIN_DIR"');
+    expect(ci).toContain("run: bun scripts/browser-tests.ts origin/main .github/workflows/shop-ci.yml\n");
     expect(release).toContain("TAG_PREFIX: shop-v\n");
     expect(release).toContain('tag="$TAG_PREFIX$version"');
     expect(release).toContain('--title "shop v$VERSION" "${notes[@]}" --latest=false');

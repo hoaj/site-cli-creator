@@ -51,7 +51,7 @@ Run [add-skill.md](add-skill.md) without its version bump and PR steps: everythi
 ## 5. Push
 
 ```sh
-cd <plugin> && bun install && bun test
+cd <plugin> && bun install && bun run test
 git add -A && git commit -m "new: <plugin> 0.1.0" && git push -u origin HEAD:main
 ```
 
@@ -81,7 +81,7 @@ For a repo that already holds other plugins and one marketplace at its root (at 
 4. **First CLI skill:** step 4, with `--dir <clone>/plugins/<plugin>`.
 5. **Push through a PR**, since other plugins share `main`:
    ```sh
-   cd <clone>/plugins/<plugin> && bun install && bun test
+   cd <clone>/plugins/<plugin> && bun install && bun run test
    cd <clone> && git add -A && git commit -m "new: <plugin> 0.1.0" && git push -u origin HEAD
    gh pr create --repo <owner/name> --title "new: <plugin> 0.1.0" --body "<Tasks, check result>"
    ```
