@@ -1108,7 +1108,14 @@ describe.skipIf(!HAS_CHROME)("expected code on the Starter runtime against the f
         const before = site.notes().length;
         const shape = await withDrift("write-shape", () => failure(rt.check(client(), ops, { op: "addNote" })));
         expect(shape.drifts!.map((d) => d.fingerprint)).toEqual([`${prefix}addNote:request:text:invalid_type`]);
-        const ui = await withDrift("ui-change", () => failure(rt.check(client(), ops, { op: "addNote" })));
+        // The form is gone for good: no need to wait check's 15 s for it (a page load keeps its time).
+        const impatient = async (page: Page) => {
+          page.setDefaultTimeout(1_500);
+          page.setDefaultNavigationTimeout(15_000);
+          await x.ops.addNote.trigger(page);
+        };
+        const uiOps = ops.map((op) => (op === x.ops.addNote ? { ...op, trigger: impatient } : op));
+        const ui = await withDrift("ui-change", () => failure(rt.check(client(), uiOps, { op: "addNote" })));
         expect(ui.kind).toBe("drift");
         expect(ui.drifts!.map((d) => d.fingerprint)).toEqual([`${prefix}addNote:trigger:getByLabel('Ny note'):TimeoutError`]);
         expect(site.notes().length).toBe(before);
