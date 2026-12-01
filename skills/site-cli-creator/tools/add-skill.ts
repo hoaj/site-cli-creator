@@ -6,16 +6,15 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseFlags, requireKebab } from "./lib/args";
-import { addSkillToManifests, MANIFESTS, readJson, writeJson } from "./lib/manifests";
+import { addSkillToManifests, readJson, writeJson } from "./lib/manifests";
 import { fail, runTool } from "./lib/output";
 import { generatorVersion, starterDir, toolCommand } from "./lib/paths";
+import { generatedPath, layoutOf, pluginTokens, readGenerated, readManifest } from "./lib/plugin-files";
 import { copySkillStarter } from "./lib/render";
 import { parseOrigin, repoFromManifest, requireDir } from "./lib/scaffold";
-import { assertNoTokens, type Layout, type Tokens } from "./lib/template";
+import { assertNoTokens, type Tokens } from "./lib/template";
 
 const USAGE = "bun tools/add-skill.ts --dir <plugin> --skill <name> --origin <url> --auth login|none --daily-check on|off";
-
-type PluginManifest = { name?: unknown; version?: unknown; repository?: unknown; description?: unknown };
 
 await runTool(async () => {
   const { values } = parseFlags(
@@ -40,44 +39,31 @@ await runTool(async () => {
   const origin = parseOrigin(values.origin);
   const pluginDir = requireDir(resolve(values.dir), "plugin dir");
 
-  const manifest = readJson<PluginManifest>(join(pluginDir, MANIFESTS.claude));
-  if (typeof manifest.name !== "string" || typeof manifest.version !== "string") {
-    fail(`${MANIFESTS.claude} needs name and version`);
-  }
-  const plugin = manifest.name;
-  const version = manifest.version;
+  const manifest = readManifest(pluginDir);
+  const { plugin, version } = manifest;
   if (skill === `${plugin}-feedback`) fail(`"${skill}" is the plugin's Feedback skill`);
   if (skill === `${plugin}-deploy`) fail(`"${skill}" is the plugin's Deploy skill`);
   const repo = repoFromManifest(manifest.repository);
-  const generated = existsSync(join(pluginDir, "generated.json"))
-    ? readJson<{ maintainer?: unknown; generatedWith?: unknown; pluginDir?: unknown; tagPrefix?: unknown }>(join(pluginDir, "generated.json"))
-    : {};
-  // Where the plugin sits in its repo and how its release tags read (new writes both; a plugin
-  // made before generator 0.9.0 has neither and is the root of its own repo, tags vX.Y.Z).
-  const tagPrefix = typeof generated.tagPrefix === "string" ? generated.tagPrefix : "v";
+  const generated = readGenerated(pluginDir);
+  const tagPrefix = generated?.tagPrefix ?? "v";
   if (!/^([a-z0-9-]*-)?v$/.test(tagPrefix)) fail(`generated.json's tagPrefix must be "v" or "<plugin>-v", got "${tagPrefix}"`);
-  const repoPath = typeof generated.pluginDir === "string" && generated.pluginDir !== "" ? generated.pluginDir : ".";
-  const layout: Layout = repoPath === "." ? "standalone" : "shared";
+  const repoPath = generated?.pluginDir ?? ".";
 
   const skillDir = join(pluginDir, "skills", skill);
   if (existsSync(skillDir)) fail(`${skillDir} already exists`);
   const skillStarter = requireDir(join(starterDir(), "skill"), "starter/skill");
 
   const tokens: Tokens = {
-    PLUGIN: plugin,
+    ...pluginTokens({ ...manifest, repo, maintainer: generated?.maintainer }),
     SKILL: skill,
-    REPO: repo,
-    OWNER: repo.split("/")[0] as string,
-    DESCRIPTION: typeof manifest.description === "string" ? manifest.description : "",
-    MAINTAINER: typeof generated.maintainer === "string" ? generated.maintainer : (repo.split("/")[0] as string),
     // The version the plugin was created with (SPEC §5), not this generator's, when they differ.
-    GENERATOR_VERSION: typeof generated.generatedWith === "string" ? generated.generatedWith : generatorVersion(),
+    GENERATOR_VERSION: generated?.generatedWith ?? generatorVersion(),
     ORIGIN: origin,
     AUTH: values.auth,
     PREFIX: tagPrefix.slice(0, -1),
     PLUGIN_DIR: repoPath,
   };
-  const files = copySkillStarter(skillStarter, skillDir, tokens, layout, version);
+  const files = copySkillStarter(skillStarter, skillDir, tokens, layoutOf(repoPath), version);
   // The maintainer's answer to the daily drift check question (SPEC §10): the Starter's line says true.
   const sitePath = join(skillDir, "cli", "src", "site.ts");
   const siteSource = readFileSync(sitePath, "utf8");
@@ -87,8 +73,8 @@ await runTool(async () => {
   const manifests = addSkillToManifests(pluginDir, skill);
   // The Starter version this skill was copied from, when it is not the plugin's own: upgrade merges from it (SPEC §5).
   const starterVersion = generatorVersion();
-  if (typeof generated.generatedWith === "string" && generated.generatedWith !== starterVersion) {
-    const genPath = join(pluginDir, "generated.json");
+  if (generated?.generatedWith !== undefined && generated.generatedWith !== starterVersion) {
+    const genPath = generatedPath(pluginDir);
     const current = readJson<Record<string, unknown>>(genPath);
     const skills = current.skills && typeof current.skills === "object" ? (current.skills as Record<string, unknown>) : {};
     writeJson(genPath, { ...current, skills: { ...skills, [skill]: starterVersion } });

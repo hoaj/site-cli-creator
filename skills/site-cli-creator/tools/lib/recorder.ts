@@ -6,23 +6,12 @@
 // URL path (a username, a search term), and are never written anywhere.
 
 import { decodeJwt, onSiteDomain, siteDomain } from "../../starter/skill/cli/src/runtime/site";
+import { bodyShape, type BodyShape } from "./body-shape";
 import { graphqlFromBody, graphqlFromSearch, isGraphqlPath, type GraphqlCall } from "./graphql";
-import { htmlCharsInJson, htmlInJson, htmlIsTheData, mergeHtmlInJson, outlineHasData, type HtmlNode } from "./html-outline";
-import {
-  bodyShape,
-  claimsShape,
-  mediaType,
-  mergeBodies,
-  mergeOptional,
-  mergeShapes,
-  parseJson,
-  queryShape,
-  redactPath,
-  safeDecode,
-  shapeOf,
-  type BodyShape,
-  type Shape,
-} from "./shape";
+import { embeddedHtml, outlineHasData } from "./html-outline";
+import { mergeOperation, type Effect, type OperationShape } from "./operation-shape";
+import { claimsShape, mediaType, parseJson, queryShape, redactPath, safeDecode, shapeOf, type Shape } from "./shape";
+import { isLoginHostName, isSignInForm, isSignInProviderHost, isSignInRequest, isSignInStep, namesChange } from "./sign-in-steps";
 
 /** Header values kept verbatim: they describe the protocol, never the user. */
 const HEADER_VALUE_ALLOWLIST = new Set([
@@ -35,8 +24,6 @@ const HEADER_VALUE_ALLOWLIST = new Set([
 
 const RECORDED_RESOURCE_TYPES = new Set(["fetch", "xhr", "document", "eventsource"]);
 const READ_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
-
-export type Effect = "read" | "write";
 
 export type RequestInfo = {
   method: string;
@@ -54,70 +41,6 @@ type ResponseInfo = {
   body: Buffer | null;
 };
 
-type ResponseShape = {
-  status: number;
-  contentType?: string;
-  /** Response header names; values only for the allowlist. Set-Cookie is listed in `setCookies` instead. */
-  headers?: Record<string, string | null>;
-  /** Names of the cookies the response sets, never their values: where a bootstrap's cookie comes from. */
-  setCookies?: string[];
-  body: BodyShape;
-  /** HTML strings inside a JSON answer (Drupal's /views/ajax): where each sits, as a Fingerprint path, and its outline. */
-  htmlInJson?: { path: string; outline: HtmlNode[]; truncated?: true }[];
-};
-
-/** The true-or-absent flags an OperationShape may carry, in the order the Capture writes them. */
-const MARKERS = ["effectUnknown", "loginFlow", "navigation", "allowedRead", "serverAction", "rsc", "html"] as const;
-
-/** The markers set on `op`, as `{name: true}`. */
-export function markers(op: Partial<Record<(typeof MARKERS)[number], true>>): Partial<Record<(typeof MARKERS)[number], true>> {
-  return Object.fromEntries(MARKERS.filter((k) => op[k]).map((k) => [k, true]));
-}
-
-export type OperationShape = {
-  operation: string;
-  kind: "graphql" | "rest";
-  effect: Effect;
-  /** A persisted GraphQL query sent by POST with only a hash: nothing shows whether it writes, so the Capture treated it as a write. Decide its effect yourself. */
-  effectUnknown?: true;
-  /** Part of signing in (a login host, a token or post-login step), let through: it belongs in site.ts, not operations/. */
-  loginFlow?: true;
-  /** A page load (a document request), not an API call. */
-  navigation?: true;
-  /** Let through because --allow-read named it. */
-  allowedRead?: true;
-  /** A Next.js server action (a POST with a `next-action` header): an RPC into the page's server code, never an Operation. */
-  serverAction?: true;
-  /** A React Server Component stream (`text/x-component`, `?_rsc=`, an `rsc: 1` header): no JSON, so no Zod Contract can parse it. */
-  rsc?: true;
-  /**
-   * The answer is HTML (a page, a fragment) or a JSON answer that carries HTML strings: an HTML
-   * Operation can read it with `html.fields` (reference/contracts.md, HTML Operations).
-   */
-  html?: true;
-  resourceType: string;
-  host: string;
-  method: string;
-  path: string;
-  /**
-   * The pages that sent it, as redacted paths (`host/path` for a page on another host), in the
-   * order first seen. capture.ts lists them in index.json only, never in the shape file.
-   */
-  pages?: string[];
-  graphql?: Omit<GraphqlCall, "variables">;
-  request: {
-    headers: Record<string, string | null>;
-    query?: Shape;
-    variables?: Shape;
-    body?: BodyShape;
-    /** Claim names and types of a bearer JWT in the `authorization` header (what postLogin can decode), never their values. */
-    bearerClaims?: Shape;
-  };
-  responses: ResponseShape[];
-  seen: number;
-  aborted: number;
-};
-
 type PlannedCall = { key: string; shape: OperationShape; responseIndex?: number };
 
 export type Planned = {
@@ -130,123 +53,26 @@ export type Planned = {
   allowedRead: boolean;
   /** A Next.js server action (`next-action` header). */
   serverAction?: boolean;
-  method: string;
   /** `host/path` as sent and with the path redacted, for --allow-read and --write-op matching. In memory only. */
   where: string[];
 };
 
-// ---- sign-in steps ----
-//
-// A read Task aborts every write, except the sign-in steps the maintainer needs before the
-// Task's data appears. The exemption is narrow on purpose: a word such as "token" or
-// "session" alone does not make a write a sign-in step (`DELETE /api/sessions/all`,
-// `POST /api/payment-tokens` and `revokeApiToken` are real writes and are aborted).
+/** What plan() reads off a request before it knows whether it carries GraphQL or is a REST call. */
+type Sent = {
+  method: string;
+  url: URL;
+  host: string;
+  /** The path, redacted. */
+  path: string;
+  where: string[];
+  base: Pick<OperationShape, "resourceType" | "host" | "method" | "path" | "pages">;
+  request(extra: Partial<OperationShape["request"]>): OperationShape["request"];
+  declaredLoginHost: boolean;
+  /** A declared login host, or one only named like it. */
+  signInHost: boolean;
+};
 
-/** Words that name signing in wherever they appear in a path or operation name. */
-const SIGN_IN_WORDS = new Set([
-  "login", "logon", "signin", "signon", "sso", "saml", "saml2", "oauth", "oauth2", "openid", "oidc",
-  "authorize", "authorise", "authenticate", "authentication", "postlogin",
-]);
-/** Words of a token or session endpoint (`/api/token`, `/auth/refresh`, `refreshToken`, `createSession`). */
-const STEP_WORDS = new Set(["token", "session", "sessions", "auth", "refresh", "jwt"]);
-const STEP_VERBS = new Set(["create", "get", "obtain", "issue", "new", "verify", "access", "id", "start", "exchange", "renew"]);
-/** Words that make a write a change to the account even inside a sign-in path. */
-const NOT_SIGN_IN_WORDS = new Set([
-  "logout", "logoff", "signout", "signoff", "revoke", "revocation", "delete", "remove", "cancel", "change",
-  "reset", "update", "unlink", "deactivate", "disable", "preferences", "settings",
-]);
-/** First host labels that usually mean a sign-in host (a guess; site.ts and --login-host name them for sure). */
-const LOGIN_HOST_LABELS = new Set(["id", "idp", "login", "signin", "sso", "auth", "oauth"]);
-
-function words(text: string): string[] {
-  return text
-    .replace(/([a-z0-9])([A-Z])/g, "$1-$2")
-    .toLowerCase()
-    .split(/[^a-z0-9]+/)
-    .filter(Boolean);
-}
-
-const namesChange = (text: string) => words(text).some((w) => NOT_SIGN_IN_WORDS.has(w));
-
-function hasSignInWord(ws: string[]): boolean {
-  return ws.some((w, i) => SIGN_IN_WORDS.has(w) || SIGN_IN_WORDS.has(w + (ws[i + 1] ?? "")));
-}
-
-/** Every word is a token/session word or verb, and at least one is a token/session word. */
-function isTokenStep(ws: string[]): boolean {
-  return ws.length > 0 && ws.some((w) => STEP_WORDS.has(w)) && ws.every((w) => STEP_WORDS.has(w) || STEP_VERBS.has(w));
-}
-
-/**
- * Whether a write is a sign-in step, from its method and its path or GraphQL operation name:
- * `/oauth/token`, `/api/session/post-login`, `/u/login`, `signIn`, `refreshToken`, `POST /api/session`.
- * DELETE never is, and neither is anything that names a change (`logout`, `revoke`, `reset`, `…-preferences`).
- */
-export function isSignInStep(method: string, pathOrName: string): boolean {
-  if (method.toUpperCase() === "DELETE") return false;
-  const ws = words(pathOrName);
-  if (ws.some((w) => NOT_SIGN_IN_WORDS.has(w))) return false;
-  if (hasSignInWord(ws)) return true;
-  if (!pathOrName.includes("/")) return isTokenStep(ws); // a GraphQL operation name
-  const segments = pathOrName.split("/").filter((s) => s && !s.startsWith(":"));
-  if (isTokenStep(words(segments.at(-1) ?? ""))) return true;
-  // `/token/refresh`, `/auth/new`: a verb under a token or session segment.
-  return words(segments.at(-1) ?? "").every((w) => STEP_VERBS.has(w)) && isTokenStep(words(segments.slice(-2).join("-")));
-}
-
-function isLoginHostName(host: string): boolean {
-  return LOGIN_HOST_LABELS.has(host.split(".", 1)[0] ?? "");
-}
-
-/**
- * Domains that only sign people in: national eIDs and their brokers, and hosted sign-in providers.
- * Their hosts (the domain or a subdomain of it) are login hosts without site.ts or --login-host.
- */
-const SIGN_IN_PROVIDER_DOMAINS = [
-  "mitid.dk", // MitID (Denmark) and its brokers' hosts under it
-  "signicat.com",
-  "criipto.id",
-  "idporten.no",
-  "bankid.no",
-  "bankid.com",
-  "auth0.com",
-  "okta.com",
-  "oktapreview.com",
-  "okta-emea.com",
-  "pingone.com",
-  "pingone.eu",
-  "pingidentity.com",
-  "login.microsoftonline.com",
-  "b2clogin.com",
-  "amazoncognito.com",
-  "onelogin.com",
-  "accounts.google.com",
-  "appleid.apple.com",
-];
-
-export function isSignInProviderHost(host: string): boolean {
-  const h = host.toLowerCase();
-  return SIGN_IN_PROVIDER_DOMAINS.some((d) => h === d || h.endsWith(`.${d}`));
-}
-
-/**
- * An OAuth token request (RFC 6749: a POST whose form or JSON body has `grant_type`): the code-for-token
- * exchange or a refresh, a sign-in step on any host. Reads only the field name, never a value.
- */
-export function isTokenRequest(method: string, postData: Buffer | null | undefined, contentType: string | undefined): boolean {
-  if (method.toUpperCase() !== "POST" || !postData || postData.length === 0) return false;
-  const text = postData.toString("utf8");
-  if (mediaType(contentType) === "application/x-www-form-urlencoded") return new URLSearchParams(text).has("grant_type");
-  const parsed = parseJson(text);
-  return parsed.ok && typeof parsed.value === "object" && parsed.value !== null && typeof (parsed.value as Record<string, unknown>).grant_type === "string";
-}
-
-/** A sign-in form on a login host: anything but a DELETE or a path that names a change. */
-function isSignInForm(method: string, path: string): boolean {
-  return method !== "DELETE" && !namesChange(path);
-}
-
-// ---- headers ----
+const noOutcome = () => ({ responses: [], seen: 0, aborted: 0 });
 
 function headerShape(headers: Record<string, string>, skip: (name: string) => boolean = () => false): Record<string, string | null> {
   const lower = new Map(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v]));
@@ -258,12 +84,6 @@ function headerShape(headers: Record<string, string>, skip: (name: string) => bo
     else out[name] = name === "content-type" ? (mediaType(value) ?? null) : value;
   }
   return out;
-}
-
-function mergeHeaders(a: Record<string, string | null>, b: Record<string, string | null>) {
-  const out = { ...a };
-  for (const [k, v] of Object.entries(b)) out[k] = out[k] ?? v;
-  return Object.fromEntries(Object.entries(out).sort(([x], [y]) => x.localeCompare(y)));
 }
 
 function header(headers: Record<string, string>, name: string): string | undefined {
@@ -306,7 +126,7 @@ function httpHost(url: string): string | null {
   try {
     const u = new URL(url);
     if (u.protocol !== "http:" && u.protocol !== "https:") return null;
-    return u.hostname.toLowerCase();
+    return u.hostname;
   } catch {
     return null;
   }
@@ -379,15 +199,14 @@ export class CaptureRecorder {
    */
   signInSuspect(url: string): string | undefined {
     const host = httpHost(url);
-    if (!host || host === this.originHost.toLowerCase() || this.isLoginHost(host)) return undefined;
+    if (!host || host === this.originHost || this.isLoginHost(host)) return undefined;
     if (isLoginHostName(host)) return host;
     return this.pageHosts.has(host) && !onSiteDomain(this.domain, host) ? host : undefined;
   }
 
   /** A sign-in step went to `host`: remember it unless it is the origin's own host. */
   private noteSignInHost(host: string): void {
-    const h = host.toLowerCase();
-    if (h !== this.originHost.toLowerCase()) this.signInHosts.add(h);
+    if (host !== this.originHost) this.signInHosts.add(host);
   }
 
   /** The site origin's host, its parent domain and its subdomains, plus the login hosts. */
@@ -407,7 +226,7 @@ export class CaptureRecorder {
     if (!page || !this.inScope(page)) return [];
     const url = new URL(page);
     const path = redactPath(url.pathname);
-    return [url.hostname.toLowerCase() === this.originHost.toLowerCase() ? path : `${url.hostname.toLowerCase()}${path}`];
+    return [url.hostname === this.originHost ? path : `${url.hostname}${path}`];
   }
 
   /** A main-frame page load: writes the new page fires on its own come before any gesture again. */
@@ -422,19 +241,23 @@ export class CaptureRecorder {
     for (const w of s.split(/[\s,;|/()]+/)) if (w.length >= 3) this.valueWords.add(w);
   }
 
+  /** Whether --allow-read names a request by a part of its `host/path`. */
+  private matchesAllowRead(where: string[]): boolean {
+    return this.allowRead.some((p) => where.some((w) => w.includes(p)));
+  }
+
   /** Splits a request into the Operations it carries, or null when it is out of scope. */
   plan(req: RequestInfo): Planned | null {
     if (!this.inScope(req.url)) return null;
     const method = req.method.toUpperCase();
     if (!RECORDED_RESOURCE_TYPES.has(req.resourceType) && READ_METHODS.has(method)) return null;
     const url = new URL(req.url);
-    const host = url.hostname.toLowerCase();
+    const host = url.hostname;
     const path = redactPath(url.pathname);
     const contentType = header(req.headers, "content-type");
     const headers = headerShape(req.headers);
     const claims = bearerClaims(header(req.headers, "authorization"));
     for (const v of url.searchParams.values()) this.remember(v);
-    const where = [`${host}${path}`, `${host}${url.pathname}`];
 
     // GraphQL only on a GraphQL path or with a GraphQL document (or persisted query): a REST
     // `?query=<word>` is an ordinary query field, recorded as a type like any other.
@@ -455,69 +278,79 @@ export class CaptureRecorder {
     }
 
     const pages = this.pageOf(req.page);
-    const base = { resourceType: req.resourceType, host, method, path, ...(pages.length ? { pages } : {}) };
-    const outcome = () => ({ responses: [], seen: 0, aborted: 0 });
     const declaredLoginHost = this.isLoginHost(host);
-    const guessedLoginHost = !declaredLoginHost && isLoginHostName(host);
-    const request = (extra: Partial<OperationShape["request"]>) => ({ headers, ...extra, ...(claims ? { bearerClaims: claims } : {}) });
+    const sent: Sent = {
+      method,
+      url,
+      host,
+      path,
+      where: [`${host}${path}`, `${host}${url.pathname}`],
+      base: { resourceType: req.resourceType, host, method, path, ...(pages.length ? { pages } : {}) },
+      request: (extra) => ({ headers, ...extra, ...(claims ? { bearerClaims: claims } : {}) }),
+      declaredLoginHost,
+      signInHost: declaredLoginHost || isLoginHostName(host),
+    };
+    return gql ? this.planGraphql(sent, gql) : this.planRest(sent, req, contentType, parsed);
+  }
 
-    if (gql) {
-      const calls = gql.map((call, index): PlannedCall => {
-        const { variables, ...graphql } = call;
-        const name = call.operationName ?? "anonymous";
-        // A hash-only persisted query sent by POST may be a mutation: fail safe and treat it as a write.
-        const unknown = call.persisted && !call.query && method !== "GET";
-        return {
-          key: `graphql ${host} ${name} ${call.operationName ? "" : (call.query ?? "")}`,
-          responseIndex: gql && gql.length > 1 ? index : undefined,
-          shape: {
-            operation: name,
-            kind: "graphql",
-            effect: call.operationType === "mutation" || unknown ? "write" : "read",
-            ...(unknown ? { effectUnknown: true as const } : {}),
-            ...base,
-            graphql,
-            request: request(variables ? { variables } : {}),
-            ...outcome(),
-          },
-        };
-      });
-      const writes = calls.filter((c) => c.shape.effect === "write");
-      const effect: Effect = writes.length > 0 ? "write" : "read";
-      const allowedRead = writes.length > 0 && writes.every((c) => this.allowRead.includes(c.shape.operation));
-      const loginFlow =
-        !allowedRead &&
-        writes.length > 0 &&
-        writes.every((c) =>
-          declaredLoginHost ? !namesChange(c.shape.operation) : c.shape.operation !== "anonymous" && isSignInStep(method, c.shape.operation),
-        );
-      if (loginFlow) for (const c of writes) c.shape.loginFlow = true;
-      if (loginFlow && (declaredLoginHost || guessedLoginHost)) this.noteSignInHost(host);
-      if (allowedRead) for (const c of writes) c.shape.allowedRead = true;
-      return { seq: this.seq++, calls, effect, loginFlow, allowedRead, method, where };
-    }
+  private planGraphql({ method, host, where, base, request, declaredLoginHost, signInHost }: Sent, gql: GraphqlCall[]): Planned {
+    const calls = gql.map((call, index): PlannedCall => {
+      const { variables, ...graphql } = call;
+      const name = call.operationName ?? "anonymous";
+      // A hash-only persisted query sent by POST may be a mutation: fail safe and treat it as a write.
+      const unknown = call.persisted && !call.query && method !== "GET";
+      return {
+        key: `graphql ${host} ${name} ${call.operationName ? "" : (call.query ?? "")}`,
+        responseIndex: gql.length > 1 ? index : undefined,
+        shape: {
+          operation: name,
+          kind: "graphql",
+          effect: call.operationType === "mutation" || unknown ? "write" : "read",
+          ...(unknown ? { effectUnknown: true as const } : {}),
+          ...base,
+          graphql,
+          request: request(variables ? { variables } : {}),
+          ...noOutcome(),
+        },
+      };
+    });
+    const writes = calls.filter((c) => c.shape.effect === "write");
+    const effect: Effect = writes.length > 0 ? "write" : "read";
+    const allowedRead = writes.length > 0 && writes.every((c) => this.allowRead.includes(c.shape.operation));
+    const loginFlow =
+      !allowedRead &&
+      writes.length > 0 &&
+      writes.every((c) =>
+        declaredLoginHost ? !namesChange(c.shape.operation) : c.shape.operation !== "anonymous" && isSignInStep(method, c.shape.operation),
+      );
+    if (loginFlow) for (const c of writes) c.shape.loginFlow = true;
+    if (loginFlow && signInHost) this.noteSignInHost(host);
+    if (allowedRead) for (const c of writes) c.shape.allowedRead = true;
+    return { seq: this.seq++, calls, effect, loginFlow, allowedRead, where };
+  }
 
+  private planRest(
+    { method, url, host, path, where, base, request, declaredLoginHost, signInHost }: Sent,
+    { headers, postData, resourceType }: RequestInfo,
+    contentType: string | undefined,
+    parsed: ReturnType<typeof parseJson> | undefined,
+  ): Planned {
     const effect: Effect = READ_METHODS.has(method) ? "read" : "write";
     // Next.js: a server action POSTs to the page itself with a `next-action` header; nothing shows
     // whether it writes. An RSC stream is the page's render, not data.
-    const serverAction = effect === "write" && header(req.headers, "next-action") !== undefined;
-    const rsc = url.searchParams.has("_rsc") || header(req.headers, "rsc") === "1";
+    const serverAction = effect === "write" && header(headers, "next-action") !== undefined;
+    const rsc = url.searchParams.has("_rsc") || header(headers, "rsc") === "1";
     const query = queryShape(url.searchParams);
-    const body = req.postData && req.postData.length > 0 ? bodyShape(req.postData, contentType, parsed) : undefined;
-    const allowedRead = effect === "write" && this.allowRead.some((p) => where.some((w) => w.includes(p)));
+    const body = postData && postData.length > 0 ? bodyShape(postData, contentType, parsed) : undefined;
+    const allowedRead = effect === "write" && this.matchesAllowRead(where);
     const loginFlow =
       !allowedRead &&
       (declaredLoginHost
         ? isSignInForm(method, path)
-        : effect === "write" &&
-          (isSignInStep(method, path) ||
-            isTokenRequest(method, req.postData, contentType) ||
-            (guessedLoginHost && req.resourceType === "document" && isSignInForm(method, path))));
-    const navigation = req.resourceType === "document" && effect === "read";
+        : effect === "write" && isSignInRequest({ method, host, path, resourceType, postData, contentType }));
+    const navigation = resourceType === "document" && effect === "read";
     // A sign-in page or form on another host: a token request on the site's own API host is not one.
-    if ((loginFlow && (declaredLoginHost || guessedLoginHost || req.resourceType === "document")) || (navigation && (declaredLoginHost || guessedLoginHost))) {
-      this.noteSignInHost(host);
-    }
+    if ((loginFlow && (signInHost || resourceType === "document")) || (navigation && signInHost)) this.noteSignInHost(host);
     const shape: OperationShape = {
       operation: `${method} ${path}`,
       kind: "rest",
@@ -529,9 +362,9 @@ export class CaptureRecorder {
       ...(rsc ? { rsc: true as const } : {}),
       ...base,
       request: request({ ...(query ? { query } : {}), ...(body ? { body } : {}) }),
-      ...outcome(),
+      ...noOutcome(),
     };
-    return { seq: this.seq++, calls: [{ key: `rest ${host} ${method} ${path}`, shape }], effect, loginFlow, allowedRead, serverAction, method, where };
+    return { seq: this.seq++, calls: [{ key: `rest ${host} ${method} ${path}`, shape }], effect, loginFlow, allowedRead, serverAction, where };
   }
 
   /**
@@ -550,9 +383,9 @@ export class CaptureRecorder {
     }
     const raw = new URL(req.url).pathname;
     const path = redactPath(raw);
-    if (this.allowRead.some((p) => `${host}${path}`.includes(p) || `${host}${raw}`.includes(p))) return true;
-    const tokenRequest = isTokenRequest(method, req.postData, header(req.headers ?? {}, "content-type"));
-    if (isSignInStep(method, path) || tokenRequest || (isLoginHostName(host) && req.resourceType === "document" && isSignInForm(method, path))) {
+    if (this.matchesAllowRead([`${host}${path}`, `${host}${raw}`])) return true;
+    const contentType = header(req.headers ?? {}, "content-type");
+    if (isSignInRequest({ method, host, path, resourceType: req.resourceType, postData: req.postData, contentType })) {
       this.noteSignInHost(host);
       return true;
     }
@@ -596,12 +429,7 @@ export class CaptureRecorder {
     const claims = outcome.headers ? bearerClaims(header(outcome.headers, "authorization")) : undefined;
     // Computed once for a body every call shares (a split batch has a value per call): outlining HTML in JSON is not cheap.
     const ok = response !== undefined && response.status >= 200 && response.status < 300;
-    const embeddedOf = (json: unknown) => {
-      const embedded = json === undefined ? [] : htmlInJson(json);
-      const isData = embedded.length > 0 && htmlIsTheData(embedded, htmlCharsInJson(json), JSON.stringify(json).length);
-      return { embedded, isData };
-    };
-    const shared = response && !splitBodies ? embeddedOf(parsed?.ok ? parsed.value : undefined) : undefined;
+    const shared = response && !splitBodies ? embeddedHtml(parsed?.ok ? parsed.value : undefined) : undefined;
     // Shapes are never changed once built, so every call of the request shares this one. A page's texts are never
     // values to redact paths by: a link's label is often a route's name ("Mine regninger" for /mine-regninger).
     const whole = response ? bodyShape(response.body, contentType, parsed) : undefined;
@@ -622,7 +450,7 @@ export class CaptureRecorder {
         const cookies = setCookieNames(header(response.headers, "set-cookie"));
         const headers = headerShape(response.headers, (n) => n === "set-cookie");
         const { embedded, isData } =
-          shared ?? embeddedOf(splitBodies && call.responseIndex !== undefined ? splitBodies[call.responseIndex] : parsed?.ok ? parsed.value : undefined);
+          shared ?? embeddedHtml(splitBodies && call.responseIndex !== undefined ? splitBodies[call.responseIndex] : parsed?.ok ? parsed.value : undefined);
         // Marked only when a 2xx answer's HTML is the data: not an error or bot-wall page, not a SPA's empty
         // shell, not one rich-text field of a JSON API.
         const pageData = body.kind === "html" && outlineHasData(body.outline);
@@ -691,76 +519,4 @@ export class CaptureRecorder {
     }
     return [...merged.values()].sort((a, b) => a.first - b.first).map((o) => o.shape);
   }
-}
-
-function mergeResponse(a: ResponseShape, b: ResponseShape): ResponseShape {
-  const headers = a.headers && b.headers ? mergeHeaders(a.headers, b.headers) : (a.headers ?? b.headers);
-  const cookies = [...new Set([...(a.setCookies ?? []), ...(b.setCookies ?? [])])].sort();
-  const contentType = a.contentType ?? b.contentType;
-  const embedded = mergeHtmlInJson(a.htmlInJson ?? [], b.htmlInJson ?? []);
-  return {
-    status: a.status,
-    ...(contentType ? { contentType } : {}),
-    ...(headers ? { headers } : {}),
-    ...(cookies.length ? { setCookies: cookies } : {}),
-    body: mergeBodies(a.body, b.body),
-    ...(embedded.length ? { htmlInJson: embedded } : {}),
-  };
-}
-
-/** Joins two observations of one Operation: two calls in one Capture, or the same Operation in two Captures. */
-export function mergeOperation(a: OperationShape, b: OperationShape): OperationShape {
-  const responses = [...a.responses];
-  for (const r of b.responses) {
-    const i = responses.findIndex((x) => x.status === r.status);
-    if (i === -1) responses.push(r);
-    else responses[i] = mergeResponse(responses[i]!, r);
-  }
-  responses.sort((x, y) => x.status - y.status);
-  // A query string on only some of the calls: each of its keys is optional, as a key seen only sometimes is.
-  const query = a.request.query && b.request.query ? mergeShapes(a.request.query, b.request.query) : allOptional(a.request.query ?? b.request.query);
-  const variables = mergeOptional(a.request.variables, b.request.variables);
-  const bearer = mergeOptional(a.request.bearerClaims, b.request.bearerClaims);
-  const body = a.request.body && b.request.body ? mergeBodies(a.request.body, b.request.body) : (a.request.body ?? b.request.body);
-  const pages = [...new Set([...(a.pages ?? []), ...(b.pages ?? [])])];
-  return {
-    ...a,
-    ...(pages.length ? { pages } : {}),
-    effect: a.effect === "write" || b.effect === "write" ? "write" : "read",
-    ...markers(b), // a's are already in ...a
-    graphql: a.graphql && !a.graphql.query && b.graphql?.query ? b.graphql : a.graphql,
-    request: {
-      headers: mergeHeaders(a.request.headers, b.request.headers),
-      ...(query ? { query } : {}),
-      ...(variables ? { variables } : {}),
-      ...(body ? { body } : {}),
-      ...(bearer ? { bearerClaims: bearer } : {}),
-    },
-    responses,
-    seen: a.seen + b.seen,
-    aborted: a.aborted + b.aborted,
-  };
-}
-
-/** An object shape with every key optional (a query string some calls did not have at all). */
-function allOptional(shape: Shape | undefined): Shape | undefined {
-  if (shape?.type !== "object") return shape;
-  return { ...shape, optional: Object.keys(shape.fields).sort() };
-}
-
-/** File names for the shape files: the Operation name made path-safe, unique within one Capture. */
-export function shapeFileNames(ops: OperationShape[], originHost: string): string[] {
-  const used = new Set<string>();
-  return ops.map((op) => {
-    let base =
-      op.kind === "graphql"
-        ? op.operation
-        : `${op.method}-${op.path.replace(/:id/g, "id").replace(/^\/|\/$/g, "") || "root"}`;
-    if (op.host !== originHost) base = `${op.host}-${base}`;
-    base = base.replace(/[^A-Za-z0-9_.-]+/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "") || "operation";
-    let name = base;
-    for (let i = 2; used.has(name.toLowerCase()); i++) name = `${base}-${i}`;
-    used.add(name.toLowerCase());
-    return `${name}.shape.json`;
-  });
 }

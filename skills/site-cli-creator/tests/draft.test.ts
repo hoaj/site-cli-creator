@@ -8,7 +8,8 @@ import { extractHtml } from "../starter/skill/cli/src/runtime/html";
 import { draftOperation, namePathParams, operationFileName } from "../tools/lib/draft";
 import { fromSource } from "../tools/lib/draft-html";
 import { GENERATOR_ROOT, SKILL_ROOT } from "../tools/lib/paths";
-import { CaptureRecorder, type OperationShape, type RequestInfo } from "../tools/lib/recorder";
+import type { OperationShape } from "../tools/lib/operation-shape";
+import { CaptureRecorder, type RequestInfo } from "../tools/lib/recorder";
 
 const TOOL = join(SKILL_ROOT, "tools", "draft-contract.ts");
 const RUNTIME = join(SKILL_ROOT, "starter", "skill", "cli", "src", "runtime");

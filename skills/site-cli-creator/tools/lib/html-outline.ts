@@ -29,6 +29,9 @@ export type HtmlNode = {
 
 export type HtmlOutline = { outline: HtmlNode[]; truncated?: true };
 
+/** Where a JSON answer held HTML strings, as a Fingerprint path, and the outline of what they held. */
+export type HtmlInJson = { path: string } & HtmlOutline;
+
 type Node = AnyNode;
 
 /** Elements whose content is never page data: dropped with everything in them. */
@@ -185,7 +188,7 @@ function signature(n: HtmlNode): string {
 }
 
 /** The nodes in an outline, children included. */
-function sizeOf(nodes: HtmlNode[]): number {
+export function sizeOf(nodes: HtmlNode[]): number {
   return nodes.reduce((n, c) => n + 1 + sizeOf(c.children ?? []), 0);
 }
 
@@ -239,8 +242,8 @@ export function mergeOutlined(a: { outline?: HtmlNode[]; truncated?: true }, b: 
 }
 
 /** Two observations' `htmlInJson` lists joined by path (a response seen twice, or in two Captures). */
-export function mergeHtmlInJson<T extends { path: string; outline: HtmlNode[]; truncated?: true }>(a: T[], b: T[]): { path: string; outline: HtmlNode[]; truncated?: true }[] {
-  const out: { path: string; outline: HtmlNode[]; truncated?: true }[] = [...a];
+export function mergeHtmlInJson(a: HtmlInJson[], b: HtmlInJson[]): HtmlInJson[] {
+  const out = [...a];
   for (const e of b) {
     const i = out.findIndex((x) => x.path === e.path);
     if (i === -1) out.push(e);
@@ -258,13 +261,13 @@ export function outlineHasData(nodes: HtmlNode[] | undefined): boolean {
  * Whether a JSON answer's HTML strings are its data (Drupal's `/views/ajax`, whose JSON is commands around
  * the HTML) rather than one rich-text field of a JSON API: they hold a repeated element or half its text.
  */
-export function htmlIsTheData(found: { outline: HtmlNode[] }[], htmlChars: number, jsonChars: number): boolean {
+function htmlIsTheData(found: HtmlInJson[], htmlChars: number, jsonChars: number): boolean {
   if (!found.some((e) => outlineHasData(e.outline))) return false;
   return jsonChars > 0 && htmlChars / jsonChars >= 0.5;
 }
 
 /** The characters of the HTML strings inside a JSON value. */
-export function htmlCharsInJson(value: unknown, depth = 0): number {
+function htmlCharsInJson(value: unknown, depth = 0): number {
   if (depth > 64) return 0;
   if (typeof value === "string") return looksLikeHtml(value) ? value.length : 0;
   if (Array.isArray(value)) return value.reduce<number>((n, v) => n + htmlCharsInJson(v, depth + 1), 0);
@@ -288,7 +291,7 @@ export function mergeOutlines(a: HtmlNode[], b: HtmlNode[]): HtmlNode[] {
  * field), with the outline of what each held. Paths are written as in a Fingerprint: `[].data`, with
  * keys that carry data as `{}`.
  */
-export function htmlInJson(value: unknown): { path: string; outline: HtmlNode[]; truncated?: true }[] {
+export function htmlInJson(value: unknown): HtmlInJson[] {
   const found = new Map<string, HtmlOutline>();
   // A sample per path is enough for its outline: a JSON API with 500 rich-text items is not parsed 500 times.
   const outlined = new Map<string, number>();
@@ -308,4 +311,10 @@ export function htmlInJson(value: unknown): { path: string; outline: HtmlNode[];
   };
   walk(value, "", 0);
   return [...found].map(([path, o]) => ({ path, ...o }));
+}
+
+/** The HTML inside a JSON answer (undefined: the answer was no JSON), and whether it is the answer's data. */
+export function embeddedHtml(json: unknown): { embedded: HtmlInJson[]; isData: boolean } {
+  const embedded = json === undefined ? [] : htmlInJson(json);
+  return { embedded, isData: embedded.length > 0 && htmlIsTheData(embedded, htmlCharsInJson(json), JSON.stringify(json).length) };
 }

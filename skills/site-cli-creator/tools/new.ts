@@ -19,11 +19,13 @@ import {
   MANIFESTS,
   MARKETPLACES,
   marketplaceEntry,
+  readJson,
   writeJson,
   type PluginInfo,
 } from "./lib/manifests";
 import { fail, progress, runTool } from "./lib/output";
 import { generatorVersion, starterDir, toolCommand } from "./lib/paths";
+import { generatedPath, pluginTokens, type Generated } from "./lib/plugin-files";
 import { copyPluginStarter, WORKFLOWS } from "./lib/render";
 import { assertWritableDir, requireDir } from "./lib/scaffold";
 import { systemProbe, unmetRequirements } from "./lib/requirements";
@@ -99,12 +101,7 @@ function checkSharedRoot(root: string, plugin: string): { markets: (keyof typeof
   let marketplace = "";
   for (const k of markets) {
     const path = join(root, MARKETPLACES[k]);
-    let parsed: { name?: unknown; plugins?: unknown };
-    try {
-      parsed = JSON.parse(readFileSync(path, "utf8"));
-    } catch {
-      fail(`not valid JSON: ${path}`);
-    }
+    const parsed = readJson<{ name?: unknown; plugins?: unknown }>(path);
     if (!Array.isArray(parsed.plugins)) fail(`${path} has no "plugins" list`);
     if (parsed.plugins.some((p) => (p as { name?: unknown })?.name === plugin)) fail(`${MARKETPLACES[k]} already lists a plugin named ${plugin}`);
     if (!marketplace && typeof parsed.name === "string") marketplace = parsed.name;
@@ -135,7 +132,6 @@ await runTool(async () => {
   if (!values.dir === !values.into) fail(`pass either --dir (a plugin in its own repo) or --into (a shared marketplace repo)\nusage: ${USAGE}`);
   const plugin = requireKebab("plugin", values.plugin);
   if (!/^[\w.-]+\/[\w.-]+$/.test(values.repo)) fail(`--repo must be owner/name, got "${values.repo}"`);
-  const owner = values.repo.split("/")[0] as string;
   const layout: Layout = values.into ? "shared" : "standalone";
   const { PREFIX, PLUGIN_DIR } = layoutTokens(layout, plugin);
   const root = resolve((values.into ?? values.dir) as string);
@@ -154,12 +150,9 @@ await runTool(async () => {
 
   const generatedWith = generatorVersion();
   const tagPrefix = `${PREFIX}v`;
+  const info: PluginInfo = { plugin, repo: values.repo, description: values.description, maintainer: values.maintainer, pluginDir: PLUGIN_DIR };
   const tokens: Tokens = {
-    PLUGIN: plugin,
-    REPO: values.repo,
-    OWNER: owner,
-    DESCRIPTION: values.description,
-    MAINTAINER: values.maintainer,
+    ...pluginTokens(info),
     GENERATOR_VERSION: generatedWith,
     PREFIX,
     PLUGIN_DIR,
@@ -169,7 +162,6 @@ await runTool(async () => {
   const inPlugin = (rel: string) => relative(root, join(dir, rel));
   const files = copyPluginStarter(starter, root, dir, tokens, layout, INITIAL_VERSION);
 
-  const info: PluginInfo = { plugin, repo: values.repo, description: values.description, maintainer: values.maintainer, pluginDir: PLUGIN_DIR };
   const manifests: Record<string, unknown> = buildManifests(info);
   for (const [key, rel] of Object.entries(MANIFESTS)) {
     writeJson(join(dir, rel), manifests[key]);
@@ -179,7 +171,7 @@ await runTool(async () => {
     // The shared repo's marketplace lists the plugin; the plugin has no marketplace of its own.
     for (const k of shared.markets) {
       const path = join(root, MARKETPLACES[k]);
-      writeFileSync(path, appendPluginEntry(readFileSync(path, "utf8"), marketplaceEntry(k, { ...info, pluginDir: PLUGIN_DIR })));
+      writeFileSync(path, appendPluginEntry(readFileSync(path, "utf8"), marketplaceEntry(k, info)));
       files.push(MARKETPLACES[k]);
     }
   } else {
@@ -190,7 +182,8 @@ await runTool(async () => {
     }
   }
   // pluginDir and tagPrefix tell add-skill, fix and the release steps where the plugin sits and how its tags read.
-  writeJson(join(dir, "generated.json"), { generatedWith, maintainer: values.maintainer, pluginDir: PLUGIN_DIR, tagPrefix });
+  const generated: Generated = { generatedWith, maintainer: values.maintainer, pluginDir: PLUGIN_DIR, tagPrefix };
+  writeJson(generatedPath(dir), generated);
   files.push(inPlugin("generated.json"));
   if (!existsSync(join(dir, "README.md"))) {
     writeFileSync(join(dir, "README.md"), fallbackReadme(info));

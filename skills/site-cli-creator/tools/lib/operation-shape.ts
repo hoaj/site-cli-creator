@@ -1,0 +1,159 @@
+// What a Capture keeps of one Operation (a shape file, and its entry in index.json), and how two
+// observations of it become one. Shapes only: recorder.ts makes them.
+import { mergeBodies, type BodyShape } from "./body-shape";
+import type { GraphqlCall } from "./graphql";
+import { mergeHtmlInJson, type HtmlInJson } from "./html-outline";
+import { mergeOptional, mergeShapes, type Shape } from "./shape";
+
+export type Effect = "read" | "write";
+
+type ResponseShape = {
+  status: number;
+  contentType?: string;
+  /** Response header names; values only for the allowlist. Set-Cookie is listed in `setCookies` instead. */
+  headers?: Record<string, string | null>;
+  /** Names of the cookies the response sets, never their values: where a bootstrap's cookie comes from. */
+  setCookies?: string[];
+  body: BodyShape;
+  /** HTML strings inside a JSON answer (Drupal's /views/ajax): where each sits, as a Fingerprint path, and its outline. */
+  htmlInJson?: HtmlInJson[];
+};
+
+/** The true-or-absent flags an OperationShape may carry, in the order the Capture writes them. */
+const MARKERS = ["effectUnknown", "loginFlow", "navigation", "allowedRead", "serverAction", "rsc", "html"] as const;
+
+type Markers = Partial<Record<(typeof MARKERS)[number], true>>;
+
+/** The markers set on `op`, as `{name: true}`. */
+export function markers(op: Markers): Markers {
+  return Object.fromEntries(MARKERS.filter((k) => op[k]).map((k) => [k, true]));
+}
+
+export type OperationShape = {
+  operation: string;
+  kind: "graphql" | "rest";
+  effect: Effect;
+  /** A persisted GraphQL query sent by POST with only a hash: nothing shows whether it writes, so the Capture treated it as a write. Decide its effect yourself. */
+  effectUnknown?: true;
+  /** Part of signing in (a login host, a token or post-login step), let through: it belongs in site.ts, not operations/. */
+  loginFlow?: true;
+  /** A page load (a document request), not an API call. */
+  navigation?: true;
+  /** Let through because --allow-read named it. */
+  allowedRead?: true;
+  /** A Next.js server action (a POST with a `next-action` header): an RPC into the page's server code, never an Operation. */
+  serverAction?: true;
+  /** A React Server Component stream (`text/x-component`, `?_rsc=`, an `rsc: 1` header): no JSON, so no Zod Contract can parse it. */
+  rsc?: true;
+  /**
+   * The answer is HTML (a page, a fragment) or a JSON answer that carries HTML strings: an HTML
+   * Operation can read it with `html.fields` (reference/contracts.md, HTML Operations).
+   */
+  html?: true;
+  resourceType: string;
+  host: string;
+  method: string;
+  path: string;
+  /**
+   * The pages that sent it, as redacted paths (`host/path` for a page on another host), in the
+   * order first seen. capture.ts lists them in index.json only, never in the shape file.
+   */
+  pages?: string[];
+  graphql?: Omit<GraphqlCall, "variables">;
+  request: {
+    headers: Record<string, string | null>;
+    query?: Shape;
+    variables?: Shape;
+    body?: BodyShape;
+    /** Claim names and types of a bearer JWT in the `authorization` header (what postLogin can decode), never their values. */
+    bearerClaims?: Shape;
+  };
+  responses: ResponseShape[];
+  seen: number;
+  aborted: number;
+};
+
+/** One Operation as a Capture's index.json lists it. */
+export type CaptureEntry = Pick<OperationShape, "operation" | "kind" | "effect" | "method" | "host" | "path" | "pages" | "seen" | "aborted"> &
+  Markers & { file: string };
+
+/** The folder under captures/ an explore Capture goes to; never a Task's slug. */
+export const EXPLORE = "explore";
+
+function mergeHeaders(a: Record<string, string | null>, b: Record<string, string | null>) {
+  const out = { ...a };
+  for (const [k, v] of Object.entries(b)) out[k] = out[k] ?? v;
+  return Object.fromEntries(Object.entries(out).sort(([x], [y]) => x.localeCompare(y)));
+}
+
+function mergeResponse(a: ResponseShape, b: ResponseShape): ResponseShape {
+  const headers = a.headers && b.headers ? mergeHeaders(a.headers, b.headers) : (a.headers ?? b.headers);
+  const cookies = [...new Set([...(a.setCookies ?? []), ...(b.setCookies ?? [])])].sort();
+  const contentType = a.contentType ?? b.contentType;
+  const embedded = mergeHtmlInJson(a.htmlInJson ?? [], b.htmlInJson ?? []);
+  return {
+    status: a.status,
+    ...(contentType ? { contentType } : {}),
+    ...(headers ? { headers } : {}),
+    ...(cookies.length ? { setCookies: cookies } : {}),
+    body: mergeBodies(a.body, b.body),
+    ...(embedded.length ? { htmlInJson: embedded } : {}),
+  };
+}
+
+/** Joins two observations of one Operation: two calls in one Capture, or the same Operation in two Captures. */
+export function mergeOperation(a: OperationShape, b: OperationShape): OperationShape {
+  const responses = [...a.responses];
+  for (const r of b.responses) {
+    const i = responses.findIndex((x) => x.status === r.status);
+    if (i === -1) responses.push(r);
+    else responses[i] = mergeResponse(responses[i]!, r);
+  }
+  responses.sort((x, y) => x.status - y.status);
+  // A query string on only some of the calls: each of its keys is optional, as a key seen only sometimes is.
+  const query = a.request.query && b.request.query ? mergeShapes(a.request.query, b.request.query) : allOptional(a.request.query ?? b.request.query);
+  const variables = mergeOptional(a.request.variables, b.request.variables);
+  const bearer = mergeOptional(a.request.bearerClaims, b.request.bearerClaims);
+  const body = a.request.body && b.request.body ? mergeBodies(a.request.body, b.request.body) : (a.request.body ?? b.request.body);
+  const pages = [...new Set([...(a.pages ?? []), ...(b.pages ?? [])])];
+  return {
+    ...a,
+    ...(pages.length ? { pages } : {}),
+    effect: a.effect === "write" || b.effect === "write" ? "write" : "read",
+    ...markers(b), // a's are already in ...a
+    graphql: a.graphql && !a.graphql.query && b.graphql?.query ? b.graphql : a.graphql,
+    request: {
+      headers: mergeHeaders(a.request.headers, b.request.headers),
+      ...(query ? { query } : {}),
+      ...(variables ? { variables } : {}),
+      ...(body ? { body } : {}),
+      ...(bearer ? { bearerClaims: bearer } : {}),
+    },
+    responses,
+    seen: a.seen + b.seen,
+    aborted: a.aborted + b.aborted,
+  };
+}
+
+/** An object shape with every key optional (a query string some calls did not have at all). */
+function allOptional(shape: Shape | undefined): Shape | undefined {
+  if (shape?.type !== "object") return shape;
+  return { ...shape, optional: Object.keys(shape.fields).sort() };
+}
+
+/** File names for the shape files: the Operation name made path-safe, unique within one Capture. */
+export function shapeFileNames(ops: OperationShape[], originHost: string): string[] {
+  const used = new Set<string>();
+  return ops.map((op) => {
+    let base =
+      op.kind === "graphql"
+        ? op.operation
+        : `${op.method}-${op.path.replace(/:id/g, "id").replace(/^\/|\/$/g, "") || "root"}`;
+    if (op.host !== originHost) base = `${op.host}-${base}`;
+    base = base.replace(/[^A-Za-z0-9_.-]+/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "") || "operation";
+    let name = base;
+    for (let i = 2; used.has(name.toLowerCase()); i++) name = `${base}-${i}`;
+    used.add(name.toLowerCase());
+    return `${name}.shape.json`;
+  });
+}
