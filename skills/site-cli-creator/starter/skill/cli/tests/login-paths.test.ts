@@ -3,11 +3,11 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { z } from "zod";
 import { Client } from "../src/runtime/call";
-import { errorEnvelope, Failure } from "../src/runtime/envelope";
+import { errorEnvelope } from "../src/runtime/envelope";
 import { defineOperation } from "../src/runtime/operation";
 import { saveSession } from "../src/runtime/session";
 import { isLoginPath, siteProblems } from "../src/runtime/site";
-import { client, fakeFetch, getOrder, json, loginSite, makeDeps, ORIGIN, renameOrder, tempHome } from "./helpers";
+import { client, failure, fakeFetch, getOrder, html, json, loginSite, makeDeps, ORIGIN, renameOrder, tempHome } from "./helpers";
 
 let home: ReturnType<typeof tempHome>;
 beforeEach(() => (home = tempHome()));
@@ -15,20 +15,9 @@ afterEach(() => home.cleanup());
 
 const saved = () => saveSession(home.dir, { headers: { authorization: "Bearer old" }, ids: { customerId: "C-1" } });
 const redirect = (location: string, status = 302) => new Response(null, { status, headers: { location } });
-const html = (body: string, status = 200) => new Response(body, { status, headers: { "content-type": "text/html; charset=utf-8" } });
 const SIGNED_IN = { id: "1", total: 5 };
 const withLogin = (login: Record<string, unknown>) => loginSite({ login: { ...loginSite().login!, ...login } });
 const signedIn = (r: { headers: Record<string, string> }) => r.headers.authorization === "Bearer new";
-
-async function failure(p: Promise<unknown>): Promise<Failure> {
-  try {
-    await p;
-  } catch (e) {
-    if (e instanceof Failure) return e;
-    throw e;
-  }
-  throw new Error("expected a Failure");
-}
 
 describe("login.paths: a redirect to the site's own sign-in page", () => {
   const site = () => withLogin({ paths: ["/login"] });
