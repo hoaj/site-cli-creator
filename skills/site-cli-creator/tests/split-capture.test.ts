@@ -2,9 +2,9 @@ import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { SKILL_ROOT } from "../tools/lib/paths";
+import { runTool, toolPath } from "./tool";
 
-const SPLIT = join(SKILL_ROOT, "tools", "split-capture.ts");
+const SPLIT = toolPath("split-capture");
 const work = mkdtempSync(join(tmpdir(), "split-capture-test-"));
 const skill = join(work, "skill");
 const explore = join(skill, "captures", "explore");
@@ -68,10 +68,7 @@ beforeEach(() => {
   writeFileSync(join(explore, "index.json"), `${JSON.stringify(index, null, 2)}\n`);
 });
 
-function split(args: string[]) {
-  const p = Bun.spawnSync([process.execPath, SPLIT, "--skill-dir", skill, ...args], { stdout: "pipe", stderr: "pipe" });
-  return { code: p.exitCode, out: JSON.parse(p.stdout.toString()), stderr: p.stderr.toString() };
-}
+const split = (args: string[]) => runTool(SPLIT, ["--skill-dir", skill, ...args]);
 
 describe("split-capture.ts", () => {
   test("copies the chosen Operations into captures/<task>/ with an index.json for that Task (#84)", () => {
@@ -171,8 +168,8 @@ describe("split-capture.ts", () => {
   });
 
   test("--help lists every flag, exit 0", () => {
-    const p = Bun.spawnSync([process.execPath, SPLIT, "--help"], { stdout: "pipe", stderr: "pipe" });
-    expect(p.exitCode).toBe(0);
-    expect(Object.keys(JSON.parse(p.stdout.toString()).flags)).toEqual(["--skill-dir", "--task", "--op", "--start-path"]);
+    const r = runTool(SPLIT, ["--help"]);
+    expect(r.code).toBe(0);
+    expect(Object.keys(r.out.flags)).toEqual(["--skill-dir", "--task", "--op", "--start-path"]);
   });
 });

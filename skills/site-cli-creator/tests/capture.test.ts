@@ -3,9 +3,9 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Server } from "bun";
-import { SKILL_ROOT } from "../tools/lib/paths";
+import { runTool, toolPath } from "./tool";
 
-const CAPTURE = join(SKILL_ROOT, "tools", "capture.ts");
+const CAPTURE = toolPath("capture");
 const CHROME = process.env.SITE_CLI_CHROME ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const hasChrome = process.platform !== "darwin" || existsSync(CHROME);
 
@@ -514,8 +514,7 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
     expect(kinds).not.toContain("graphql");
     const shape = join(r.dir, "GET-api-search-suppliers.shape.json");
     expect(JSON.parse(readFileSync(shape, "utf8")).request.query.fields).toEqual({ query: { type: "string" }, limit: { type: "string" }, sortBy: { type: "string" } });
-    const draft = Bun.spawnSync([process.execPath, join(SKILL_ROOT, "tools", "draft-contract.ts"), shape], { stdout: "pipe", stderr: "pipe" });
-    const source = JSON.parse(draft.stdout.toString()).source as string;
+    const source = runTool(toolPath("draft-contract"), [shape]).out.source as string;
     expect(source).toContain('query: (v) => ({ query: v["query"], limit: v["limit"], sortBy: v["sortBy"] })');
     expect(source).toContain("    query: z.string(),");
     expect(source).not.toContain(SEARCH_WORD);
@@ -653,9 +652,9 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
     expect(ajax.responses[0].htmlInJson).toEqual([{ path: "[].data", outline: [{ tag: "div", classes: ["view"], children: [{ tag: "span", classes: ["who"], text: true, many: true }] }] }]);
 
     // A page load that answered HTML can be a Task's Operation: split-capture takes it.
-    const split = Bun.spawnSync([process.execPath, join(SKILL_ROOT, "tools", "split-capture.ts"), "--skill-dir", skill, "--task", "event-list", "--op", "GET /events"], { stdout: "pipe", stderr: "pipe" });
-    expect(split.exitCode, split.stdout.toString() + split.stderr.toString()).toBe(0);
-    expect(JSON.parse(split.stdout.toString())).toMatchObject({ task: "event-list", startPath: "/events", operations: [{ operation: "GET /events" }] });
+    const split = runTool(toolPath("split-capture"), ["--skill-dir", skill, "--task", "event-list", "--op", "GET /events"]);
+    expect(split.code, JSON.stringify(split.out) + split.stderr).toBe(0);
+    expect(split.out).toMatchObject({ task: "event-list", startPath: "/events", operations: [{ operation: "GET /events" }] });
   }, 120_000);
 
   test("a token exchange on a host not in site.ts goes through, and a write aborted there names --login-host while recording (#85)", async () => {
@@ -806,10 +805,7 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
 
 describe("capture.ts flags", () => {
   test("bad input is a JSON error before Chrome starts", () => {
-    const run = (args: string[]) => {
-      const p = Bun.spawnSync([process.execPath, CAPTURE, ...args], { stdout: "pipe", stderr: "pipe" });
-      return { code: p.exitCode, out: JSON.parse(p.stdout.toString()) };
-    };
+    const run = (args: string[]) => runTool(CAPTURE, args);
     expect(run(["--task", "x", "--url", "https://a.example"]).out.error.message).toContain("missing --skill-dir");
     expect(run(["--skill-dir", work, "--task", "Bad Task", "--url", "https://a.example"]).out.error.message).toContain("kebab-case");
     expect(run(["--skill-dir", work, "--task", "x", "--url", "nope"]).out.error.message).toContain("--url must be a URL");
@@ -827,9 +823,8 @@ describe("capture.ts flags", () => {
   }, 30_000);
 
   test("--help documents every flag and the --script contract, exit 0", () => {
-    const p = Bun.spawnSync([process.execPath, CAPTURE, "--help"], { stdout: "pipe", stderr: "pipe" });
-    expect(p.exitCode).toBe(0);
-    const out = JSON.parse(p.stdout.toString());
+    const { code, out } = runTool(CAPTURE, ["--help"]);
+    expect(code).toBe(0);
     expect(Object.keys(out.flags)).toEqual(["--skill-dir", "--task", "--explore", "--url", "--write", "--write-op", "--allow-read", "--script", "--profile", "--headless", "--origin", "--login-host"]);
     expect(out.notes.join(" ")).toContain("export default async (page)");
   });

@@ -21,6 +21,7 @@ import { findChrome } from "../starter/skill/cli/src/runtime/chrome";
 import { generatorVersion, SKILL_ROOT } from "../tools/lib/paths";
 import { withFreePort } from "../starter/skill/cli/tests/helpers";
 import { mcpCall, setupAction, signIn, upload } from "./remote-client";
+import { cleanEnv } from "./tool";
 
 const TOOLS = join(SKILL_ROOT, "tools");
 const BUN = process.execPath;
@@ -63,13 +64,6 @@ async function spawn(cmd: string[], opts: { cwd?: string; env?: Record<string, s
   } finally {
     live.delete(proc);
   }
-}
-
-/** The environment without anything a developer's shell may have set for site CLIs. */
-function cleanEnv(): Record<string, string | undefined> {
-  const env: Record<string, string | undefined> = {};
-  for (const [k, v] of Object.entries(process.env)) if (!k.startsWith("SITE_CLI_") && k !== "STARTER_DIR") env[k] = v;
-  return env;
 }
 
 /** stdout must be exactly one JSON document, whatever the outcome. */

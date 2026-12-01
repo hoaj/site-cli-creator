@@ -6,10 +6,11 @@ import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
 import { generatorVersion, SKILL_ROOT } from "../tools/lib/paths";
 import { pickBase } from "../tools/lib/upgrade";
+import { runTool, toolPath, type ToolResult } from "./tool";
 
-const NEW = join(SKILL_ROOT, "tools", "new.ts");
-const ADD_SKILL = join(SKILL_ROOT, "tools", "add-skill.ts");
-const UPGRADE = join(SKILL_ROOT, "tools", "upgrade.ts");
+const NEW = toolPath("new");
+const ADD_SKILL = toolPath("add-skill");
+const UPGRADE = toolPath("upgrade");
 const REAL_STARTER = join(SKILL_ROOT, "starter");
 const OLD = "0.0.1";
 const LATER = "0.0.2";
@@ -20,19 +21,7 @@ let starters: string;
 let base: string;
 let later: string;
 
-type Result = { code: number; out: any; stderr: string };
-
-function run(tool: string, args: string[], starter: string): Result {
-  const proc = Bun.spawnSync([process.execPath, tool, ...args], { env: { ...process.env, STARTER_DIR: starter }, stdout: "pipe", stderr: "pipe" });
-  const stdout = proc.stdout.toString();
-  let out: any;
-  try {
-    out = JSON.parse(stdout);
-  } catch {
-    out = stdout;
-  }
-  return { code: proc.exitCode ?? -1, out, stderr: proc.stderr.toString() };
-}
+const run = (tool: string, args: string[], starter: string) => runTool(tool, args, { STARTER_DIR: starter });
 
 function git(cwd: string, ...args: string[]): string {
   const proc = Bun.spawnSync(["git", "-c", "user.email=test@example.com", "-c", "user.name=test", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
@@ -124,7 +113,7 @@ describe("pickBase", () => {
 describe("upgrade, a plugin in its own repo", () => {
   let dir: string;
   let fresh: string;
-  let result: Result;
+  let result: ToolResult;
   const siteCode: Record<string, string> = {};
 
   beforeAll(() => {
