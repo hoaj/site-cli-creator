@@ -18,9 +18,9 @@ import { writeJson } from "./lib/manifests";
 import { fail, firstLine, progress, runTool } from "./lib/output";
 import { toolCommand } from "./lib/paths";
 import { CaptureRecorder, markers, shapeFileNames, type Planned } from "./lib/recorder";
+import { LoadLog, pageAnswer, refusedPage, type PageAnswer } from "./lib/refused-page";
 import { parseHttpUrl, parseOrigin } from "./lib/scaffold";
 import { redactPath } from "./lib/shape";
-import { blockSignal, parsedBody } from "../starter/skill/cli/src/runtime/call";
 import { loginHostName } from "../starter/skill/cli/src/runtime/site";
 
 const USAGE =
@@ -195,46 +195,13 @@ async function loadScript(file: string): Promise<(page: Page) => Promise<void>> 
   return mod.default as (page: Page) => Promise<void>;
 }
 
-/** The statuses of a refused page load: the Capture's own rule (ARCHITECTURE §6). */
-const REFUSALS = new Set([403, 429, 503]);
-
-/** An answer with data: 2xx, or a 304 the profile's cache revalidated. */
-const withData = (status: number) => (status >= 200 && status < 300) || status === 304;
-
-/** A main-frame page load's answer: its status, and the bot wall whose block page it is. */
-type PageAnswer = { status: number; blocked?: string };
-
-/**
- * A page load's answer (#119), read as the load finishes, before a challenge's script can move on. The
- * bot protection is told as the CLI tells one (blockSignal). The body stays in memory; only the status and
- * the vendor's name are kept. Headers go in one line at a time: a response's Set-Cookie lines joined into
- * one value (allHeaders) are no valid header value.
- */
-async function pageAnswer(req: Request): Promise<PageAnswer | undefined> {
+/** A page load's answer, read as the load finishes, before a challenge's script can move on. The body stays in memory. */
+async function readPageAnswer(req: Request): Promise<PageAnswer | undefined> {
   const response = await req.response();
   if (!response) return undefined;
-  const status = response.status();
-  const headers = new Headers();
-  for (const { name, value } of await response.headersArray()) headers.append(name, value);
-  const text = (await response.body().catch(() => undefined))?.toString("utf8");
-  const blocked = blockSignal(status, headers, text === undefined ? undefined : parsedBody(text));
-  return { status, ...(blocked ? { blocked } : {}) };
-}
-
-/**
- * What a Capture says when the tab's last page load was refused and no other call answered with data (#119).
- * `kept`: an earlier Capture of the Task was kept, so no shapes were written (#158).
- */
-function refusedPage({ status, blocked }: PageAnswer, headless: boolean, kept: boolean): string {
-  const what = blocked
-    ? `The tab's last page load answered ${status}, the block page of a bot wall (${blocked}), and no other call answered with data (2xx or 304), sign-in steps aside: the site refused this Chrome`
-    : `The tab's last page load answered ${status} and no other call answered with data (2xx or 304), sign-in steps aside: the site refused this Chrome (a bot wall, a blocked address) or is down`;
-  return (
-    `${what}, so the Task's data never loaded${kept ? "" : " and the shapes hold only the refusal"}. ` +
-    (headless ? "A wall may refuse only headless Chrome: capture again without --headless (--script still drives the page). " : "") +
-    "A challenge solved in the window sends its answer as a write, which a read Task aborts (stderr names each aborted write): capture again with --allow-read <its path>. " +
-    `${blocked ? "The CLI will likely meet the same wall" : "If it is a bot wall, the CLI will likely meet it too"}: reference/fix.md#2c-a-bot-block.`
-  );
+  const headers = await response.headersArray();
+  const body = (await response.body().catch(() => undefined))?.toString("utf8");
+  return pageAnswer(response.status(), headers, body);
 }
 
 /** The files of an earlier Capture in `dir`: its shape files and index.json. */
@@ -314,10 +281,7 @@ await runTool(async () => {
   /** In-scope requests sent but not yet finished or failed. */
   const inflight = new Set<Request>();
   let open = true;
-  /** In-scope main-frame page loads that are no sign-in step, in the order they finished, each with its answer (#119). */
-  const pageLoads: Promise<PageAnswer | undefined>[] = [];
-  /** Whether a fetch, XHR or event stream other than a sign-in step answered with data (#119). */
-  let fetchedData = false;
+  const loadLog = new LoadLog();
   const planOf = (req: Request): Planned | null => {
     if (!plans.has(req)) {
       plans.set(
@@ -418,14 +382,13 @@ await runTool(async () => {
   });
   context.on("requestfinished", (req) => {
     const plan = planOf(req);
-    if (open && plan && !plan.loginFlow && isPageLoad(req)) pageLoads.push(pageAnswer(req).catch(() => undefined));
+    if (open && plan && !plan.loginFlow && isPageLoad(req)) loadLog.addPage(readPageAnswer(req));
     track(req, async () => {
       if (!plan) return;
       const response = await req.response();
       const headers = await req.allHeaders().catch(() => req.headers());
       if (!response) return recorder.record(plan, { headers });
-      // A frame's document is not the Task's data: a block page may frame a resource of the site that answers 200.
-      if (!plan.loginFlow && req.resourceType() !== "document" && withData(response.status())) fetchedData = true;
+      if (!plan.loginFlow && req.resourceType() !== "document") loadLog.addFetch(response.status());
       const body = await response.body().catch(() => null);
       const responseHeaders = await response.allHeaders().catch(() => response.headers());
       recorder.record(plan, { headers, response: { status: response.status(), headers: responseHeaders, body } });
@@ -483,7 +446,7 @@ await runTool(async () => {
     const plan = planOf(req);
     if (plan) recorder.record(plan, { headers: req.headers() });
   }
-  const loads = (await Promise.all(pageLoads)).filter((a): a is PageAnswer => a !== undefined);
+  await loadLog.settle();
   await context.close().catch(() => {});
   process.stdin.pause();
 
@@ -493,11 +456,7 @@ await runTool(async () => {
   const suspectNote = suspects.size
     ? ` A write was aborted on ${[...suspects].sort().join(", ")}, which the sign-in may go through: if signing in stalled, capture again with ${[...suspects].sort().map((h) => `--login-host ${h}`).join(" ")}.`
     : "";
-  // The tab's last page load refused this Chrome and nothing else answered with data (#119): the Task's data never
-  // loaded. A page that loaded with data (not a block page) counts like a fetch: the data may be in its HTML.
-  const last = loads.at(-1);
-  const pageData = loads.some((a) => !a.blocked && withData(a.status));
-  const refusal = last && (REFUSALS.has(last.status) || last.blocked) && !fetchedData && !pageData ? last : undefined;
+  const refusal = loadLog.refusal();
   // A refused Capture never replaces an earlier Capture of the Task (#158): it keeps it and fails.
   const kept = refusal !== undefined && captureFiles(dir).length > 0;
   const refused = refusal ? refusedPage(refusal, values.headless, kept) : undefined;
