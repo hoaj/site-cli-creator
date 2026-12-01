@@ -1,0 +1,136 @@
+// What every run shares, on the command line and over MCP: the App it runs, its dependencies, one
+// Task (runTask) and what a run that threw prints (failed). Imported by main.ts and mcp-tools.ts.
+import { withBrowserHeaders, defaultSources } from "./browser-headers";
+import type { Client, Deps } from "./call";
+import type { WriteChecker } from "./check";
+import type { Command } from "./command";
+import type { Exec } from "./doctor";
+import { ContractError, DryRun, EXIT, Failure, errorEnvelope, note, type FailureDetails, type Surface } from "./envelope";
+import { bugFrame, bugKey, errorName, redactStack } from "./fingerprint";
+import { chromeLogin } from "./login";
+import { neverNext, NeverSent } from "./never";
+import type { Operation } from "./operation";
+import { assertOutputSchema, checkOutput } from "./output";
+import type { RemoteConfig } from "./remote-config";
+import type { Session } from "./session";
+import type { Site } from "./site";
+import { browserTransport } from "./transport";
+
+export type App = {
+  site: Site;
+  operations: Operation[];
+  commands: Command[];
+  deps?: Partial<Deps>;
+  checkWrites?: WriteChecker;
+  exec?: Exec;
+  /** All of stdin as text (`mcp --hash-password`); tests pass their own. */
+  readStdin?: () => Promise<string>;
+};
+/**
+ * `serve`: the run starts a server instead of printing one document (the `mcp` built-in): local
+ * mode over stdio, or remote mode over HTTP with its checked `remote` settings.
+ */
+export type RunResult = { output: unknown; code: number; serve?: "mcp" | "mcp-http"; remote?: RemoteConfig };
+
+export function defaultDeps(app: App): Deps {
+  const env = app.deps?.env ?? process.env;
+  // transport "browser": requests leave from a Chrome tab on the site; release() closes that Chrome.
+  const tab = app.site.transport === "browser" && !app.deps?.fetch ? browserTransport(app.site, { env, note: app.deps?.note ?? note }) : undefined;
+  // Plain fetch sends the user's Chrome's user-agent and an accept-language unless the request names its own (#111).
+  const browserLike = withBrowserHeaders((input, init) => fetch(input, init), defaultSources(env));
+  return {
+    fetch: tab?.fetch ?? browserLike,
+    // login.refresh.renew: never through transport "browser"'s Chrome; a test's fake fetch when it gave one.
+    plainFetch: app.deps?.fetch ?? browserLike,
+    ...(tab && { cookies: (cookie?: string) => tab.cookies(cookie) }), // hooks' ctx.cookies() under transport "browser"
+    env,
+    login: (headless, options) => chromeLogin(app.site, { headless, note, env, fromProfile: options?.fromProfile }),
+    release: async () => tab?.close(),
+    sleep: (ms) => Bun.sleep(ms),
+    retryDelays: [500, 1500],
+    note,
+    ...app.deps,
+  };
+}
+
+export const ok = (output: unknown): RunResult => ({ output, code: EXIT.ok });
+
+/**
+ * `check` refuses a command whose output schema is broken before it calls any Operation, so
+ * add-task and fix catch it while authoring (a bug envelope naming the command).
+ */
+export function assertOutputSchemas(app: App): void {
+  for (const command of app.commands) assertOutputSchema(command);
+}
+
+/**
+ * Whatever was thrown after a write the site answered with success, or one that got a sign-in page and was not sent
+ * again (any value); `failed()` unwraps it and marks the envelope `writeSent`, `writeNotResent` or both.
+ */
+class AfterWrite {
+  constructor(readonly cause: unknown, readonly marks: Pick<FailureDetails, "writeSent" | "writeNotResent">) {}
+}
+
+/** A result that passed the command's `output` schema: the MCP surface may send it as structuredContent. */
+export class Checked {
+  constructor(readonly value: unknown, readonly valid: boolean) {}
+}
+
+/**
+ * One Task with its parsed args: the CLI and the MCP server both end here. The result is checked
+ * against the command's `output` schema, if it has one, and returned as the command gave it. A dry
+ * run is thrown by `call` before the command returns, so it is never checked against `output`.
+ */
+export async function runTask(client: Client, command: Command, args: unknown, account: string | undefined): Promise<Checked> {
+  // First of all: no sign-in, account step or request for a command whose output schema is broken.
+  assertOutputSchema(command);
+  const { site, deps } = client;
+  if (site.auth === "login") await client.ensureSession();
+  const chosen = await client.resolveAccount(account);
+  deps.note(`${command.name}: ${command.uses.map((o) => o.name).join(" → ") || "no Operations"}`);
+  try {
+    // A refusal the command caught (a fallback) still ends it: the user does that step on the site.
+    const result = await client.withRefusals(() => command.run(args as never, {
+      call: client.call,
+      session: { get ids() { return client.peek()?.ids ?? {}; } },
+      account: chosen,
+      note: deps.note,
+    }));
+    // So does a write not sent again (#194): the user checks on the site first. It ends with what neverResend threw (its
+    // session failure, or a bug renewing the sign-in there), marked writeNotResent below.
+    if (client.writeNotResent) throw client.notResent;
+    const value = result ?? null;
+    // An undefined result the schema accepts is fine; otherwise what prints (null) is what is checked.
+    const skip = result === undefined && command.output?.safeParse(undefined).success === true;
+    if (!skip) checkOutput(site, command, value);
+    return new Checked(value, command.output !== undefined && !skip);
+  } catch (e) {
+    // Whatever fails after a write the site answered with success (a later call, the mapping, a bug) must not read as a failed
+    // write, nor anything after a write that was not sent again (renewing the sign-in there included) as one that never ran.
+    if ((client.writeSent || client.writeNotResent) && !(e instanceof DryRun)) {
+      throw new AfterWrite(e, { ...(client.writeSent && { writeSent: true }), ...(client.writeNotResent && { writeNotResent: true }) });
+    }
+    throw e;
+  }
+}
+
+/** What a run that threw prints: the dry run, the classified Failure's envelope, or a bug. */
+export function failed(e: unknown, site: Site, commandName: string, surface: Surface = "cli"): RunResult {
+  if (e instanceof DryRun) return ok({ dryRun: true, would: { operation: e.operation, variables: e.variables } });
+  const marks = e instanceof AfterWrite ? e.marks : {};
+  if (e instanceof AfterWrite) e = e.cause;
+  if (e instanceof Failure) return { output: errorEnvelope(new Failure(e.kind, e.message, { ...e.details, ...marks }), site, surface), code: EXIT[e.kind] };
+  const stack = e instanceof Error ? e.stack : undefined;
+  const what = e instanceof ContractError ? e.message : `${errorName(e)} in ${bugFrame(stack)}`;
+  const bug = new Failure("bug", what, {
+    fingerprint: bugKey(site, commandName, e),
+    stack: redactStack(e),
+    ...marks,
+    // A Task that tried it: the user does it on the site. check's own refusal is a plain bug in the plugin.
+    ...(e instanceof NeverSent && commandName !== "check" && { next: neverNext(e.rule, site, surface) }),
+  });
+  return { output: errorEnvelope(bug, site, surface), code: EXIT.bug };
+}
+
+/** What a finished sign-in prints: the ids' names, never their values. */
+export const signedIn = (client: Client, session: Session, extra: { fromProfile?: true } = {}) => ({ loggedIn: true, ...extra, stateDir: client.dir, ids: Object.keys(session.ids) });

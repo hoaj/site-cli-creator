@@ -7,7 +7,7 @@ import { z } from "zod";
 import { checkSession, mcpTools, type App } from "../src/main";
 import { defineCommand } from "../src/runtime/command";
 import { Failure, SIGN_IN_RENEWED, WRITE_NOT_RESENT } from "../src/runtime/envelope";
-import { BUILTIN_FLAGS } from "../src/runtime/help";
+import { BUILTINS } from "../src/runtime/help";
 import { remoteConfig } from "../src/runtime/remote-config";
 import { serveHttp } from "../src/runtime/remote";
 import { persistenceWarning, readStatus, statusFile, writeStatus } from "../src/runtime/setup";
@@ -144,7 +144,7 @@ describe("the Setup page", () => {
     expect(root.status).toBe(302);
     expect(root.headers.get("location")).toBe("/setup");
     expect(notes.some((n) => n.includes("listening") && n.includes(`${base}/setup`))).toBe(true);
-    expect(BUILTIN_FLAGS.mcp!.find((f) => f.name === "--http")!.description).toContain("/setup");
+    expect(BUILTINS.mcp.flags.find((f) => f.name === "--http")!.description).toContain("/setup");
     const html = (await req(`${base}/setup`)).text;
     expect(html.indexOf(".wrap{max-width:560px}")).toBeGreaterThan(html.indexOf(".wrap{max-width:460px"));
   });

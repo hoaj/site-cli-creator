@@ -99,13 +99,7 @@ export async function doctor(site: Site, options: DoctorOptions = {}) {
   const oldStateDir = legacy && exists(legacy) && exists(dir) ? { oldStateDir: `${legacy}: left alone and not used (an older build's state dir); ${dir} is used` } : {};
   const generated = readGenerated(options.generatedJson ?? generatedJsonPath(!!options.compiled, execPath), site, exists);
 
-  let session: string;
-  try {
-    const s = loadSession(dir);
-    session = s ? `saved ${s.savedAt}` : "none";
-  } catch {
-    session = "unreadable";
-  }
+  const saved = loadSession(dir);
 
   let chrome: string;
   if (!site.needsChrome && site.auth !== "login" && site.transport !== "browser") chrome = "not needed";
@@ -125,14 +119,7 @@ export async function doctor(site: Site, options: DoctorOptions = {}) {
     } else gh.hint = "run gh auth login (needed only to report problems with the Feedback skill)";
   } else gh.hint = "install GitHub CLI (https://cli.github.com) and run gh auth login (needed only to report problems with the Feedback skill)";
 
-  let findings: string[] = [];
-  if (options.compiled) {
-    try {
-      findings = await binaryFindings(execPath, platform, run, exists);
-    } catch {
-      findings = ["could not inspect the binary"];
-    }
-  }
+  const findings = options.compiled ? await binaryFindings(execPath, platform, run, exists) : [];
 
   return {
     plugin: site.plugin,
@@ -147,10 +134,13 @@ export async function doctor(site: Site, options: DoctorOptions = {}) {
     transport: site.transport ?? "fetch",
     stateDir: dir,
     ...oldStateDir,
-    session,
+    session: saved ? `saved ${saved.savedAt}` : "none",
     chrome,
     gh,
     binary: { path: execPath, compiled: !!options.compiled, findings },
     check: `${site.skill} check`,
   };
 }
+
+/** Whether this code runs inside a compiled binary (Bun's embedded file system). */
+export const isCompiled = () => import.meta.path.includes("$bunfs") || import.meta.path.includes("~BUN");

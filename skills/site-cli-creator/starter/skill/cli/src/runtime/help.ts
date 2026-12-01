@@ -50,20 +50,34 @@ export const GLOBAL_FLAGS: FlagSpec[] = [
   flag("confirm", "boolean", "send write Operations; without it a write command prints a dry run"),
 ];
 
-export const BUILTIN_FLAGS: Record<string, FlagSpec[]> = {
-  help: [],
-  version: [],
-  doctor: [],
-  mcp: [
-    flag("http", "boolean", "remote mode: serve over HTTP behind the Owner's sign-in, for web and phone clients. Needs OWNER_PASSWORD (12+ characters) or OWNER_PASSWORD_HASH, and PUBLIC_URL (https; http only on localhost). The Owner gives the server a Session on its Setup page, <PUBLIC_URL>/setup. Without it, local mode over stdio"),
-    flag("port", "number", "the HTTP port in remote mode (default: PORT, else 8080)"),
-    flag("hash-password", "boolean", "read the Owner password on stdin and print the OWNER_PASSWORD_HASH to set on the host instead of OWNER_PASSWORD"),
-  ],
-  login: [flag("from-profile", "string", "reuse the sign-in another Chrome profile holds (the Capture tool's ~/.site-cli-creator/profile) instead of signing in again")],
-  check: [flag("op", "string", "check one Operation and the chain it needs"), flag("writes", "boolean", "also check write Operations in headless Chrome (aborted, never sent)")],
-  // Hidden: the platform smoke test in CI; not listed by help.
-  selftest: [flag("url", "string", "an http(s) URL to fetch"), flag("no-chrome", "boolean", "only the fetch, no Chrome")],
-};
+/** The built-in commands, in the order help lists them. One with no summary is hidden; run() in main.ts runs each. */
+export const BUILTINS = {
+  help: { summary: "Commands, flags and exit codes as JSON", flags: [] },
+  login: {
+    summary: "Open Chrome so the user signs in; run it when a command fails with kind session",
+    flags: [flag("from-profile", "string", "reuse the sign-in another Chrome profile holds (the Capture tool's ~/.site-cli-creator/profile) instead of signing in again")],
+  },
+  check: {
+    summary: "Call every read Operation live and validate it against its Contract; --writes also checks writes without sending them",
+    flags: [flag("op", "string", "check one Operation and the chain it needs"), flag("writes", "boolean", "also check write Operations in headless Chrome (aborted, never sent)")],
+  },
+  doctor: { summary: "Versions, state dir, Chrome, gh status and binary findings, for reports", flags: [] },
+  version: { summary: "Print the version", flags: [] },
+  mcp: {
+    summary: "Serve the Task commands as MCP tools: over stdio for MCP clients such as Claude Desktop or Cursor (started by the client), or with --http as a remote server behind the Owner's sign-in; not for agents",
+    flags: [
+      flag("http", "boolean", "remote mode: serve over HTTP behind the Owner's sign-in, for web and phone clients. Needs OWNER_PASSWORD (12+ characters) or OWNER_PASSWORD_HASH, and PUBLIC_URL (https; http only on localhost). The Owner gives the server a Session on its Setup page, <PUBLIC_URL>/setup. Without it, local mode over stdio"),
+      flag("port", "number", "the HTTP port in remote mode (default: PORT, else 8080)"),
+      flag("hash-password", "boolean", "read the Owner password on stdin and print the OWNER_PASSWORD_HASH to set on the host instead of OWNER_PASSWORD"),
+    ],
+  },
+  // The platform smoke test in the generator's CI (SPEC §9).
+  selftest: { flags: [flag("url", "string", "an http(s) URL to fetch"), flag("no-chrome", "boolean", "only the fetch, no Chrome")] },
+} satisfies Record<string, { summary?: string; flags: FlagSpec[] }>;
+
+export type Builtin = keyof typeof BUILTINS;
+
+export const isBuiltin = (name: string): name is Builtin => Object.hasOwn(BUILTINS, name);
 
 /** A flag's description, for the MCP tool schemas that take the same argument. */
 export const flagDescription = (flags: FlagSpec[], key: string) => flags.find((f) => f.key === key)!.description!;
@@ -89,14 +103,9 @@ function shapeOf(schema: unknown): string {
 
 export function help(site: Site, commands: Command[]) {
   const never = neverList(site);
-  const builtins = [
-    { name: "help", summary: "Commands, flags and exit codes as JSON" },
-    ...(site.auth === "login" ? [{ name: "login", summary: "Open Chrome so the user signs in; run it when a command fails with kind session" }] : []),
-    { name: "check", summary: "Call every read Operation live and validate it against its Contract; --writes also checks writes without sending them" },
-    { name: "doctor", summary: "Versions, state dir, Chrome, gh status and binary findings, for reports" },
-    { name: "version", summary: "Print the version" },
-    { name: "mcp", summary: "Serve the Task commands as MCP tools: over stdio for MCP clients such as Claude Desktop or Cursor (started by the client), or with --http as a remote server behind the Owner's sign-in; not for agents" },
-  ].map((b) => ({ ...b, flags: BUILTIN_FLAGS[b.name] }));
+  const builtins = Object.entries(BUILTINS as Record<Builtin, { summary?: string; flags: FlagSpec[] }>)
+    .filter(([name, b]) => b.summary !== undefined && (name !== "login" || site.auth === "login"))
+    .map(([name, b]) => ({ name, summary: b.summary, flags: b.flags }));
   return {
     plugin: site.plugin,
     skill: site.skill,
