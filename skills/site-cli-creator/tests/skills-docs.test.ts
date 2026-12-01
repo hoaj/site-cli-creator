@@ -274,13 +274,15 @@ describe("SPEC behaviours in the skills", () => {
   test("every mode that opens a PR reviews and merges it with merge.md; none leaves the merge to the maintainer", () => {
     const files = ["SKILL.md", ...["new", "add-skill", "add-task", "fix", "upgrade", "merge"].map((f) => `reference/${f}.md`)];
     const texts: [string, string][] = [...files.map((f): [string, string] => [f, read(join(GEN, f))]), ["SPEC.md", read(join(REPO, "SPEC.md"))]];
-    const leaves = /maintainer merges|maintainer to merge|waits? for the maintainer|never merges itself|not auto-merged|\| the maintainer \|$/i;
+    const leaves = /maintainer merges|maintainer to merge|waits? for the maintainer|never merges itself|auto-?merge|\| the maintainer \|$/i;
     for (const [f, md] of texts) expect({ f, line: md.split("\n").find((l) => leaves.test(l)) ?? null }).toEqual({ f, line: null });
     for (const f of ["new", "add-skill", "add-task", "fix", "upgrade"]) expect(read(join(GEN, `reference/${f}.md`))).toContain("[merge.md](merge.md)");
     // "Done when" is where an agent stops: it must name the merge too, not only the open PR.
     for (const f of ["add-skill", "add-task", "fix", "upgrade"])
       expect(read(join(GEN, `reference/${f}.md`)).split("\n").find((l) => l.startsWith("Done when"))).toContain("reviewed and merged ([merge.md](merge.md))");
     for (const f of ["new", "merge"]) expect(read(join(GEN, `reference/${f}.md`))).not.toMatch(/`gh run watch(?! <run>)/);
+    // A failed version-check must never reach the merge when the block is pasted whole.
+    expect(read(join(GEN, "reference/merge.md"))).toMatch(/bun run version-check origin\/main && \\\n +gh pr merge/);
     const merge = read(join(GEN, "reference/merge.md"));
     for (const s of ["gh pr checks", "gh run view", "gh pr merge", "version-check origin/main", "--match-head-commit", "review again"]) expect(merge).toContain(s);
   });

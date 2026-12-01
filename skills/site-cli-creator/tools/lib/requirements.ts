@@ -63,7 +63,7 @@ export function unmetRequirements(repo: string, probe: Probe): Unmet[] {
   } else if (admin.stdout.trim() !== "true") {
     unmet.push({
       requirement: "repo-admin",
-      message: `this gh account has no admin rights on ${repo}; labels, releases and auto-merge need them. Ask the owner for admin, or use a repo you own`,
+      message: `this gh account has no admin rights on ${repo}; labels, releases and merges need them. Ask the owner for admin, or use a repo you own`,
     });
   }
   return unmet;
