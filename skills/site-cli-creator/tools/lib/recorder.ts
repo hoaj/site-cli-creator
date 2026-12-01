@@ -6,10 +6,11 @@
 // URL path (a username, a search term), and are never written anywhere.
 
 import { decodeJwt, onSiteDomain, siteDomain } from "../../starter/skill/cli/src/runtime/site";
+import { bodyShape, type BodyShape } from "./body-shape";
 import { graphqlFromBody, graphqlFromSearch, isGraphqlPath, type GraphqlCall } from "./graphql";
 import { embeddedHtml, outlineHasData } from "./html-outline";
 import { mergeOperation, type Effect, type OperationShape } from "./operation-shape";
-import { bodyShape, claimsShape, mediaType, parseJson, queryShape, redactPath, safeDecode, shapeOf, type BodyShape, type Shape } from "./shape";
+import { claimsShape, mediaType, parseJson, queryShape, redactPath, safeDecode, shapeOf, type Shape } from "./shape";
 import { isLoginHostName, isSignInForm, isSignInProviderHost, isSignInRequest, isSignInStep, namesChange } from "./sign-in-steps";
 
 /** Header values kept verbatim: they describe the protocol, never the user. */

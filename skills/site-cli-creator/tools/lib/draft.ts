@@ -1,6 +1,7 @@
+import { mergeBodies, type BodyShape } from "./body-shape";
 import { draftHtml, fromSource } from "./draft-html";
 import type { OperationShape } from "./operation-shape";
-import { mergeBodies, type BodyShape, type Shape } from "./shape";
+import type { Shape } from "./shape";
 import { propertyKey, zodSource } from "./zod-source";
 
 const REST_NAME = /^(GET|HEAD|POST|PUT|PATCH|DELETE)\s+(\/\S*)$/;

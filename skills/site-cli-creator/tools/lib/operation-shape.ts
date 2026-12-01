@@ -1,8 +1,9 @@
 // What a Capture keeps of one Operation (a shape file, and its entry in index.json), and how two
 // observations of it become one. Shapes only: recorder.ts makes them.
+import { mergeBodies, type BodyShape } from "./body-shape";
 import type { GraphqlCall } from "./graphql";
 import { mergeHtmlInJson, type HtmlInJson } from "./html-outline";
-import { mergeBodies, mergeOptional, mergeShapes, type BodyShape, type Shape } from "./shape";
+import { mergeOptional, mergeShapes, type Shape } from "./shape";
 
 export type Effect = "read" | "write";
 
