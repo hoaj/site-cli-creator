@@ -8,10 +8,10 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, 
 import { dirname, join, relative, sep } from "node:path";
 import { MARKETPLACES, readJson } from "./manifests";
 import { fail } from "./output";
-import { generatedPath, layoutOf, pluginTokens, readGenerated, readManifest, SEMVER } from "./plugin-files";
+import { generatedPath, pluginTokens, readGenerated, readManifest, recordedLayout, SEMVER } from "./plugin-files";
 import { copyPluginStarter, copySkillStarter, DRIFT_CHECK_FILE, sessionEnv, unwiredSessions, wiredSessions, wireSessions } from "./render";
 import { repoFromManifest } from "./scaffold";
-import { isBinary, layoutTokens, type Layout, type Tokens } from "./template";
+import { isBinary, type Layout, type Tokens } from "./template";
 
 export type PluginSkill = { name: string; origin: string; auth: "login" | "none" };
 
@@ -89,7 +89,8 @@ export function readPlugin(dir: string): PluginState {
   const { generatedWith, pluginDir, skills: skillVersions } = generated;
   if (generatedWith === undefined) fail(`${generatedPath(dir)} has no generatedWith`);
   const repo = repoFromManifest(manifest.repository);
-  const layout = layoutOf(pluginDir);
+  // As add-skill filled them: a renamed plugin keeps its folder, tags and workflow names.
+  const { layout, ...layoutTokens } = recordedLayout(generated);
   const root = pluginDir === "." ? dir : join(dir, ...pluginDir.split("/").map(() => ".."));
   let marketplace = plugin;
   if (layout === "shared") {
@@ -106,7 +107,7 @@ export function readPlugin(dir: string): PluginState {
   }
   const tokens: Tokens = {
     ...pluginTokens({ ...manifest, repo, maintainer: generated.maintainer }),
-    ...layoutTokens(layout, plugin),
+    ...layoutTokens,
     MARKETPLACE: marketplace,
   };
   const skillsDir = join(dir, "skills");

@@ -9,7 +9,7 @@ import { parseFlags, requireKebab } from "./lib/args";
 import { addSkillToManifests, readJson, writeJson } from "./lib/manifests";
 import { fail, runTool } from "./lib/output";
 import { generatorVersion, starterDir, toolCommand } from "./lib/paths";
-import { generatedPath, layoutOf, pluginTokens, readGenerated, readManifest } from "./lib/plugin-files";
+import { generatedPath, pluginTokens, readGenerated, readManifest, recordedLayout } from "./lib/plugin-files";
 import { copySkillStarter, sessionEnv, unwiredSessions, wireSessions } from "./lib/render";
 import { parseOrigin, repoFromManifest, requireDir } from "./lib/scaffold";
 import { assertNoTokens, type Tokens } from "./lib/template";
@@ -45,9 +45,7 @@ await runTool(async () => {
   if (skill === `${plugin}-deploy`) fail(`"${skill}" is the plugin's Deploy skill`);
   const repo = repoFromManifest(manifest.repository);
   const generated = readGenerated(pluginDir);
-  const tagPrefix = generated?.tagPrefix ?? "v";
-  if (!/^([a-z0-9-]*-)?v$/.test(tagPrefix)) fail(`generated.json's tagPrefix must be "v" or "<plugin>-v", got "${tagPrefix}"`);
-  const repoPath = generated?.pluginDir ?? ".";
+  const { layout, PREFIX, PLUGIN_DIR } = recordedLayout(generated);
 
   const skillDir = join(pluginDir, "skills", skill);
   if (existsSync(skillDir)) fail(`${skillDir} already exists`);
@@ -60,10 +58,10 @@ await runTool(async () => {
     GENERATOR_VERSION: generated?.generatedWith ?? generatorVersion(),
     ORIGIN: origin,
     AUTH: values.auth,
-    PREFIX: tagPrefix.slice(0, -1),
-    PLUGIN_DIR: repoPath,
+    PREFIX,
+    PLUGIN_DIR,
   };
-  const files = copySkillStarter(skillStarter, skillDir, tokens, layoutOf(repoPath), version);
+  const files = copySkillStarter(skillStarter, skillDir, tokens, layout, version);
   // The maintainer's answer to the daily drift check question (SPEC §10): the Starter's line says true.
   const sitePath = join(skillDir, "cli", "src", "site.ts");
   const siteSource = readFileSync(sitePath, "utf8");
@@ -80,7 +78,7 @@ await runTool(async () => {
     writeJson(genPath, { ...current, skills: { ...skills, [skill]: starterVersion } });
   }
 
-  const wired = values.auth !== "login" || layoutOf(repoPath) !== "standalone" || wireSessions(pluginDir, sessionEnv(plugin, skill));
+  const wired = values.auth !== "login" || layout !== "standalone" || wireSessions(pluginDir, sessionEnv(plugin, skill));
 
   return {
     skillDir,
