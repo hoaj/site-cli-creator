@@ -13,11 +13,13 @@ const REFUSALS = new Set([403, 429, 503]);
 const withData = (status: number) => (status >= 200 && status < 300) || status === 304;
 
 /**
- * A main-frame page load's answer: its status, the bot wall whose block page it is, and `noData` when its HTML
+ * A main-frame page load's answer: its status, the bot wall whose block page it is, `noData` when its HTML
  * holds nothing to read (a SPA's empty shell; the recorder's rule for an HTML Operation, outlineHasData; or a
- * 2xx HTML answer with an empty body, while a 304's is empty because the cache holds the page).
+ * 2xx HTML answer with an empty body, while a 304's is empty because the cache holds the page), and
+ * `unread` when its body could not be read (a challenge whose script moved on before Chromium gave the body):
+ * unknown, neither data nor a wall (#162).
  */
-export type PageAnswer = { status: number; blocked?: string; noData?: true };
+export type PageAnswer = { status: number; blocked?: string; noData?: true; unread?: true };
 
 /** A refused last page load, and `earlierData` when an earlier page load or call answered with data (#160). */
 export type Refusal = PageAnswer & { earlierData?: true };
@@ -37,6 +39,7 @@ export function pageAnswer(status: number, headerLines: { name: string; value: s
   }
   const blocked = blockSignal(status, headers, body === undefined ? undefined : parsedBody(body));
   if (blocked) return { status, blocked };
+  if (body === undefined) return { status, unread: true };
   const shape = bodyShape(body, headers.get("content-type"));
   // An empty 2xx HTML page holds nothing to read either; a 304 is empty because the cache holds the page.
   const empty = shape.kind === "empty" && status >= 200 && status < 300 && !!headers.get("content-type")?.includes("html");
@@ -84,13 +87,13 @@ export class LoadLog {
    * The tab's last page load, when it was refused and no call it sent answered with data. With nothing else
    * that answered with data, the Task's data never loaded; when an earlier page load or another call did, it is
    * marked `earlierData`: the data may have come from there (#160). A page that loaded with data (not a block
-   * page, and HTML with something to read: not a SPA's empty shell) counts like a fetch: the data may be in its
-   * HTML. A fetch a block page sent does not (addFetch).
+   * page, a body that was read, #162, and HTML with something to read: not a SPA's empty shell) counts like a
+   * fetch: the data may be in its HTML. A fetch a block page sent does not (addFetch).
    */
   refusal(): Refusal | undefined {
     const last = this.loads.at(-1);
     if (!last || !(REFUSALS.has(last.status) || last.blocked) || this.fetchedOnLast) return undefined;
-    const pageData = this.loads.some((a) => !a.blocked && !a.noData && withData(a.status));
+    const pageData = this.loads.some((a) => !a.blocked && !a.unread && !a.noData && withData(a.status));
     return this.fetchedElsewhere || pageData ? { ...last, earlierData: true } : last;
   }
 }
