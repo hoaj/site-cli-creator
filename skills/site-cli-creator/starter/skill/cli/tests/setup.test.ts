@@ -454,6 +454,81 @@ describe("remote tools", () => {
     expect((await req(`${base}/setup`)).text).toContain("Session: valid");
   });
 
+  test("a call that reaches no site leaves an expired or renewed Session as it is; check's success still marks it valid (#198)", async () => {
+    // Exit 0 without an Operation the site answered with the Session: one with no Operations, one whose run returns before
+    // calling, and one that catches its read's session failure (the site refuses the Session) and returns.
+    const idle = defineCommand({ name: "products idle", summary: "Send nothing", args: z.object({}), uses: [], run: async () => ({ ok: true }) });
+    const early = defineCommand({ name: "products early", summary: "Return before calling", args: z.object({}), uses: [getCustomer], run: async () => ({ ok: true }) });
+    const caught = defineCommand({
+      name: "products caught",
+      summary: "Catch a refused read",
+      args: z.object({}),
+      uses: [getCustomer],
+      run: async (_args, ctx) => {
+        await ctx.call(getCustomer, { customerId: "C-1" }).catch(() => undefined);
+        return { ok: true };
+      },
+    });
+    const { base, state, calls } = await start({ extra: { commands: [idle, early, caught] } });
+    const token = await signIn(base);
+    await upload(base, { file: sessionJson() });
+    const { uploadedAt } = readStatus(home.dir);
+    const expired = { state: "expired", uploadedAt, checkedAt: "2026-01-01T00:00:00.000Z", reason: "signed out" } as const;
+    const renewed = { state: "unchecked", uploadedAt, checkedAt: "2026-01-01T00:00:00.000Z" } as const;
+    state.handler = () => json({ message: "signed out" }, 401);
+    const sent = calls.length;
+    for (const status of [expired, renewed]) {
+      for (const name of ["products_idle", "products_early", "products_caught"]) {
+        writeStatus(home.dir, status);
+        expect((await toolCall(base, token, name)).isError).toBeUndefined();
+        expect(readStatus(home.dir)).toEqual(status);
+      }
+    }
+    expect(calls.length).toBeGreaterThan(sent); // products_caught's read reached the site
+    // check's reads are answered with the Session: that counts.
+    state.handler = sessionSite;
+    writeStatus(home.dir, expired);
+    expect((await toolCall(base, token, "check")).isError).toBeUndefined();
+    expect(readStatus(home.dir)).toMatchObject({ state: "valid", uploadedAt });
+  });
+
+  test("an Operation the renew hook's ctx.call sends is not the Session answering: a read still refused after the renewal leaves it expired (review of #198)", async () => {
+    const caught = defineCommand({
+      name: "products caught",
+      summary: "Catch a refused read",
+      args: z.object({}),
+      uses: [getCustomer],
+      run: async (_args, ctx) => {
+        await ctx.call(getCustomer, { customerId: "C-1" }).catch(() => undefined);
+        return { ok: true };
+      },
+    });
+    // login.refresh.renew trades the refresh token with an Operation of its own (ctx.call), which the site answers.
+    const site = loginSite({
+      login: {
+        ...loginSite().login!,
+        refresh: {
+          renew: async (ctx) => {
+            await ctx.call(listProducts, { customerId: "C-1" });
+            return { headers: { ...ctx.headers, authorization: "Bearer new" } };
+          },
+        },
+      },
+    });
+    const { base, state, calls } = await start({ site, extra: { commands: [caught] } });
+    const token = await signIn(base);
+    await upload(base, { file: sessionJson() });
+    const expired = { state: "expired", uploadedAt: readStatus(home.dir).uploadedAt, checkedAt: "2026-01-01T00:00:00.000Z", reason: "signed out" } as const;
+    writeStatus(home.dir, expired);
+    // The site answers only the renew hook's Operation; the read is refused before and after the renewal.
+    state.handler = (r) => (r.body?.operationName === "listProducts" ? happySite(r) : json({ message: "signed out" }, 401));
+    const sent = calls.length;
+    expect((await toolCall(base, token, "products_caught")).isError).toBeUndefined();
+    const call = calls.slice(sent).map((c) => c.body?.operationName);
+    expect(call).toEqual(["getCustomer", "listProducts", "getCustomer"]);
+    expect(readStatus(home.dir)).toEqual(expired);
+  });
+
   describe("a write redirected to a login host (#123)", () => {
     const toLoginHost = (r: Recorded) => (r.method === "PATCH" ? new Response(null, { status: 303, headers: { location: "https://login.example.test/authorize" } }) : sessionSite(r));
 

@@ -1,7 +1,7 @@
 // The MCP surface's tools, built from the App: local mode (runtime/mcp.ts over stdio) and remote mode
 // (runtime/remote.ts over HTTP) serve the same list. Also the Setup page's check of an uploaded Session.
 import { z } from "zod";
-import { Client, type Deps } from "./call";
+import { Client, type ClientOptions, type Deps } from "./call";
 import { check, findOperation } from "./check";
 import { doctor, isCompiled } from "./doctor";
 import { Failure } from "./envelope";
@@ -91,19 +91,25 @@ export function mcpTools(app: App, options: McpOptions = {}): { info: ServerInfo
   const deps: Deps = options.remote ? { ...defaultDeps(app), login: async () => null } : defaultDeps(app);
   const signIn = signInTool(site, deps, options.loginWaitMs ?? 20_000);
 
-  /** `commandName`: the command as a bug key names it, when that is not the tool's own name. */
-  const tool = ({ run, commandName, outputSchema, ...listed }: Omit<McpTool, "call"> & { commandName?: string; run: (args: any) => Promise<unknown> }): McpTool => ({
+  /**
+   * `commandName`: the command as a bug key names it, when that is not the tool's own name. `run` makes its Client with
+   * `client`, so the result says whether the site answered it (`answered`).
+   */
+  const tool = ({ run, commandName, outputSchema, ...listed }: Omit<McpTool, "call"> & { commandName?: string; run: (args: any, client: (options?: ClientOptions) => Client) => Promise<unknown> }): McpTool => ({
     ...listed,
     ...(outputSchema && { outputSchema }),
     async call(raw) {
+      let made: Client | undefined;
+      const client = (options?: ClientOptions) => (made = new Client(site, deps, options));
+      const answered = () => (made?.answered ? { answered: true } : {});
       try {
         const r = listed.schema.safeParse(raw);
         if (!r.success) throw input(r.error.issues.map((i) => `${i.path.join(".") || "arguments"}: ${i.message}`).join("; "));
-        const out = await run(r.data);
+        const out = await run(r.data, client);
         // Only a result that passed `output` is promised to match outputSchema.
-        return out instanceof Checked ? { ...ok(out.value), matches: out.valid } : ok(out);
+        return { ...(out instanceof Checked ? { ...ok(out.value), matches: out.valid } : ok(out)), ...answered() };
       } catch (e) {
-        return failed(e, site, commandName ?? listed.name, "mcp");
+        return { ...failed(e, site, commandName ?? listed.name, "mcp"), ...answered() };
       } finally {
         await deps.release?.(); // no Chrome stays open between tool calls
       }
@@ -120,9 +126,9 @@ export function mcpTools(app: App, options: McpOptions = {}): { info: ServerInfo
       annotations: write ? { title: command.summary, readOnlyHint: false, destructiveHint: true, openWorldHint: true } : { title: command.summary, readOnlyHint: true, openWorldHint: true },
       outputSchema: write ? undefined : outputJsonSchema(command),
       commandName: command.name,
-      run: async ({ account, confirm, ...args }) => {
+      run: async ({ account, confirm, ...args }, client) => {
         signIn.assertClosed();
-        return runTask(new Client(site, deps, { confirm: confirm === true, surface: "mcp" }), command, args, account);
+        return runTask(client({ confirm: confirm === true, surface: "mcp" }), command, args, account);
       },
     });
   });
@@ -148,17 +154,17 @@ export function mcpTools(app: App, options: McpOptions = {}): { info: ServerInfo
     description: options.remote ? CHECK_SUMMARY : `${CHECK_SUMMARY}; writes: true also checks writes without sending them`,
     schema: checkSchema,
     annotations: { readOnlyHint: true, openWorldHint: true },
-    run: async ({ op, writes, account }) => {
+    run: async ({ op, writes, account }, client) => {
       signIn.assertClosed();
       assertOutputSchemas(app);
       // A write is checked by driving its page in Chrome, which a remote server does not have.
       if (options.remote && op !== undefined && findOperation(app.operations, op).effect === "write") {
         throw input("checking a write needs Chrome, which a remote server does not have; check reads only");
       }
-      const client = new Client(site, deps, { surface: "mcp" });
+      const checking = client({ surface: "mcp" });
       // A site hook (its sign-in or bootstrap) may have sent a write, as a Task may (#200).
-      return check(client, app.operations, { op, writes: !!writes, account }, app.checkWrites).catch((e) => {
-        throw afterWrite(client, e);
+      return check(checking, app.operations, { op, writes: !!writes, account }, app.checkWrites).catch((e) => {
+        throw afterWrite(checking, e);
       });
     },
   }));

@@ -20,9 +20,10 @@ export type McpTool = {
   outputSchema?: Record<string, unknown>;
   /**
    * Runs the tool. Never throws: a failure comes back as an error envelope with a non-zero code.
-   * `matches` is true when the output is a result that passed the command's `output` check.
+   * `matches` is true when the output is a result that passed the command's `output` check. `answered` is true when the
+   * site answered one of the call's Operations without an auth failure (Client.answered): remote mode's proof that the Session works.
    */
-  call(args: Record<string, unknown>): Promise<{ output: unknown; code: number; matches?: boolean }>;
+  call(args: Record<string, unknown>): Promise<{ output: unknown; code: number; matches?: boolean; answered?: boolean }>;
 };
 
 export type ServerInfo = { name: string; version: string; instructions: string };
