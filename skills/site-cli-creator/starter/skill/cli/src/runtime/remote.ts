@@ -67,14 +67,15 @@ function readCapped(req: express.Request, cap: number): Promise<Buffer | null> {
 /**
  * A `session` failure in remote mode is the Owner's to fix, not the client's: the Setup page then
  * shows the Session as expired (when one was stored), and `next` names that page, not the login tool.
- * A call that succeeds (not a dry run) while the page says expired, or renewed and unchecked since,
- * proves the Session works (one refused request does not end a Session for good), so it is marked valid.
+ * A call that succeeds (not a dry run) while the page says expired, or renewed and unchecked since, and whose request
+ * the site answered with the Session (`answered`, #198), proves the Session works (one refused request does not end a
+ * Session for good), so it is marked valid. A call that sent no Operation proves nothing.
  */
-function sessionFailure(output: unknown, code: number, setup: SetupInfo): unknown {
+function sessionFailure(output: unknown, code: number, answered: boolean, setup: SetupInfo): unknown {
   const error = (output as { error?: { kind?: string; message?: string; next?: string; writeSent?: boolean; writeNotResent?: boolean; signInRenewed?: boolean } } | null)?.error;
   if (!error || error.kind !== "session") {
     // A dry run sends nothing, so it proves nothing.
-    if (code === 0 && (output as { dryRun?: unknown } | null)?.dryRun !== true) {
+    if (code === 0 && answered && (output as { dryRun?: unknown } | null)?.dryRun !== true) {
       const status = readStatus(setup.dir);
       // An "unchecked" with checkedAt is a renewal's (below); an upload or a login on this host writes none.
       if (status.state === "expired" || (status.state === "unchecked" && status.checkedAt)) {
@@ -110,8 +111,8 @@ function mcpServerFor(info: ServerInfo, tools: McpTool[], serial: <T>(fn: () => 
     const tool = byName.get(req.params.name);
     if (!tool) throw new McpError(ErrorCode.InvalidParams, `Unknown tool: ${req.params.name}`);
     // One call at a time, as over stdio, so two calls never refresh one Session together.
-    const { output, code, matches } = await serial(() => tool.call((req.params.arguments ?? {}) as Record<string, unknown>));
-    return toolResult(sessionFailure(output, code, setup), code, tool, matches) as never;
+    const { output, code, matches, answered } = await serial(() => tool.call((req.params.arguments ?? {}) as Record<string, unknown>));
+    return toolResult(sessionFailure(output, code, answered === true, setup), code, tool, matches) as never;
   });
   return server;
 }

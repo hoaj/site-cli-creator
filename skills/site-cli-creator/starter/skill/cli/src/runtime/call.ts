@@ -109,9 +109,9 @@ type Refusals = { count: number; last?: NeverSent };
 
 /**
  * What one run's Client and the Clients siteCtx makes for its hooks share, so a hook's request counts as the run's own:
- * site.never's refusals, and the writes (`writeSent`, `writeNotResent`, `notResent`: see Client).
+ * site.never's refusals, the writes (`writeSent`, `writeNotResent`, `notResent`) and `answered` (see Client).
  */
-type RunLog = { refusals: Refusals; writeSent: boolean; writeNotResent: boolean; notResent?: unknown };
+type RunLog = { refusals: Refusals; writeSent: boolean; writeNotResent: boolean; notResent?: unknown; answered: boolean };
 
 export type Request = { method: string; url: string; headers: Record<string, string>; body?: string };
 /**
@@ -267,7 +267,7 @@ export class Client {
 
   constructor(site: Site, deps: Deps, options: ClientOptions = {}) {
     this.site = site;
-    this.log = options.log ?? { refusals: { count: 0 }, writeSent: false, writeNotResent: false };
+    this.log = options.log ?? { refusals: { count: 0 }, writeSent: false, writeNotResent: false, answered: false };
     this.refusals = this.log.refusals;
     // Every request this Client makes goes through one site.never guard: Operations (each redirect
     // hop of fetchFollowing), the hooks' ctx.fetch and login.refresh.renew's plain fetch.
@@ -715,6 +715,8 @@ export class Client {
     while (res.end?.kind !== "blocked" && this.isAuthFailure(op, res) && (await this.reauthenticate())) res = await attempt();
     if (res.end?.kind === "blocked") throw this.blockedFailure(op, res.end.by);
     if (this.isAuthFailure(op, res)) throw this.authFailure(op, res);
+    // The site took the Session (after any renewal or sign-in), whatever classify makes of the answer.
+    this.log.answered = true;
     // Set before classify, whose Contract check may still fail.
     if (op.effect === "write" && answeredWithSuccess(op, res)) this.log.writeSent = true;
     return this.classify(op, res);
@@ -773,6 +775,12 @@ export class Client {
 
   /** What refuseResend threw for that write (the last one): its session failure, or what renewing the sign-in there threw. */
   get notResent(): unknown { return this.log.notResent; }
+
+  /**
+   * The site answered an Operation of this run without an auth failure or a bot wall: the Session works (remote mode marks
+   * it valid only then, #198). A run that sent no Operation, a dry run's write and a refused or signed-out answer never set it.
+   */
+  get answered(): boolean { return this.log.answered; }
 
   /**
    * With a never list: the request this Operation sends with these variables (built once, the
