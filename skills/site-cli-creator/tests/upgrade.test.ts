@@ -425,6 +425,99 @@ describe("upgrade, binary files and file modes (review)", () => {
   }, 60_000);
 });
 
+describe("upgrade, a Starter change of the executable bit (#173)", () => {
+  const bits = (p: string) => statSync(p).mode & 0o111;
+
+  test("is applied on every path when the plugin kept its base's bit, compared with that base, and a change of only the bit is listed in updated", () => {
+    const root = join(work, "mode");
+    const past = join(root, "starters");
+    cpSync(base, join(past, OLD), { recursive: true });
+    cpSync(later, join(past, LATER), { recursive: true });
+    // A binary file the plugin replaces, which the Starter code changes and makes executable.
+    mkdirSync(join(past, OLD, "plugin/assets"), { recursive: true });
+    writeFileSync(join(past, OLD, "plugin/assets/logo.bin"), Buffer.from([0, 1, 2, 3]));
+    // LATER made envelope.ts executable; the target takes that back.
+    chmodSync(join(past, LATER, "skill/cli/src/runtime/envelope.ts"), 0o755);
+    const target = join(root, "target");
+    cpSync(REAL_STARTER, target, { recursive: true, filter: (src) => !src.split(sep).includes("node_modules") });
+    mkdirSync(join(target, "plugin/assets"), { recursive: true });
+    writeFileSync(join(target, "plugin/assets/logo.bin"), Buffer.from([0, 9, 9, 9]));
+    chmodSync(join(target, "plugin/assets/logo.bin"), 0o755);
+    chmodSync(join(target, "plugin/scripts/run.ts"), 0o755); // the bit is all that changes
+    chmodSync(join(target, "skill/install.sh"), 0o644);
+
+    const dir = makePlugin({ dir: join(root, "plugin") }, join(past, OLD));
+    setGeneratedWith(dir, OLD);
+    writeFileSync(join(dir, "assets/logo.bin"), Buffer.from([0, 5, 5, 5]));
+    // shop's install.sh holds LATER's line by hand, which is the target's, and an edit of the plugin's own.
+    const install = join(dir, "skills/shop/install.sh");
+    edit(install, "# Run it when the binary is missing", "# Run it once, when the binary is missing");
+    edit(install, "#   5. macOS: strip quarantine", "#   5. macOS (plugin edit): strip quarantine");
+    // shop's envelope.ts is LATER's copy, bit included: the plugin took that version by hand.
+    const envelope = join(dir, "skills/shop/cli/src/runtime/envelope.ts");
+    writeFileSync(envelope, read(join(past, LATER, "skill/cli/src/runtime/envelope.ts")));
+    chmodSync(envelope, 0o755);
+    initRepo(dir);
+
+    const result = run(UPGRADE, ["--dir", dir, "--starters", past], target);
+    expect(result.code).toBe(0);
+    // Equal to the target but for the bit: applied and listed.
+    expect(bits(join(dir, "scripts/run.ts"))).toBe(0o111);
+    expect(result.out.updated).toContain("scripts/run.ts");
+    // The plugin's edit already holds every Starter change to the text: the bit is applied and listed.
+    expect(result.out.newerBases).toEqual({ "skills/shop/install.sh": LATER });
+    expect(read(install)).toContain("(plugin edit)");
+    expect(bits(install)).toBe(0);
+    expect(result.out.updated).toContain("skills/shop/install.sh");
+    // A binary conflict keeps the plugin's content and takes the bit.
+    expect(result.out.binaryConflicts).toEqual(["assets/logo.bin"]);
+    expect([...readFileSync(join(dir, "assets/logo.bin"))]).toEqual([0, 5, 5, 5]);
+    expect(bits(join(dir, "assets/logo.bin"))).toBe(0o111);
+    // Compared with the version the file equals (LATER), not the floor's (OLD).
+    expect(result.out.updated).toContain("skills/shop/cli/src/runtime/envelope.ts");
+    expect(bits(envelope)).toBe(0);
+    // Never edited in the plugin: content and bit both taken.
+    expect(bits(join(dir, "skills/bank/install.sh"))).toBe(0);
+  }, 60_000);
+
+  test("a bit the plugin changed itself stays", () => {
+    const root = join(work, "mode-own");
+    const target = join(root, "target");
+    cpSync(REAL_STARTER, target, { recursive: true, filter: (src) => !src.split(sep).includes("node_modules") });
+    chmodSync(join(target, "plugin/scripts/run.ts"), 0o755);
+    chmodSync(join(target, "skill/install.sh"), 0o644);
+    const dir = makePlugin({ dir: join(root, "plugin") }, base);
+    setGeneratedWith(dir, OLD);
+    // Bits equal to neither the base's nor the target's.
+    chmodSync(join(dir, "scripts/run.ts"), 0o700);
+    chmodSync(join(dir, "skills/shop/install.sh"), 0o744);
+    initRepo(dir);
+    const result = run(UPGRADE, ["--dir", dir, "--starters", starters], target);
+    expect(result.code).toBe(0);
+    expect(statSync(join(dir, "scripts/run.ts")).mode & 0o777).toBe(0o700);
+    expect(result.out.updated).not.toContain("scripts/run.ts");
+    expect(statSync(join(dir, "skills/shop/install.sh")).mode & 0o777).toBe(0o744);
+  }, 60_000);
+
+  test("in a plugin already at this version, a CLI skill with no record whose file differs only in the bit is not up to date, and takes the bit", () => {
+    const root = join(work, "mode-current");
+    // A past version equal to this one but for install.sh's bit, which this version drops.
+    const past = join(root, "starters");
+    cpSync(REAL_STARTER, join(past, OLD), { recursive: true, filter: (src) => !src.split(sep).includes("node_modules") });
+    const target = join(root, "target");
+    cpSync(REAL_STARTER, target, { recursive: true, filter: (src) => !src.split(sep).includes("node_modules") });
+    chmodSync(join(target, "skill/install.sh"), 0o644);
+    const dir = makePlugin({ dir: join(root, "plugin") }, join(past, OLD));
+    setGenerated(dir, { skills: undefined });
+    initRepo(dir);
+    const result = run(UPGRADE, ["--dir", dir, "--starters", past], target);
+    expect(result.code).toBe(0);
+    expect(result.out.upToDate).toBeUndefined();
+    expect([...result.out.updated].sort()).toEqual(["skills/bank/install.sh", "skills/shop/install.sh"]);
+    expect(bits(join(dir, "skills/shop/install.sh"))).toBe(0);
+  }, 60_000);
+});
+
 describe("upgrade, a plugin in a shared repo", () => {
   test("merges the workflows at the repo root and never adds the daily drift check", () => {
     const root = join(work, "shared");

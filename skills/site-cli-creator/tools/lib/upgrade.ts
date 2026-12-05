@@ -174,7 +174,10 @@ function listFiles(dir: string): string[] {
 export type MergeReport = {
   /** New in the Starter code, now in the plugin. */
   added: string[];
-  /** Equal to a past Starter file (never edited in the plugin): replaced with the new Starter file. */
+  /**
+   * Equal to a past Starter file (never edited in the plugin): replaced with the new Starter file. Also a file
+   * whose only change was the new Starter file's executable bit.
+   */
   updated: string[];
   /** Edited in the plugin and changed in the Starter code, on different lines: merged cleanly. */
   merged: string[];
@@ -220,15 +223,15 @@ function linesApart(a: Buffer, b: Buffer): number {
 }
 
 /** The past version whose `rel` has the fewest lines apart from `current`: the older on a tie. */
-function closestBase(bases: Render[], rel: string, current: Buffer): { version: string; text: Buffer } | null {
-  let base: { version: string; text: Buffer } | null = null;
+function closestBase(bases: Render[], rel: string, current: Buffer): (Render & { text: Buffer }) | null {
+  let base: (Render & { text: Buffer }) | null = null;
   let best = Infinity;
   for (const r of bases) {
     const text = content(join(r.dir, rel));
     const n = isBinary(text) || isBinary(current) ? 0 : linesApart(text, current);
     if (n < best) {
       best = n;
-      base = { version: r.version, text };
+      base = { ...r, text };
     }
   }
   return base;
@@ -260,7 +263,9 @@ function mergeFile(scratch: string, ours: Buffer, base: Buffer, theirs: Buffer, 
  * from the closest of them (fewest lines apart, the older on a tie, so a doubt applies a change twice
  * rather than skipping it); a new Starter file is added, and a removed one or one the plugin deleted (the
  * floor's render has it) is only reported; an edited one whose base is newer than the floor's is named in
- * `newerBases`. A change of only the executable bit is applied too. `skip` leaves out the site's code.
+ * `newerBases`. The target's executable bit is applied whenever the plugin kept its base's (one of the
+ * renders equal to its file, else the closest), and a file whose only change is the bit is `updated`.
+ * `skip` leaves out the site's code.
  */
 export function mergeStarter(
   root: string,
@@ -289,7 +294,6 @@ export function mergeStarter(
     }
     const theirsPath = join(target.dir, rel);
     const theirs = content(theirsPath);
-    const first = bases[0];
     if (!inPlugin) {
       // Deleted by the plugin only when the version its part came from had the file; else new since then.
       const atFloor = bases.find((r) => r.version === floor);
@@ -302,28 +306,35 @@ export function mergeStarter(
       continue;
     }
     const current = content(mine);
-    // The executable bit: take the target's when the plugin kept the one its part came with.
-    const fixMode = () => {
-      if (first && execBits(mine) === execBits(join(first.dir, rel)) && execBits(mine) !== execBits(theirsPath)) {
-        chmodSync(mine, (statSync(mine).mode & ~0o111 & 0o777) | execBits(theirsPath));
-      }
+    // The renders the plugin's file equals (never edited), else the closest one: the file's base.
+    const exact = bases.filter((r) => content(join(r.dir, rel)).equals(current));
+    const base = exact[0] ? { ...exact[0], text: current } : closestBase(bases, rel, current);
+    // The executable bit: take the target's when the plugin kept its base's (any equal render's). True when it changed.
+    const fixMode = (): boolean => {
+      const bits = execBits(mine);
+      if (bits === execBits(theirsPath) || !(exact[0] ? exact : base ? [base] : []).some((r) => execBits(join(r.dir, rel)) === bits)) return false;
+      chmodSync(mine, (statSync(mine).mode & ~0o111 & 0o777) | execBits(theirsPath));
+      return true;
     };
     if (current.equals(theirs)) {
-      fixMode();
+      if (fixMode()) report.updated.push(rel);
       continue;
     }
-    const exact = bases.find((r) => content(join(r.dir, rel)).equals(current));
-    if (exact) {
+    if (exact[0]) {
       writeFileSync(mine, theirs);
       fixMode();
       report.updated.push(rel);
       continue;
     }
-    const base = closestBase(bases, rel, current);
     const floorBase = bases.find((r) => compareVersions(r.version, floor) >= 0);
     if (base && floorBase && compareVersions(base.version, floorBase.version) > 0) report.newerBases[rel] = base.version;
-    if (base && base.text.equals(theirs)) continue; // the plugin's edit already holds every Starter change to it
+    if (base && base.text.equals(theirs)) {
+      // the plugin's edit already holds every Starter change to it
+      if (fixMode()) report.updated.push(rel);
+      continue;
+    }
     if (isBinary(current) || isBinary(theirs) || (base && isBinary(base.text))) {
+      fixMode();
       report.binaryConflicts.push(rel);
       continue;
     }

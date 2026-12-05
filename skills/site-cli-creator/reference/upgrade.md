@@ -21,7 +21,7 @@ It downloads every past Starter version from the oldest one a part of the plugin
 | `bases.plugin` | the Starter version the plugin's own files came from (`generatedWith`); `approximate` when that version has no tag and the closest one below it was used | nothing; name it in the PR |
 | `bases.skills.<skill>` | the version each CLI skill came from: `from: "generated.json"` (its record); `"generatedWith"` (no record: added at `generatedWith`, or by a generator before 0.23.0, which kept none, so every older past version is a base too, the closest per file); or `"oldest"` (no record in a plugin already at this version: a skill from before 0.23.0, merged from the oldest version up) | nothing; name it in the PR |
 | `added` | files new in the Starter code, now written | read them; a new workflow or script may need a secret or a label |
-| `updated` | files equal to a past Starter version's (never edited in the plugin), now the new Starter file | nothing |
+| `updated` | files equal to a past Starter version's (never edited in the plugin), now the new Starter file; also files whose only change was the new Starter file's executable bit | nothing |
 | `merged` | files the plugin edited and the Starter code changed, on different lines: merged cleanly | read each diff (`git diff`) |
 | `conflicts` | files the plugin edited and the Starter code changed on the same lines: conflict markers are written into them | step 3 |
 | `binaryConflicts` | binary files the plugin replaced and the Starter code changed: left as they were, with no markers | for each, keep the plugin's file or take the Starter's (from `compare`), and say which in the PR |
