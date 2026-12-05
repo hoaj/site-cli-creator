@@ -592,6 +592,47 @@ describe("remote tools", () => {
       expect(readStatus(home.dir)).toMatchObject({ state: "valid", uploadedAt });
     });
 
+    test("a call that the site answers after the renewal there marks it valid; an answer only before it does not (#199)", async () => {
+      // Both catch the first rename's not-resent failure (the server renews there) and end with it. `recover` then renames
+      // another order, which the site answers; `before` read first and sends nothing after.
+      const recover = defineCommand({
+        name: "order recover",
+        summary: "Rename, then rename another",
+        args: z.object({}),
+        uses: [renameOrder],
+        run: async (_args, ctx) => {
+          await ctx.call(renameOrder, { orderId: "1", name: "A" }).catch(() => undefined);
+          return ctx.call(renameOrder, { orderId: "2", name: "B" });
+        },
+      });
+      const before = defineCommand({
+        name: "order before",
+        summary: "Read, then rename",
+        args: z.object({}),
+        uses: [getCustomer, renameOrder],
+        run: async (_args, ctx) => {
+          await ctx.call(getCustomer, { customerId: "C-1" });
+          return ctx.call(renameOrder, { orderId: "1", name: "A" }).catch(() => ({ ok: true }));
+        },
+      });
+      const { base, state, calls } = await start({ site: renewingSite(), extra: { commands: [recover, before] } });
+      const token = await signIn(base);
+      await upload(base, { file: sessionJson() });
+      const { uploadedAt } = readStatus(home.dir);
+      state.handler = (r) => (r.url.endsWith("/api/orders/1") ? toLoginHost(r) : sessionSite(r));
+      for (const [name, want] of [["order_before", "unchecked"], ["order_recover", "valid"]] as const) {
+        writeStatus(home.dir, { state: "expired", uploadedAt, checkedAt: "2026-01-01T00:00:00.000Z", reason: "signed out" });
+        const error = textOf(await toolCall(base, token, name, { confirm: true })).error;
+        expect(error.writeNotResent).toBe(true);
+        expect(error.signInRenewed).toBe(true);
+        expect(error.next).toContain("check on the site");
+        const status = readStatus(home.dir);
+        expect(status).toMatchObject({ state: want, uploadedAt });
+        expect(status.checkedAt).not.toBe("2026-01-01T00:00:00.000Z");
+      }
+      expect(calls.filter((c) => c.url.endsWith("/api/orders/2"))).toHaveLength(1);
+    });
+
     test("a command's own session failure after a write not sent again is marked expired, whatever its next says (#195)", async () => {
       // It catches the not-resent failure (the server renewed there) and throws its own, whose next quotes SIGN_IN_RENEWED.
       const quoting = defineCommand({

@@ -744,6 +744,7 @@ export class Client {
     } catch (e) {
       // Kept for runTask too: a command that catches what renewing threw still ends with it (#194).
       this.log.notResent = e;
+      this.log.answered = false;
       throw e;
     }
     // Its own `next`: the generic session one ("run login, then rerun the command") could duplicate the write.
@@ -753,6 +754,9 @@ export class Client {
       ...(renewed && { signInRenewed: true }),
       next: notResentNext(renewed, signInStep(this.site.skill, this.surface)),
     });
+    // From here on, `answered` means an answer after this write and its renewal: remote mode marks the renewed Session
+    // valid only then (#199). An answer before it (or to renew's own ctx.call) proves nothing about the renewed one.
+    this.log.answered = false;
     throw this.log.notResent;
   }
 
@@ -787,6 +791,7 @@ export class Client {
    * The site answered an Operation of this run without an auth failure or a bot wall: the Session works (remote mode marks
    * it valid only then, #198). A run that sent no Operation, a dry run's write, a refused or signed-out answer and a hook's
    * ctx.call on a session of its own (renew's, postLogin's, bootstrap's) never set it.
+   * A write not sent again clears it, so after one it means an answer after that write's renewal (#199).
    */
   get answered(): boolean { return this.log.answered; }
 
