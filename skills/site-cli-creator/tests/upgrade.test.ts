@@ -1,7 +1,7 @@
 // upgrade (SPEC §5, #118): a plugin made with an older Starter code is brought to this one by a three-way
 // merge. The base Starter here is a copy of the real one with known changes; the target is the real one.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
 import { generatorVersion, SKILL_ROOT } from "../tools/lib/paths";
@@ -372,6 +372,39 @@ describe("upgrade, a plugin in a shared repo", () => {
     expect(existsSync(join(root, ".github/workflows/demo-drift-check.yml"))).toBe(false);
     expect(result.out.removedFromStarter).toEqual(["plugins/demo/scripts/legacy.ts"]);
    }, 60_000);
+
+  test("fills __PREFIX__ and __PLUGIN_DIR__ from generated.json, as add-skill does, not from the plugin's name (#172)", () => {
+    const root = join(work, "shared-renamed");
+    mkdirSync(join(root, ".claude-plugin"), { recursive: true });
+    writeFileSync(join(root, ".claude-plugin/marketplace.json"), JSON.stringify({ name: "hoaj", owner: { name: "test-owner" }, plugins: [] }));
+    const dir = makePlugin({ into: root }, base);
+    setGeneratedWith(dir, OLD);
+    // Renamed after new: its folder, tags and workflows keep the old name, as generated.json records.
+    edit(join(dir, ".claude-plugin/plugin.json"), '"name": "demo"', '"name": "renamed"');
+    for (const suffix of ["feedback", "deploy"]) renameSync(join(dir, `skills/demo-${suffix}`), join(dir, `skills/renamed-${suffix}`));
+    initRepo(root);
+    const result = run(UPGRADE, ["--dir", dir, "--starters", starters], REAL_STARTER);
+    expect(result.code).toBe(0);
+    // Merged, not added beside it or reported as deleted (its comment still names the plugin the old way).
+    expect(result.out.added).toEqual([]);
+    expect(result.out.deletedInPlugin).toEqual([]);
+    expect(result.out.merged).toContain(".github/workflows/demo-ci.yml");
+    expect(readdirSync(join(root, ".github/workflows")).sort()).toEqual(["demo-ci.yml", "demo-release.yml"]);
+    expect(read(join(root, ".github/workflows/demo-ci.yml"))).toContain("PLUGIN_DIR: plugins/demo\n");
+    expect(read(join(dir, "skills/shop/install.sh"))).toContain('TAG_PREFIX="demo-v"');
+  }, 60_000);
+
+  test("refuses a tagPrefix that is not v or <plugin>-v, as add-skill does (#172)", () => {
+    const root = join(work, "shared-bad-prefix");
+    mkdirSync(join(root, ".claude-plugin"), { recursive: true });
+    writeFileSync(join(root, ".claude-plugin/marketplace.json"), JSON.stringify({ name: "hoaj", owner: { name: "test-owner" }, plugins: [] }));
+    const dir = makePlugin({ into: root }, base);
+    setGenerated(dir, { generatedWith: OLD, tagPrefix: "Demo_v1" });
+    initRepo(root);
+    const result = run(UPGRADE, ["--dir", dir, "--starters", starters], REAL_STARTER);
+    expect(result.code).toBe(1);
+    expect(result.out.error.message).toContain("tagPrefix");
+  }, 60_000);
 });
 
 // The generator's merge procedure (AGENTS.md) tags its versions for upgrade; the script lives at the repo root, not in the plugin's skills/.
