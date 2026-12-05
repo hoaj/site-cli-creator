@@ -14,12 +14,12 @@ From a clean, up-to-date `main` of the plugin's repo (in a shared repo, its root
 bun <gen>/tools/upgrade.ts --dir <plugin>
 ```
 
-It downloads every past Starter version from the oldest one a part of the plugin was copied from, from the generator's version tags on GitHub, and needs network. Each Starter file is merged from the past version closest to the plugin's copy, so a file the plugin never edited, or one that took a later Starter fix by hand, merges from the right base. Offline, `--starters <folder>` reads them from a folder holding one `<X.Y.Z>/` copy of each version's `skills/site-cli-creator/starter/`. It prints `upToDate: true` when there is nothing to do; then stop. A plugin made before the first tag (`v0.10.0`) has no base: it fails, and the port is by hand.
+It downloads every past Starter version from the oldest one a part of the plugin was copied from (from the oldest tag when a CLI skill has no record in `generated.json`'s `skills`), from the generator's version tags on GitHub, and needs network. Each Starter file is merged from the past version closest to the plugin's copy, so a file the plugin never edited, or one that took a later Starter fix by hand, merges from the right base. Offline, `--starters <folder>` reads them from a folder holding one `<X.Y.Z>/` copy of each version's `skills/site-cli-creator/starter/`. It prints `upToDate: true` when there is nothing to do; then stop. A plugin made before the first tag (`v0.10.0`) has no base: it fails, and the port is by hand.
 
 | Field | Meaning | What you do |
 |---|---|---|
 | `bases.plugin` | the Starter version the plugin's own files came from (`generatedWith`); `approximate` when that version has no tag and the closest one below it was used | nothing; name it in the PR |
-| `bases.skills.<skill>` | the oldest version each CLI skill can have come from: `from: "generated.json"` (add-skill recorded it) or `"generatedWith"` (added before add-skill kept a record, so no older than the plugin) | nothing; name it in the PR |
+| `bases.skills.<skill>` | the version each CLI skill came from: `from: "generated.json"` (its record); `"generatedWith"` (no record: added at `generatedWith`, or by a generator before 0.23.0, which kept none, so every older past version is a base too, the closest per file); or `"oldest"` (no record in a plugin already at this version: a skill from before 0.23.0, merged from the oldest version up) | nothing; name it in the PR |
 | `added` | files new in the Starter code, now written | read them; a new workflow or script may need a secret or a label |
 | `updated` | files equal to a past Starter version's (never edited in the plugin), now the new Starter file | nothing |
 | `merged` | files the plugin edited and the Starter code changed, on different lines: merged cleanly | read each diff (`git diff`) |
@@ -32,7 +32,7 @@ It downloads every past Starter version from the oldest one a part of the plugin
 | `workflowsChanged` | a file under `.github/workflows/` changed | pushing needs a token with the `workflow` scope: `gh auth refresh -s workflow` |
 | `compare` | the generator's commits and PRs between the oldest base and this version | read it for why each Starter change was made |
 
-`generated.json` and each `site.ts` now say `generatedWith: <this version>`, and `generated.json`'s per-skill record (`skills`) is gone: every part is at this version.
+`generated.json` and each `site.ts` now say `generatedWith: <this version>`, and `generated.json`'s per-skill record (`skills`) gives every CLI skill this version: every part is at it.
 
 ## 3. Resolve each conflict
 

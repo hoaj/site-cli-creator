@@ -95,8 +95,8 @@ function setGenerated(dir: string, fields: Record<string, unknown>) {
   writeFileSync(path, `${JSON.stringify({ ...JSON.parse(read(path)), ...fields }, null, 2)}\n`);
 }
 
-/** Marks the plugin as made with the old generator, as a plugin from before this one would be. */
-const setGeneratedWith = (dir: string, version: string) => setGenerated(dir, { generatedWith: version });
+/** Marks the plugin as made with the old generator, as a plugin from before this one would be: with no record of its CLI skills. */
+const setGeneratedWith = (dir: string, version: string) => setGenerated(dir, { generatedWith: version, skills: undefined });
 
 beforeAll(() => {
   work = mkdtempSync(join(tmpdir(), "upgrade-test-"));
@@ -215,7 +215,7 @@ describe("upgrade, a plugin in its own repo", () => {
 });
 
 describe("upgrade, a CLI skill with Starter code newer than the plugin's", () => {
-  test("a skill added with a later generator: its record, else every version from generatedWith up, gives each file its base", () => {
+  test("a skill added with a later generator: its record, else every past version, gives each file its base", () => {
     const dir = makePlugin({ dir: join(work, "late") }, base);
     const late = run(ADD_SKILL, ["--dir", dir, "--skill", "late", "--origin", "https://late.example.com", "--auth", "none", "--daily-check", "on"], later);
     expect(late.code).toBe(0);
@@ -234,7 +234,7 @@ describe("upgrade, a CLI skill with Starter code newer than the plugin's", () =>
     expect(result.out.newerBases).toEqual({ "skills/late/cli/src/runtime/envelope.ts": LATER });
     expect(result.out.merged).toContain("skills/late/cli/src/runtime/envelope.ts");
     expect(read(join(dir, "skills/late/cli/src/runtime/envelope.ts"))).toContain("// a plugin edit\nexport const EXIT");
-    expect(JSON.parse(read(path))).not.toHaveProperty("skills");
+    expect(JSON.parse(read(path)).skills).toEqual({ bank: generatorVersion(), late: generatorVersion(), shop: generatorVersion() });
   }, 60_000);
 
   test("a skill that took one later Starter fix by hand still gets the other later changes (review)", () => {
@@ -323,11 +323,79 @@ describe("upgrade, a CLI skill with Starter code newer than the plugin's", () =>
     expect(read(goneWorkflow)).toBe(text);
   }, 60_000);
 
-  test("add-skill records the Starter version it copied when it is not the plugin's generatedWith", () => {
+  test("add-skill records the Starter version it copied, also when it is not the plugin's generatedWith", () => {
     const dir = makePlugin({ dir: join(work, "record") }, base);
     setGeneratedWith(dir, OLD);
     expect(run(ADD_SKILL, ["--dir", dir, "--skill", "extra", "--origin", "https://extra.example.com", "--auth", "none", "--daily-check", "on"], base).code).toBe(0);
     expect(JSON.parse(read(join(dir, "generated.json")))).toMatchObject({ generatedWith: OLD, skills: { extra: generatorVersion() } });
+  }, 60_000);
+});
+
+describe("upgrade, a CLI skill with no record (#171)", () => {
+  /** A plugin made from `starter`, with generatedWith `at` and a shop skill copied from OLD's Starter code with no record (an add-skill from before 0.23.0). */
+  function withOldSkill(name: string, starter: string, at: string): string {
+    const dir = makePlugin({ dir: join(work, name) }, starter);
+    setGeneratedWith(dir, at);
+    rmSync(join(dir, "skills/shop"), { recursive: true });
+    const shop = run(ADD_SKILL, ["--dir", dir, "--skill", "shop", "--origin", "https://shop.example.com", "--auth", "none", "--daily-check", "on"], base);
+    expect(shop.code).toBe(0);
+    setGenerated(dir, { skills: undefined });
+    return dir;
+  }
+
+  test("added after an upgrade by an older generator: every past version is a base, not only generatedWith's", () => {
+    const dir = withOldSkill("norecord-later", later, LATER);
+    initRepo(dir);
+    const result = run(UPGRADE, ["--dir", dir, "--starters", starters], REAL_STARTER);
+    expect(result.code).toBe(0);
+    expect(result.out.bases).toMatchObject({ plugin: { version: LATER }, skills: { shop: { version: LATER, from: "generatedWith" }, bank: { version: LATER, from: "generatedWith" } } });
+    // OLD's lines, which LATER already had: the skill gets them.
+    expect(result.out.updated).toEqual(expect.arrayContaining(["skills/shop/install.sh", "skills/shop/cli/src/runtime/envelope.ts"]));
+    expect(read(join(dir, "skills/shop/install.sh"))).toContain("# Run it once, when the binary is missing");
+    expect(result.out.newerBases).toEqual({});
+  }, 60_000);
+
+  test("in a plugin already at this version: not up to date, and merged from the oldest version", () => {
+    const dir = withOldSkill("norecord-current", REAL_STARTER, generatorVersion());
+    initRepo(dir);
+    const result = run(UPGRADE, ["--dir", dir, "--starters", starters], REAL_STARTER);
+    expect(result.code).toBe(0);
+    expect(result.out.upToDate).toBeUndefined();
+    expect(result.out.bases.skills.shop).toEqual({ version: OLD, from: "oldest" });
+    const touched = [...result.out.added, ...result.out.updated, ...result.out.merged, ...result.out.conflicts];
+    expect(touched).toEqual(expect.arrayContaining(["skills/shop/install.sh", "skills/shop/cli/src/runtime/envelope.ts"]));
+    expect(touched.every((f: string) => f.startsWith("skills/shop/"))).toBe(true);
+  }, 60_000);
+
+  test("add-skill records every skill, so a plugin made with this version is up to date after the Task loop edited its SKILL.md (review)", () => {
+    const dir = makePlugin({ dir: join(work, "norecord-edited") }, REAL_STARTER);
+    expect(JSON.parse(read(join(dir, "generated.json"))).skills).toEqual({ bank: generatorVersion(), shop: generatorVersion() });
+    // As regen writes a Task's row.
+    edit(join(dir, "skills/shop/SKILL.md"), "|---|---|---|\n", "|---|---|---|\n| `thing show` | `--id` | shows a thing |\n");
+    edit(join(dir, "skills/shop/cli/src/runtime/envelope.ts"), "export const EXIT", "// a plugin edit\nexport const EXIT");
+    initRepo(dir);
+    expect(run(UPGRADE, ["--dir", dir, "--starters", starters], REAL_STARTER).out).toMatchObject({ upToDate: true });
+  }, 60_000);
+
+  test("copied at an older generatedWith: a file the skill deleted stays deleted, an edit is not a hand port, and compare starts at generatedWith (review)", () => {
+    // OLD's Starter code has no skill Dockerfile; LATER's and this one have it.
+    const past = join(work, "norecord-deleted-starters");
+    cpSync(base, join(past, OLD), { recursive: true });
+    cpSync(later, join(past, LATER), { recursive: true });
+    rmSync(join(past, OLD, "skill/Dockerfile"));
+    const dir = makePlugin({ dir: join(work, "norecord-deleted") }, later);
+    setGeneratedWith(dir, LATER);
+    rmSync(join(dir, "skills/shop/Dockerfile"));
+    edit(join(dir, "skills/shop/cli/src/runtime/envelope.ts"), "export const EXIT", "// a plugin edit\nexport const EXIT");
+    initRepo(dir);
+    const result = run(UPGRADE, ["--dir", dir, "--starters", past], REAL_STARTER);
+    expect(result.code).toBe(0);
+    expect(result.out.bases.skills.shop).toEqual({ version: LATER, from: "generatedWith" });
+    expect(result.out.compare).toBe("https://github.com/hoaj/site-cli-creator/compare/v0.0.2...main");
+    expect(result.out.added).not.toContain("skills/shop/Dockerfile");
+    expect(existsSync(join(dir, "skills/shop/Dockerfile"))).toBe(false);
+    expect(result.out.newerBases).toEqual({});
+    expect(result.out.merged).toContain("skills/shop/cli/src/runtime/envelope.ts");
   }, 60_000);
 });
 

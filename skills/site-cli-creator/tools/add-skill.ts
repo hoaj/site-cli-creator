@@ -69,13 +69,12 @@ await runTool(async () => {
   writeFileSync(sitePath, siteSource.replace(/^(\s*dailyCheck: )true,$/m, `$1${dailyCheck === "on"},`));
   assertNoTokens(skillDir);
   const manifests = addSkillToManifests(pluginDir, skill);
-  // The Starter version this skill was copied from, when it is not the plugin's own: upgrade merges from it (SPEC §5).
-  const starterVersion = generatorVersion();
-  if (generated?.generatedWith !== undefined && generated.generatedWith !== starterVersion) {
+  // The Starter version this skill was copied from: upgrade merges from it (SPEC §5).
+  if (generated?.generatedWith !== undefined) {
     const genPath = generatedPath(pluginDir);
     const current = readJson<Record<string, unknown>>(genPath);
     const skills = current.skills && typeof current.skills === "object" ? (current.skills as Record<string, unknown>) : {};
-    writeJson(genPath, { ...current, skills: { ...skills, [skill]: starterVersion } });
+    writeJson(genPath, { ...current, skills: { ...skills, [skill]: generatorVersion() } });
   }
 
   const wired = values.auth !== "login" || layout !== "standalone" || wireSessions(pluginDir, sessionEnv(plugin, skill));

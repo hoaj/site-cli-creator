@@ -1,6 +1,7 @@
 // upgrade (SPEC §5): bring a plugin's Starter code from the generator versions it was copied from to this one.
 // The plugin's own files came from the Starter code of generated.json's generatedWith (new); each CLI skill's
-// from the generator that ran add-skill, which may be newer (generated.json's `skills`, else inferred).
+// from the generator that ran add-skill, which may be newer (generated.json's `skills`) or, before 0.23.0
+// kept no record, older (else any past version).
 // Both the base and the target Starter code are rendered with the plugin's own values, as new and
 // add-skill would have written them, and each Starter file is merged three ways: the plugin's file, the
 // base render and the target render. The site's own code is never touched.
@@ -249,20 +250,23 @@ function mergeFile(scratch: string, ours: Buffer, base: Buffer, theirs: Buffer, 
 }
 
 /**
- * Merges every Starter file into the plugin at `root`, by the rules of SPEC §5. `renders` are the past
- * versions' renders (ascending) and `target` this generator's; `floor(rel)` is the version the file's part
- * was copied from (generatedWith, or a CLI skill's own), and only renders from it up are a file's bases: a
- * part already at the target's version is left as it is.
+ * Merges every Starter file into the plugin at `root`, by the rules of SPEC §5. `renders` are the bases'
+ * renders (ascending: the past versions, and this one when the plugin is at it) and `target` this
+ * generator's; `part(rel)` gives the version the file's part
+ * was copied from (`floor`: generatedWith, or a CLI skill's own) and the oldest that can be its base (`since`:
+ * the floor, or an older one for a CLI skill with no record), and only renders from `since` up are a file's
+ * bases: a part already at the target's version is left as it is.
  * A file equal to one of them was never edited and takes the target; an edited one is merged three ways
  * from the closest of them (fewest lines apart, the older on a tie, so a doubt applies a change twice
- * rather than skipping it); a new Starter file is added, and a removed one or one the plugin deleted is
- * only reported. A change of only the executable bit is applied too. `skip` leaves out the site's code.
+ * rather than skipping it); a new Starter file is added, and a removed one or one the plugin deleted (the
+ * floor's render has it) is only reported; an edited one whose base is newer than the floor's is named in
+ * `newerBases`. A change of only the executable bit is applied too. `skip` leaves out the site's code.
  */
 export function mergeStarter(
   root: string,
   renders: Render[],
   target: Render,
-  floor: (rel: string) => string,
+  part: (rel: string) => { floor: string; since: string },
   scratch: string,
   labels: (version: string) => [string, string, string],
   skip: (rel: string) => boolean,
@@ -273,8 +277,10 @@ export function mergeStarter(
   const all = new Set(targetFiles);
   for (const set of files.values()) for (const rel of set) all.add(rel);
   for (const rel of [...all].sort()) {
-    if (skip(rel) || compareVersions(floor(rel), target.version) >= 0) continue;
-    const bases = renders.filter((r) => compareVersions(r.version, floor(rel)) >= 0 && files.get(r.version)!.has(rel));
+    if (skip(rel)) continue;
+    const { floor, since } = part(rel);
+    if (compareVersions(floor, target.version) >= 0) continue;
+    const bases = renders.filter((r) => compareVersions(r.version, since) >= 0 && files.get(r.version)!.has(rel));
     const mine = join(root, rel);
     const inPlugin = existsSync(mine);
     if (!targetFiles.has(rel)) {
@@ -286,7 +292,7 @@ export function mergeStarter(
     const first = bases[0];
     if (!inPlugin) {
       // Deleted by the plugin only when the version its part came from had the file; else new since then.
-      const atFloor = bases.find((r) => r.version === floor(rel));
+      const atFloor = bases.find((r) => r.version === floor);
       if (!atFloor) {
         mkdirSync(dirname(mine), { recursive: true });
         writeFileSync(mine, theirs);
@@ -314,7 +320,8 @@ export function mergeStarter(
       continue;
     }
     const base = closestBase(bases, rel, current);
-    if (base && first && base.version !== first.version) report.newerBases[rel] = base.version;
+    const floorBase = bases.find((r) => compareVersions(r.version, floor) >= 0);
+    if (base && floorBase && compareVersions(base.version, floorBase.version) > 0) report.newerBases[rel] = base.version;
     if (base && base.text.equals(theirs)) continue; // the plugin's edit already holds every Starter change to it
     if (isBinary(current) || isBinary(theirs) || (base && isBinary(base.text))) {
       report.binaryConflicts.push(rel);
