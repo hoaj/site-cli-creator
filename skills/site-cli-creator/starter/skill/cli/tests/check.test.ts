@@ -1,9 +1,11 @@
 // check: chain order, --op, drift aggregation, write checks (with a fake checker; the Chrome
 // path is covered in browser.test.ts).
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { z } from "zod";
 import { run } from "../src/main";
-import { chainOrder, capturedVariables, check, compareWrite, isDeclaredRead, isReadOnlyRequest, matchesOperation, parseCaptured, triggerStep, triggerVerdict, withChain, type WriteChecker } from "../src/runtime/check";
+import { chainOrder, capturedVariables, check, chromeWriteChecker, compareWrite, isDeclaredRead, isReadOnlyRequest, matchesOperation, parseCaptured, triggerStep, triggerVerdict, withChain, type WriteChecker } from "../src/runtime/check";
 import { Failure } from "../src/runtime/envelope";
 import { defineOperation } from "../src/runtime/operation";
 import { saveSession } from "../src/runtime/session";
@@ -421,4 +423,26 @@ test("check through run(): --op and drift envelope with drifts[] (exit 3)", asyn
   expect(e.drifts[0].fingerprint).toBe("acme:shop:listProducts:zod:data.listProducts[].id:invalid_type");
   expect(e.next).toContain("acme-feedback");
   expect((await run(["check", "--op", "nope"], app)).code).toBe(2);
+});
+
+describe("check --writes opens Chrome as transport \"browser\" does (#143)", () => {
+  // A stand-in for Chrome (SITE_CLI_CHROME) that writes the flags it was started with and exits, so
+  // no Chrome is needed: whether the write checker asked for headless shows as --headless.
+  test.skipIf(process.platform === "win32")("browserWindow: true runs the triggers in a window; without it, or under SITE_CLI_TEST, headless", async () => {
+    const argsFile = join(home.dir, "chrome-args");
+    const chrome = join(home.dir, "chrome");
+    writeFileSync(chrome, `#!/bin/sh\necho "$@" > "${argsFile}"\nexit 1\n`, { mode: 0o755 });
+    const flags = async (site: ReturnType<typeof makeSite>, env: Record<string, string> = {}) => {
+      writeFileSync(argsFile, "");
+      await chromeWriteChecker(site, { SITE_CLI_HOME: home.dir, SITE_CLI_CHROME: chrome, ...env })([renameOrder], []).catch(() => {});
+      const args = readFileSync(argsFile, "utf8");
+      expect(args).toContain("--user-data-dir");
+      return args;
+    };
+    const window = { transport: "browser" as const, browserWindow: true };
+    expect(await flags(makeSite(window))).not.toContain("--headless");
+    expect(await flags(loginSite(window))).not.toContain("--headless");
+    expect(await flags(makeSite(window), { SITE_CLI_TEST: "1" })).toContain("--headless");
+    expect(await flags(makeSite({ transport: "browser" }))).toContain("--headless");
+  });
 });

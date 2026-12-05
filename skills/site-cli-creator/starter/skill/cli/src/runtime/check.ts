@@ -1,6 +1,7 @@
 // `check` (SPEC §10): calls every read Operation live in chain order and validates it against
-// its Contract. With --writes (or --op <write>) it also drives each write's trigger(page) in
-// headless Chrome, intercepts the write request, compares its shape and aborts it. Never writes.
+// its Contract. With --writes (or --op <write>) it also drives each write's trigger(page) in Chrome
+// (a window with site.browserWindow), intercepts the write request, compares its shape and aborts
+// it. Never writes.
 import type { Client } from "./call";
 import { ContractError, Failure, type DriftEntry } from "./envelope";
 import { operationSegment } from "./fingerprint";

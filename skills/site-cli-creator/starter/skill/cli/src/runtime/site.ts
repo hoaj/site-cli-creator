@@ -131,8 +131,8 @@ export type SiteConfig = {
    */
   transport?: Transport;
   /**
-   * transport "browser" only: run that Chrome as a window instead of headless, for a site that
-   * refuses headless Chrome. The window opens on every run.
+   * transport "browser" only: run that Chrome, and the one check --writes drives its triggers in,
+   * as a window instead of headless, for a site that refuses headless Chrome. The window opens on every run.
    */
   browserWindow?: boolean;
   /**

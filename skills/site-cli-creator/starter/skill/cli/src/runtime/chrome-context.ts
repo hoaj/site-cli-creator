@@ -5,7 +5,7 @@ import type { BrowserContext, Cookie } from "playwright-core";
 import { chromeLaunchOptions, chromeNotFound, findChrome } from "./chrome";
 import { Failure, ProfileUnavailable } from "./envelope";
 import { loginHostName, onSiteDomain, siteDomain } from "./hosts";
-import { effectiveOrigin, isLoginHost, type Env, type Site } from "./site";
+import { effectiveOrigin, isLoginHost, isTest, type Env, type Site } from "./site";
 
 /**
  * Whether a cookie, by its domain, belongs to the site: what `login --from-profile` carries over.
@@ -60,6 +60,12 @@ export async function profileState(site: Site, dir: string, env: Env = process.e
     await context.close().catch(() => {});
   }
 }
+
+/**
+ * Whether Chrome that loads the site's pages (transport "browser", check --writes) runs headless:
+ * yes unless `site.browserWindow`, for a site that refuses headless Chrome. Tests always run headless.
+ */
+export const runsHeadless = (site: Site, env: Env = process.env) => !site.browserWindow || isTest(env);
 
 export function chromeMissing(site: Site, env: Env = process.env): Failure | null {
   const chrome = findChrome(env);

@@ -7,9 +7,9 @@
 // each MCP tool call, the Client around a sign-in).
 import type { BrowserContext, Page, Response as PlaywrightResponse } from "playwright-core";
 import { Failure } from "./envelope";
-import { closeContext, launchInMemory } from "./chrome-context";
+import { closeContext, launchInMemory, runsHeadless } from "./chrome-context";
 import { onSiteDomain, siteDomain } from "./hosts";
-import { effectiveOrigin, isTest, type Env, type Fetch, type Site } from "./site";
+import { effectiveOrigin, type Env, type Fetch, type Site } from "./site";
 
 /** `cookies()`: what Chrome holds for the origin, by name, the tab opened first (SiteCtx.cookies). */
 export type BrowserTransport = { fetch: Fetch; cookies(cookieHeader?: string): Promise<Record<string, string>>; close(): Promise<void> };
@@ -46,7 +46,7 @@ export function browserTransport(site: Site, options: { env: Env; note(message: 
   }
 
   async function open(cookieHeader: string | undefined): Promise<Page> {
-    const headless = !site.browserWindow || isTest(env);
+    const headless = runsHeadless(site, env);
     context = await launchInMemory(site, headless, env, undefined, { blockServiceWorkers: true });
     await setCookies(context, origin, cookieHeader);
     const page = await context.newPage();
