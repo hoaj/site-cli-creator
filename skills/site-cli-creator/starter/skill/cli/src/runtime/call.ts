@@ -11,6 +11,7 @@
 // | login: sessionProbe not 2xx (5xx/429 aside), once a run before the first call | sign in again before sending |
 // | login: sign-in doesn't complete                        | session                              |
 // | none: 401/403                                          | rerun bootstrap, retry; still → drift auth |
+// | none: a GraphQL write that ran with UNAUTHENTICATED   | drift auth, not sent again (no login step) |
 // | 404/405                                                | drift http (code = status)           |
 // | GraphQL validation error                               | drift graphql                        |
 // | 400/422 or GraphQL input error                         | drift input-rejected                 |
@@ -769,12 +770,22 @@ export class Client {
       ? `${op.name}: the write ran, and the site also answered with ${how}. It was not sent again, and running it again would repeat it.${dropped}`
       : `${op.name}: the site answered with ${how}. The write may have taken effect, and it was not sent again: check on the site before running it again.`;
     const signIn = signInStep(this.site.skill, this.surface);
-    this.log.notResent = new Failure("session", message, {
-      writeNotResent: true,
-      ...(why === "ran" && { writeRan: true }),
-      ...(renewed && { signInRenewed: true }),
-      next: why === "ran" ? ranNext(renewed, signIn) : notResentNext(renewed, signIn),
-    });
+    // An auth "none" skill has no login and never ends as session (SPEC §7), and only a write that ran gets here. Its root
+    // field shows the site took the request without a sign-in, so a field that now asks for one is the site changing away
+    // from the Contract: drift auth, with the drift `next` and no login step (#153). Bootstrap is not rerun for it.
+    this.log.notResent = this.site.auth === "none"
+      ? new Failure("drift", `${message} This skill uses the site without signing in, so the site has changed.`, {
+          fingerprint: driftFingerprint(this.site, op.name, "auth", "", "UNAUTHENTICATED"),
+          diff: [],
+          writeNotResent: true,
+          writeRan: true,
+        })
+      : new Failure("session", message, {
+          writeNotResent: true,
+          ...(why === "ran" && { writeRan: true }),
+          ...(renewed && { signInRenewed: true }),
+          next: why === "ran" ? ranNext(renewed, signIn) : notResentNext(renewed, signIn),
+        });
     // From here on, `answered` means an answer after this write and its renewal: remote mode marks the renewed Session
     // valid only then (#199). An answer before it (or to renew's own ctx.call) proves nothing about the renewed one.
     this.log.answered = false;

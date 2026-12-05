@@ -200,6 +200,26 @@ describe("GraphQL partial success", () => {
   });
 });
 
+describe("a GraphQL write that ran and got UNAUTHENTICATED on auth none (#153)", () => {
+  const gql = defineCommand({ name: "thing add", summary: "x", args: z.object({}), uses: [gqlWrite], output: z.object({ ok: z.boolean() }), run: async (_a, { call }) => (await call(gqlWrite, { name: "n" }), { ok: true }) });
+  const ran = () => json({ data: { addThing: { id: 7 } }, errors: [{ message: "not signed in", path: ["addThing", "id"], extensions: { code: "UNAUTHENTICATED" } }] });
+
+  test("never exits 4 and never names a login it does not have, on the CLI and MCP", async () => {
+    const site = () => makeSite({ bootstrap: async () => ({ headers: { "x-csrf": "t1" } }) });
+    const { app, f } = appOf([gql], ran, [gqlWrite], site());
+    const r = await run(["--confirm", "thing", "add"], app);
+    expect(r.code).not.toBe(4);
+    expect(f.calls).toHaveLength(1);
+    const mcp = textOf(await callTool(mcpServer(appOf([gql], ran, [gqlWrite], site()).app), "thing_add", { confirm: true })).error;
+    for (const e of [err(r.output), mcp]) {
+      expect(e.kind).toBe("drift");
+      expect(e.writeRan).toBe(true);
+      expect(e.next).toStartWith(RAN);
+      expect(`${e.message} ${e.next}`).not.toMatch(/login|sign in again/);
+    }
+  });
+});
+
 describe("a recursive factory cannot hang", () => {
   const make = (): z.ZodType => z.object({ left: z.array(z.lazy(make)), right: z.array(z.lazy(make)) });
 

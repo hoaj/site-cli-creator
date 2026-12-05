@@ -495,6 +495,31 @@ describe("auth login", () => {
       expect(loadSession(home.dir)!.headers.authorization).toBe("Bearer new");
     });
 
+    test("on auth none it is drift auth, never session, and names no login, with or without bootstrap (#153)", async () => {
+      let boots = 0;
+      for (const site of [makeSite({ bootstrap: async () => ({ headers: { "x-csrf": `t${++boots}` } }) }), makeSite()]) {
+        const { fetch, calls } = fakeFetch(ranButUnauthenticated);
+        const { deps, loginCalls } = makeDeps(fetch, home.dir);
+        const c = client(site, deps, true);
+        const f = await failure(c.call(renameCustomer, { id: "C-1" }));
+        expect(f.kind).toBe("drift");
+        expect(f.fingerprint).toBe("acme:shop:renameCustomer:auth::UNAUTHENTICATED");
+        expect(f.details.writeRan).toBe(true);
+        expect(f.details.writeNotResent).toBe(true);
+        expect(f.message).toContain("not sent again");
+        for (const surface of ["cli", "mcp"] as const) {
+          const e = errorEnvelope(f, site, surface).error;
+          expect(e.next).toStartWith("Tell the user the write ran on the site and was not sent again. Do not run it again");
+          expect(`${e.message} ${e.next}`).not.toMatch(/login|sign in again/);
+        }
+        expect(calls).toHaveLength(1);
+        expect(loginCalls).toEqual([]);
+        expect(c.writeSent).toBe(true);
+      }
+      // The write ran with the bootstrap's headers: it is not rerun for a write that is not sent again.
+      expect(boots).toBe(1);
+    });
+
     test("UNAUTHENTICATED with a null root (the mutation did not run) still signs in and sends it again", async () => {
       saved();
       const { fetch, calls } = fakeFetch((r) => (r.headers.authorization === "Bearer new" ? json({ data: { renameCustomer: { id: "C-1", owner: null } } }) : json({ data: { renameCustomer: null }, errors: [unauthenticated] })));
