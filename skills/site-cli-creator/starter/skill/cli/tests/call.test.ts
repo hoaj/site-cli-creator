@@ -436,7 +436,7 @@ describe("auth login", () => {
 
     const ranButUnauthenticated = () => json({ data: { renameCustomer: { id: "C-1", owner: null } }, errors: [unauthenticated] });
 
-    test("root data plus an UNAUTHENTICATED field error: one request, no sign-in, kind session saying it may have taken effect", async () => {
+    test("root data plus an UNAUTHENTICATED field error: one request, no sign-in, kind session saying the write ran", async () => {
       saved();
       const { fetch, calls } = fakeFetch(ranButUnauthenticated);
       const { deps, loginCalls } = makeDeps(fetch, home.dir, [{ authorization: "Bearer new" }]);
@@ -444,7 +444,14 @@ describe("auth login", () => {
       const f = await failure(c.call(renameCustomer, { id: "C-1" }));
       expect(f.kind).toBe("session");
       expect(f.message).toContain("not sent again");
-      expect(envNext(f)).toStartWith("Tell the user the write may already have taken effect and was not sent again");
+      expect(f.details.writeRan).toBe(true);
+      // The root field proves it ran: no hedge, and nothing that invites running it again (#156).
+      expect(envNext(f)).toStartWith("Tell the user the write ran on the site and was not sent again. Do not run it again");
+      for (const text of [f.message, envNext(f)]) {
+        expect(text).not.toContain("may");
+        expect(text).not.toContain("run it again.");
+        expect(text).not.toContain("then run it again");
+      }
       expect(f.details.next).toContain("`shop login`");
       expect(calls).toHaveLength(1);
       expect(loginCalls).toEqual([]);
@@ -480,7 +487,9 @@ describe("auth login", () => {
       const s = loginSite({ login: { ...loginSite().login!, refresh: { renew: async (ctx: any) => ({ headers: { ...ctx.headers, authorization: "Bearer new" }, refresh: { token: "r2" } }) } } });
       const f = await failure(client(s, deps, true).call(renameCustomer, { id: "C-1" }));
       expect(f.kind).toBe("session");
-      expect(f.details.next).toContain("the sign-in has been renewed");
+      expect(f.details.next).toContain("The sign-in has been renewed");
+      expect(f.details.signInRenewed).toBe(true);
+      expect(envNext(f)).not.toContain("run it again.");
       expect(calls).toHaveLength(1);
       expect(loginCalls).toEqual([]);
       expect(loadSession(home.dir)!.headers.authorization).toBe("Bearer new");

@@ -7,6 +7,7 @@ import { z } from "zod";
 import { checkSession, mcpTools, type App } from "../src/main";
 import { defineCommand } from "../src/runtime/command";
 import { Failure, SIGN_IN_RENEWED, WRITE_NOT_RESENT } from "../src/runtime/envelope";
+import { defineOperation } from "../src/runtime/operation";
 import { BUILTINS } from "../src/runtime/help";
 import { remoteConfig } from "../src/runtime/remote-config";
 import { serveHttp } from "../src/runtime/remote";
@@ -681,6 +682,30 @@ describe("remote tools", () => {
       expect(error.next).not.toContain("Do not retry until they have");
       expect(calls.filter((c) => c.method === "PATCH")).toHaveLength(2);
       expect(app.commands.map((c) => c.name)).toEqual(["order both"]);
+    });
+
+    test("a GraphQL write that ran and got UNAUTHENTICATED is told it ran, with the Owner's step and no hedge (#156)", async () => {
+      const addThing = defineOperation({
+        name: "addThing",
+        effect: "write",
+        graphql: "mutation addThing($name: String!) { addThing(name: $name) { id } }",
+        variables: z.object({ name: z.string() }),
+        response: z.any(),
+      });
+      const add = defineCommand({ name: "thing add", summary: "Add a thing", args: z.object({}), uses: [addThing], run: async (_a, { call }) => call(addThing, { name: "n" }) });
+      const { base, state, calls } = await start({ extra: { commands: [add], operations: [addThing] } });
+      const token = await signIn(base);
+      await upload(base, { file: sessionJson() });
+      state.handler = () => json({ data: { addThing: { id: 7 } }, errors: [{ message: "not signed in", path: ["addThing", "id"], extensions: { code: "UNAUTHENTICATED" } }] });
+      const error = textOf(await toolCall(base, token, "thing_add", { confirm: true })).error;
+      expect(error.kind).toBe("session");
+      expect(error.writeRan).toBe(true);
+      expect(error.next).toStartWith("Tell the user the write ran on the site and was not sent again. Do not run it again");
+      expect(error.next).toContain(`${base}/setup`);
+      expect(error.next).not.toContain("may");
+      expect(error.next).not.toContain("run it again.");
+      expect(error.next).not.toContain("then run it again");
+      expect(calls.filter((c) => new URL(c.url).pathname === "/graphql")).toHaveLength(1);
     });
 
     test("the adapter reads the envelope's writeNotResent field, not the words of next (#151)", async () => {

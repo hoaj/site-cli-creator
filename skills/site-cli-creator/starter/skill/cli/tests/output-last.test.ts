@@ -14,6 +14,8 @@ let home: ReturnType<typeof tempHome>;
 beforeEach(() => (home = tempHome()));
 afterEach(() => home.cleanup());
 
+const RAN = "Tell the user the write ran on the site and was not sent again. Do not run it again";
+const WRITE_NOT_RESENT = "Tell the user the write may already have taken effect and was not sent again, and ask them to check on the site. Do not run it again until they confirm it did not take effect.";
 const PREFIX = "The write was sent and the site answered with success, so it may have taken effect. Check on the site before running it again.";
 
 const gqlWrite = defineOperation({
@@ -114,11 +116,87 @@ describe("GraphQL partial success", () => {
     expect(err(r.output).kind).toBe("session");
     expect(err(r.output).writeSent).toBe(true);
     expect(err(r.output).writeNotResent).toBe(true);
-    expect(err(r.output).next).toStartWith(PREFIX);
+    expect(err(r.output).writeRan).toBe(true);
+    expect(err(r.output).next).toStartWith(RAN);
     expect(f.calls).toHaveLength(1);
     const m: any = await callTool(mcpServer(appOf([gql], ran, [gqlWrite], loginSite()).app), "thing_add", { confirm: true });
     expect(textOf(m).error.writeSent).toBe(true);
-    expect(textOf(m).error.next).toStartWith(PREFIX);
+    expect(textOf(m).error.writeRan).toBe(true);
+    expect(textOf(m).error.next).toStartWith(RAN);
+  });
+
+  test("a write that ran is told so without a hedge, on the CLI and MCP, whatever the run then fails with (#156)", async () => {
+    const ran = () => json({ data: { addThing: { id: 7 } }, errors: [{ message: "not signed in", path: ["addThing", "id"], extensions: { code: "UNAUTHENTICATED" } }] });
+    // Renewing there throws: renew's own request is one site.never forbids (#149).
+    const refusingRenew = () =>
+      loginSite({
+        never: [{ path: "/oauth/revoke", why: "Revoking every sign-in" }],
+        login: { ...loginSite().login!, refresh: { renew: async (ctx) => (await ctx.fetch(`${ctx.origin}/oauth/revoke`, { method: "POST" }), { headers: {} }) } },
+      });
+    for (const site of [loginSite(), refusingRenew()]) {
+      saveSession(home.dir, { headers: { authorization: "Bearer old" }, ids: { customerId: "C-1" }, refresh: { token: "r1" } });
+      const cli = err((await run(["--confirm", "thing", "add"], appOf([gql], ran, [gqlWrite], site).app)).output);
+      saveSession(home.dir, { headers: { authorization: "Bearer old" }, ids: { customerId: "C-1" }, refresh: { token: "r1" } });
+      const mcp = textOf(await callTool(mcpServer(appOf([gql], ran, [gqlWrite], site).app), "thing_add", { confirm: true })).error;
+      for (const e of [cli, mcp]) {
+        expect(e.writeRan).toBe(true);
+        expect(e.next).toStartWith(RAN);
+        expect(e.next).not.toContain("may");
+        expect(e.next).not.toContain("run it again.");
+        expect(e.next).not.toContain("then run it again");
+      }
+    }
+  });
+  test("a later write that gets a sign-in page in the same run keeps WRITE_RAN's no-rerun next, its own check in its message, on the CLI and MCP (#156 review)", async () => {
+    const ran = () => json({ data: { addThing: { id: 7 } }, errors: [{ message: "not signed in", path: ["addThing", "id"], extensions: { code: "UNAUTHENTICATED" } }] });
+    const handler = (r: Recorded) => (r.method === "POST" ? ran() : new Response(null, { status: 303, headers: { location: "https://login.example.test/authorize" } }));
+    // The command catches the first write's failure and sends a second write, which lands on a login host.
+    const both = defineCommand({ name: "thing add", summary: "x", args: z.object({}), uses: [gqlWrite, renameItem], run: async (_a, { call }) => {
+      await call(gqlWrite, { name: "n" }).catch(() => undefined);
+      await call(renameItem, { id: "I1", name: "n" });
+    } });
+    saveSession(home.dir, { headers: { authorization: "Bearer old" }, ids: { customerId: "C-1" } });
+    const cli = err((await run(["--confirm", "thing", "add"], appOf([both], handler, [gqlWrite, renameItem], loginSite()).app)).output);
+    saveSession(home.dir, { headers: { authorization: "Bearer old" }, ids: { customerId: "C-1" } });
+    const mcp = textOf(await callTool(mcpServer(appOf([both], handler, [gqlWrite, renameItem], loginSite()).app), "thing_add", { confirm: true })).error;
+    for (const e of [cli, mcp]) {
+      expect(e.kind).toBe("session");
+      expect(e.writeRan).toBe(true);
+      expect(e.message).toContain("check on the site");
+      expect(e.next).toStartWith(RAN);
+      expect(e.next).not.toContain("If it did not");
+      expect(e.next).not.toContain("run it again.");
+      expect(e.next).not.toContain("then run it again");
+    }
+  });
+  test("WRITE_RAN does not swallow another write's hedge: a later write's sign-in page or success keeps its own warning after it, on the CLI and MCP (review)", async () => {
+    const ran = () => json({ data: { addThing: { id: 7 } }, errors: [{ message: "not signed in", path: ["addThing", "id"], extensions: { code: "UNAUTHENTICATED" } }] });
+    const cases = [
+      { hedge: WRITE_NOT_RESENT, later: () => new Response(null, { status: 303, headers: { location: "https://login.example.test/authorize" } }) },
+      { hedge: PREFIX, later: () => json({ ok: true }) },
+    ];
+    for (const { hedge, later } of cases) {
+      const handler = (r: Recorded) => (r.method === "POST" ? ran() : later());
+      // The command catches the first write's failure, sends a second write, then fails on its own.
+      const both = defineCommand({ name: "thing add", summary: "x", args: z.object({}), uses: [gqlWrite, renameItem], run: async (_a, { call }) => {
+        await call(gqlWrite, { name: "n" }).catch(() => undefined);
+        await call(renameItem, { id: "I1", name: "n" });
+        throw new Error("after both writes");
+      } });
+      saveSession(home.dir, { headers: { authorization: "Bearer old" }, ids: { customerId: "C-1" } });
+      const cli = err((await run(["--confirm", "thing", "add"], appOf([both], handler, [gqlWrite, renameItem], loginSite()).app)).output);
+      saveSession(home.dir, { headers: { authorization: "Bearer old" }, ids: { customerId: "C-1" } });
+      const mcp = textOf(await callTool(mcpServer(appOf([both], handler, [gqlWrite, renameItem], loginSite()).app), "thing_add", { confirm: true })).error;
+      for (const e of [cli, mcp]) {
+        expect(e.writeRan).toBe(true);
+        expect(e.next).toStartWith(RAN);
+        expect(e.next).toContain(`For another write of the same run: ${hedge}`);
+      }
+    }
+    // A write that ran alone keeps WRITE_RAN alone.
+    saveSession(home.dir, { headers: { authorization: "Bearer old" }, ids: { customerId: "C-1" } });
+    const alone = err((await run(["--confirm", "thing", "add"], appOf([gql], ran, [gqlWrite], loginSite()).app)).output);
+    expect(alone.next).not.toContain("another write");
   });
 });
 

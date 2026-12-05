@@ -32,6 +32,17 @@ export type FailureDetails = {
    */
   writeNotResent?: boolean;
   /**
+   * Any kind, with writeNotResent, from a command whose GraphQL write ran (its root field answered) and got UNAUTHENTICATED,
+   * so it was not sent again (call.ts): it ran, so `next` says WRITE_RAN instead of WRITE_SENT and WRITE_NOT_RESENT (#156).
+   */
+  writeRan?: boolean;
+  /**
+   * With writeRan: a write other than the one that ran was answered with success (otherWriteSent), or got a sign-in page or
+   * ran too and was not sent again (otherWriteNotResent), so `next` keeps its WRITE_SENT or WRITE_NOT_RESENT after WRITE_RAN.
+   */
+  otherWriteSent?: boolean;
+  otherWriteNotResent?: boolean;
+  /**
    * With writeNotResent, on the session failure call.ts throws there: the run renewed the sign-in right after that answer
    * (login.refresh, or another run's renewal or sign-in taken over), so `next` says SIGN_IN_RENEWED.
    */
@@ -101,6 +112,20 @@ export function notResentNext(renewed: boolean, signIn: string): string {
 
 /** The step that signs in again, inside a sentence: the generic one of either surface. */
 export const signInStep = (skill: string, surface: Surface) => (surface === "mcp" ? "call the login tool" : `run \`${skill} login\``);
+
+/**
+ * How `next` starts instead, on every surface and for every kind, once a GraphQL write ran and was not sent again
+ * (details.writeRan): its root field proves it ran, so there is nothing to check before deciding to run it again (#156).
+ */
+export const WRITE_RAN = "Tell the user the write ran on the site and was not sent again. Do not run it again: that would repeat it.";
+
+/** After WRITE_RAN, before the hedge of another write of the run (details.otherWriteSent, otherWriteNotResent). */
+export const OTHER_WRITE = "For another write of the same run:";
+
+/** The rest of that session failure's `next`: the sign-in the run renewed, or the surface's step to sign in again. */
+export function ranNext(renewed: boolean, signIn: string): string {
+  return renewed ? `The sign-in has been renewed. If the next step ends with a session error, ${signIn}.` : `${capitalized(signIn)} before the next step.`;
+}
 
 /** First in `next` of any failure after a write the site answered with success (details.writeSent), on both surfaces. */
 export const WRITE_SENT = "The write was sent and the site answered with success, so it may have taken effect. Check on the site before running it again.";
@@ -172,7 +197,12 @@ export function osName(platform: string = process.platform, arch: string = proce
 export function errorEnvelope(f: Failure, site: EnvelopeSite, surface: Surface = "cli") {
   const d = f.details;
   // A plain session failure after a write not sent again: the generic "rerun the command" would contradict WRITE_NOT_RESENT.
-  const fixed = d.writeNotResent && f.kind === "session"
+  // After a write that ran, ranNext replaces any `next` the failure carries, as in remote mode: a later write's sign-in page
+  // carries notResentNext, whose "run it again" would repeat the one that ran (#156 review).
+  const ran = d.writeRan === true && f.kind === "session";
+  const fixed = ran
+    ? ranNext(d.signInRenewed === true, signInStep(site.skill, surface))
+    : d.writeNotResent && f.kind === "session"
     ? notResentNext(false, signInStep(site.skill, surface))
     : nextStep(f.kind, site, (d.accounts?.length ?? 0) > 0, surface, d.blocked !== undefined);
   return {
@@ -187,12 +217,26 @@ export function errorEnvelope(f: Failure, site: EnvelopeSite, surface: Surface =
       ...(d.blocked !== undefined && { blocked: d.blocked }),
       ...(d.writeSent && { writeSent: true }),
       ...(d.writeNotResent && { writeNotResent: true }),
+      ...(d.writeRan && { writeRan: true }),
+      ...(d.otherWriteSent && { otherWriteSent: true }),
+      ...(d.otherWriteNotResent && { otherWriteNotResent: true }),
       ...(d.signInRenewed && { signInRenewed: true }),
       version: site.version,
       os: osName(),
-      next: `${d.writeSent ? `${WRITE_SENT} ` : ""}${d.writeNotResent ? `${WRITE_NOT_RESENT} ` : ""}${d.next ?? fixed}`,
+      next: `${writeNotice(d)}${ran ? fixed : d.next ?? fixed}`,
     },
   };
+}
+
+/**
+ * What `next` starts with after a write: WRITE_SENT, WRITE_NOT_RESENT or both; once one ran, WRITE_RAN instead (it says not to
+ * run it again), followed by another write's own WRITE_SENT or WRITE_NOT_RESENT, which it must not swallow (review).
+ */
+export function writeNotice(d: Pick<FailureDetails, "writeSent" | "writeNotResent" | "writeRan" | "otherWriteSent" | "otherWriteNotResent">): string {
+  const hedges = (sent?: boolean, notResent?: boolean) => `${sent ? `${WRITE_SENT} ` : ""}${notResent ? `${WRITE_NOT_RESENT} ` : ""}`;
+  if (!d.writeRan) return hedges(d.writeSent, d.writeNotResent);
+  const other = hedges(d.otherWriteSent, d.otherWriteNotResent);
+  return `${WRITE_RAN} ${other && `${OTHER_WRITE} ${other}`}`;
 }
 
 export function render(doc: unknown): string {

@@ -23,7 +23,7 @@
 // the table holds as it is.
 import { existsSync } from "node:fs";
 import type { Call } from "./command";
-import { ContractError, DryRun, Failure, ProfileUnavailable, notResentNext, signInStep, type Account, type DiffEntry, type Surface } from "./envelope";
+import { ContractError, DryRun, Failure, ProfileUnavailable, notResentNext, ranNext, signInStep, type Account, type DiffEntry, type Surface } from "./envelope";
 import { blockHost, blockSignal } from "./bot-wall";
 import { decodeBody, parsedBody, readBody } from "./decode-body";
 import { gqlCode, gqlErrors, gqlMessage, gqlPath, gqlServerError, hasRootData, INPUT_CODES, isValidation, unauthenticated } from "./graphql-answer";
@@ -109,9 +109,9 @@ type Refusals = { count: number; last?: NeverSent };
 
 /**
  * What one run's Client and the Clients siteCtx makes for its hooks share, so a hook's request counts as the run's own:
- * site.never's refusals, the writes (`writeSent`, `writeNotResent`, `notResent`) and `answered` (see Client).
+ * site.never's refusals, the writes (`writeSent`, `writeNotResent`, `writeRan`, `notResent`) and `answered` (see Client).
  */
-type RunLog = { refusals: Refusals; writeSent: boolean; writeNotResent: boolean; notResent?: unknown; answered: boolean };
+type RunLog = { refusals: Refusals; writeSent: boolean; writeNotResent: boolean; writeRan: boolean; otherWriteSent?: boolean; otherWriteNotResent?: boolean; notResent?: unknown; answered: boolean };
 
 export type Request = { method: string; url: string; headers: Record<string, string>; body?: string };
 /**
@@ -272,7 +272,7 @@ export class Client {
 
   constructor(site: Site, deps: Deps, options: ClientOptions = {}) {
     this.site = site;
-    this.log = options.log ?? { refusals: { count: 0 }, writeSent: false, writeNotResent: false, answered: false };
+    this.log = options.log ?? { refusals: { count: 0 }, writeSent: false, writeNotResent: false, writeRan: false, answered: false };
     this.hook = options.log !== undefined;
     this.refusals = this.log.refusals;
     // Every request this Client makes goes through one site.never guard: Operations (each redirect
@@ -724,20 +724,29 @@ export class Client {
     // The site took the Session (after any renewal or sign-in), whatever classify makes of the answer. Not a hook's
     // own session: renew's ctx.call to a token Operation answered says nothing about the Session (#198).
     if (!this.hook) this.log.answered = true;
-    // Set before classify, whose Contract check may still fail.
-    if (op.effect === "write" && answeredWithSuccess(op, res)) this.log.writeSent = true;
+    // Set before classify, whose Contract check may still fail. After a write that ran, it is another write's (writeNotice).
+    if (op.effect === "write" && answeredWithSuccess(op, res)) {
+      if (this.log.writeRan) this.log.otherWriteSent = true;
+      this.log.writeSent = true;
+    }
     return this.classify(op, res);
   }) as Call;
 
   /** Ends a write that may have taken effect (unsafeToResend): it is never sent again, and the user checks on the site first. */
   private async refuseResend(op: Operation, res: Answer, why: "ran" | "signed-out"): Promise<never> {
-    const how = why === "ran" ? "a sign-in error (UNAUTHENTICATED) after the write ran" : signInAnswer(res);
+    const how = why === "ran" ? "a sign-in error (UNAUTHENTICATED)" : signInAnswer(res);
+    // WRITE_RAN must not swallow another write's hedge (writeNotice): one after the write that ran was not sent again either,
+    // and the first write that ran takes over the marks of the writes before it.
+    if (this.log.writeRan) this.log.otherWriteNotResent = true;
+    else if (why === "ran") Object.assign(this.log, { otherWriteSent: this.log.writeSent, otherWriteNotResent: this.log.writeNotResent });
     // Before renewing: whatever fails from here on (renew's own request refused by site.never, a lock or save error)
     // still says the write may have taken effect (runTask marks the envelope writeNotResent).
     this.log.writeNotResent = true;
     // A write that ran and was answered 2xx (its root field answered) was also answered with success, as call() would mark
     // it (#155). A sign-in page never is: it cannot be told from a success that landed there.
     if (why === "ran" && answeredWithSuccess(op, res)) this.log.writeSent = true;
+    // Its root field proves it ran, whatever the status: every envelope from here on says so without a hedge (#156).
+    if (why === "ran") this.log.writeRan = true;
     // The write is not sent again, but the sign-in is still renewed where reauthenticate() would (login.refresh, plain
     // fetch, no Chrome), so the next run is signed in. Nothing proves the renewal took, so `next` keeps the login step
     // for a run that ends this way again. A site.never refusal of renew's own request is the bug it is everywhere.
@@ -754,11 +763,17 @@ export class Client {
     // Kept for runTask: a command that catches it and returns still ends with it (#194).
     // A write that ran has an answer (a new item's id), and it is dropped: the envelope keeps values out and the Task ends
     // with this failure, so the message says where to find it (#157). A sign-in page has no answer to the write.
-    const dropped = why === "ran" ? " Its answer (such as the id of what it created) is not passed on: find it on the site." : "";
-    this.log.notResent = new Failure("session", `${op.name}: the site answered with ${how}. The write may have taken effect, and it was not sent again: check on the site before running it again.${dropped}`, {
+    const dropped = " Its answer (such as the id of what it created) is not passed on: find it on the site.";
+    // A write that ran is told so, with nothing to check before running it again, nor a next that invites it (#156).
+    const message = why === "ran"
+      ? `${op.name}: the write ran, and the site also answered with ${how}. It was not sent again, and running it again would repeat it.${dropped}`
+      : `${op.name}: the site answered with ${how}. The write may have taken effect, and it was not sent again: check on the site before running it again.`;
+    const signIn = signInStep(this.site.skill, this.surface);
+    this.log.notResent = new Failure("session", message, {
       writeNotResent: true,
+      ...(why === "ran" && { writeRan: true }),
       ...(renewed && { signInRenewed: true }),
-      next: notResentNext(renewed, signInStep(this.site.skill, this.surface)),
+      next: why === "ran" ? ranNext(renewed, signIn) : notResentNext(renewed, signIn),
     });
     // From here on, `answered` means an answer after this write and its renewal: remote mode marks the renewed Session
     // valid only then (#199). An answer before it (or to renew's own ctx.call) proves nothing about the renewed one.
@@ -789,6 +804,13 @@ export class Client {
 
   /** A write Operation got a sign-in page and was not sent again (runTask: any failure after it must say so). */
   get writeNotResent(): boolean { return this.log.writeNotResent; }
+
+  /** That write was a GraphQL write that ran (its root field answered): runTask marks the envelope writeRan (#156). */
+  get writeRan(): boolean { return this.log.writeRan; }
+
+  /** Another write of the run than the one that ran was answered with success, or was not sent again: runTask marks those too. */
+  get otherWriteSent(): boolean { return this.log.otherWriteSent === true; }
+  get otherWriteNotResent(): boolean { return this.log.otherWriteNotResent === true; }
 
   /** What refuseResend threw for that write (the last one): its session failure, or what renewing the sign-in there threw. */
   get notResent(): unknown { return this.log.notResent; }

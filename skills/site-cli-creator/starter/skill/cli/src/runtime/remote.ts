@@ -8,7 +8,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { getOAuthProtectedResourceMetadataUrl, mcpAuthRouter } from "@modelcontextprotocol/sdk/server/auth/router.js";
 import { requireBearerAuth } from "@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js";
 import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } from "@modelcontextprotocol/sdk/types.js";
-import { Failure, notResentNext, WRITE_NOT_RESENT, WRITE_SENT } from "./envelope";
+import { Failure, notResentNext, ranNext, writeNotice } from "./envelope";
 import { listedTools, toolResult, type McpTool, type ServerInfo } from "./mcp";
 import { OAuthStore, OwnerProvider, failedPage, returningPage, signedInPage } from "./owner-auth";
 import { redirectAllowed, type RemoteConfig } from "./remote-config";
@@ -72,7 +72,7 @@ function readCapped(req: express.Request, cap: number): Promise<Buffer | null> {
  * Session for good), so it is marked valid. A call that sent no Operation proves nothing.
  */
 function sessionFailure(output: unknown, code: number, answered: boolean, setup: SetupInfo): unknown {
-  const error = (output as { error?: { kind?: string; message?: string; next?: string; writeSent?: boolean; writeNotResent?: boolean; signInRenewed?: boolean } } | null)?.error;
+  const error = (output as { error?: { kind?: string; message?: string; next?: string; writeSent?: boolean; writeNotResent?: boolean; writeRan?: boolean; otherWriteSent?: boolean; otherWriteNotResent?: boolean; signInRenewed?: boolean } } | null)?.error;
   if (!error || error.kind !== "session") {
     // A dry run sends nothing, so it proves nothing.
     if (code === 0 && answered && (output as { dryRun?: unknown } | null)?.dryRun !== true) {
@@ -101,8 +101,9 @@ function sessionFailure(output: unknown, code: number, answered: boolean, setup:
     writeStatus(setup.dir, renewed ? { state: renewal, uploadedAt, checkedAt: at } : { state: "expired", uploadedAt, checkedAt: at, reason: String(error.message ?? "") });
   }
   const owner = `the Owner to give this server a new Session at ${setup.url} (they run ${setup.skill} login on their computer and upload the session.json)`;
-  const sent = error.writeSent ? `${WRITE_SENT} ` : "";
-  const next = `${sent}${notResent ? `${WRITE_NOT_RESENT} ${notResentNext(renewed, `ask ${owner}`)}` : `Ask ${owner}. Do not retry until they have.`}`;
+  // A write that ran is told so by its own field (#156): WRITE_RAN, then the Owner's step for what comes next.
+  const step = error.writeRan ? ranNext(renewed, `ask ${owner}`) : notResent ? notResentNext(renewed, `ask ${owner}`) : `Ask ${owner}. Do not retry until they have.`;
+  const next = `${writeNotice(error)}${step}`;
   return { error: { ...error, next } };
 }
 
