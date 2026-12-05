@@ -366,6 +366,16 @@ describe("SPEC behaviours in the skills", () => {
     expect(call).toContain("// | login: a read's redirect to a login.paths entry, or its 2xx HTML answer showing login.signedOutSelector ");
   });
 
+  test.skipIf(!IN_REPO)(`ARCHITECTURE.md and capture.ts agree that the "nothing recorded" error never carries the refused-page sentence (#163)${REPO_REASON}`, () => {
+    // Every page load the refusal rule reads is recorded as an Operation, so a refusal never comes with nothing recorded.
+    const nothing = read(join(GEN, "tools/capture.ts")).split("\n").find((l) => l.includes("if (operations.length === 0) fail(")) ?? "";
+    expect(nothing).toContain("were recorded");
+    expect(nothing).not.toContain("refusedNote");
+    const refused = read(join(REPO, "ARCHITECTURE.md")).split("\n").find((l) => l.startsWith("  - **A refused page load**")) ?? "";
+    expect(refused).toContain("when its `--script` fails instead, its error ends with the same sentence");
+    expect(refused).toContain("A Capture that recorded nothing never has a refused page load");
+  });
+
   test("session row says auth none never exits 4", () => {
     expect(read(join(GEN, "starter/skill/SKILL.md"))).toMatch(/\| 4 \| session \|.*only skills with `login`/);
   });
