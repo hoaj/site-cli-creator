@@ -515,7 +515,8 @@ await runTool(async () => {
   const refused = refusal ? refusedPage(refusal, options.headless, kept) : undefined;
   const refusedNote = refused ? ` ${refused}` : "";
   const why = scriptError ? `--script failed: ${firstLine(scriptError.message)}; ` : "";
-  if (operations.length === 0) fail(`${why}no calls to ${origin} were recorded, so ${dir} was left as it was.${suspectNote}${refusedNote}`);
+  // No refusedNote here: every page load the refusal rule reads is also recorded as an Operation (#163).
+  if (operations.length === 0) fail(`${why}no calls to ${origin} were recorded, so ${dir} was left as it was.${suspectNote}`);
   if (kept) fail(`${why}the earlier Capture in ${dir} was kept as it was: this Capture's page load was refused (below), and a refused Capture never replaces an earlier one.${suspectNote}${refusedNote}`);
   const files = shapeFileNames(operations, new URL(origin).hostname);
   mkdirSync(dir, { recursive: true });

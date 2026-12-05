@@ -43,6 +43,18 @@ export function readGenerated(dir: string): (Partial<Generated> & Required<Pick<
 
 export const layoutOf = (pluginDir: string): Layout => (pluginDir === "." ? "standalone" : "shared");
 
+/**
+ * The layout tokens as generated.json records them, for add-skill and upgrade: __PREFIX__ from `tagPrefix`
+ * (without its `v`) and __PLUGIN_DIR__ from `pluginDir`, never from the plugin's name, which a rename changes
+ * while its folder, tags and workflows keep theirs. Without them: the root of its own repo, tags `v…`.
+ */
+export function recordedLayout(generated: { pluginDir?: string; tagPrefix?: string } | null): Pick<Required<Tokens>, "PREFIX" | "PLUGIN_DIR"> & { layout: Layout } {
+  const tagPrefix = generated?.tagPrefix ?? "v";
+  if (!/^([a-z0-9-]*-)?v$/.test(tagPrefix)) fail(`generated.json's tagPrefix must be "v" or "<plugin>-v", got "${tagPrefix}"`);
+  const pluginDir = generated?.pluginDir ?? ".";
+  return { layout: layoutOf(pluginDir), PREFIX: tagPrefix.slice(0, -1), PLUGIN_DIR: pluginDir };
+}
+
 /** The tokens every part of the plugin is filled with, wherever it sits. The maintainer defaults to the repo's owner. */
 export function pluginTokens(info: { plugin: string; repo: string; description: string; maintainer?: string }): Tokens {
   const owner = info.repo.split("/")[0] as string;

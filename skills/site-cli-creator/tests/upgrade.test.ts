@@ -1,7 +1,7 @@
 // upgrade (SPEC §5, #118): a plugin made with an older Starter code is brought to this one by a three-way
 // merge. The base Starter here is a copy of the real one with known changes; the target is the real one.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
 import { generatorVersion, SKILL_ROOT } from "../tools/lib/paths";
@@ -95,8 +95,8 @@ function setGenerated(dir: string, fields: Record<string, unknown>) {
   writeFileSync(path, `${JSON.stringify({ ...JSON.parse(read(path)), ...fields }, null, 2)}\n`);
 }
 
-/** Marks the plugin as made with the old generator, as a plugin from before this one would be. */
-const setGeneratedWith = (dir: string, version: string) => setGenerated(dir, { generatedWith: version });
+/** Marks the plugin as made with the old generator, as a plugin from before this one would be: with no record of its CLI skills. */
+const setGeneratedWith = (dir: string, version: string) => setGenerated(dir, { generatedWith: version, skills: undefined });
 
 beforeAll(() => {
   work = mkdtempSync(join(tmpdir(), "upgrade-test-"));
@@ -215,7 +215,7 @@ describe("upgrade, a plugin in its own repo", () => {
 });
 
 describe("upgrade, a CLI skill with Starter code newer than the plugin's", () => {
-  test("a skill added with a later generator: its record, else every version from generatedWith up, gives each file its base", () => {
+  test("a skill added with a later generator: its record, else every past version, gives each file its base", () => {
     const dir = makePlugin({ dir: join(work, "late") }, base);
     const late = run(ADD_SKILL, ["--dir", dir, "--skill", "late", "--origin", "https://late.example.com", "--auth", "none", "--daily-check", "on"], later);
     expect(late.code).toBe(0);
@@ -234,7 +234,7 @@ describe("upgrade, a CLI skill with Starter code newer than the plugin's", () =>
     expect(result.out.newerBases).toEqual({ "skills/late/cli/src/runtime/envelope.ts": LATER });
     expect(result.out.merged).toContain("skills/late/cli/src/runtime/envelope.ts");
     expect(read(join(dir, "skills/late/cli/src/runtime/envelope.ts"))).toContain("// a plugin edit\nexport const EXIT");
-    expect(JSON.parse(read(path))).not.toHaveProperty("skills");
+    expect(JSON.parse(read(path)).skills).toEqual({ bank: generatorVersion(), late: generatorVersion(), shop: generatorVersion() });
   }, 60_000);
 
   test("a skill that took one later Starter fix by hand still gets the other later changes (review)", () => {
@@ -323,11 +323,83 @@ describe("upgrade, a CLI skill with Starter code newer than the plugin's", () =>
     expect(read(goneWorkflow)).toBe(text);
   }, 60_000);
 
-  test("add-skill records the Starter version it copied when it is not the plugin's generatedWith", () => {
+  test("add-skill records the Starter version it copied, also when it is not the plugin's generatedWith", () => {
     const dir = makePlugin({ dir: join(work, "record") }, base);
     setGeneratedWith(dir, OLD);
     expect(run(ADD_SKILL, ["--dir", dir, "--skill", "extra", "--origin", "https://extra.example.com", "--auth", "none", "--daily-check", "on"], base).code).toBe(0);
     expect(JSON.parse(read(join(dir, "generated.json")))).toMatchObject({ generatedWith: OLD, skills: { extra: generatorVersion() } });
+  }, 60_000);
+});
+
+describe("upgrade, a CLI skill with no record (#171)", () => {
+  /** A plugin made from `starter`, with generatedWith `at` and a shop skill copied from OLD's Starter code with no record (an add-skill from before 0.23.0). */
+  function withOldSkill(name: string, starter: string, at: string): string {
+    const dir = makePlugin({ dir: join(work, name) }, starter);
+    setGeneratedWith(dir, at);
+    rmSync(join(dir, "skills/shop"), { recursive: true });
+    const shop = run(ADD_SKILL, ["--dir", dir, "--skill", "shop", "--origin", "https://shop.example.com", "--auth", "none", "--daily-check", "on"], base);
+    expect(shop.code).toBe(0);
+    setGenerated(dir, { skills: undefined });
+    return dir;
+  }
+
+  test("added after an upgrade by an older generator: every past version is a base, not only generatedWith's", () => {
+    const dir = withOldSkill("norecord-later", later, LATER);
+    initRepo(dir);
+    const result = run(UPGRADE, ["--dir", dir, "--starters", starters], REAL_STARTER);
+    expect(result.code).toBe(0);
+    expect(result.out.bases).toMatchObject({ plugin: { version: LATER }, skills: { shop: { version: LATER, from: "generatedWith" }, bank: { version: LATER, from: "generatedWith" } } });
+    // OLD's lines, which LATER already had: the skill gets them.
+    expect(result.out.updated).toEqual(expect.arrayContaining(["skills/shop/install.sh", "skills/shop/cli/src/runtime/envelope.ts"]));
+    expect(read(join(dir, "skills/shop/install.sh"))).toContain("# Run it once, when the binary is missing");
+    expect(result.out.newerBases).toEqual({});
+  }, 60_000);
+
+  test("in a plugin already at this version: not up to date, and merged from the oldest version", () => {
+    const dir = withOldSkill("norecord-current", REAL_STARTER, generatorVersion());
+    initRepo(dir);
+    const result = run(UPGRADE, ["--dir", dir, "--starters", starters], REAL_STARTER);
+    expect(result.code).toBe(0);
+    expect(result.out.upToDate).toBeUndefined();
+    expect(result.out.bases.skills.shop).toEqual({ version: OLD, from: "oldest" });
+    const touched = [...result.out.added, ...result.out.updated, ...result.out.merged, ...result.out.conflicts];
+    expect(touched).toEqual(expect.arrayContaining(["skills/shop/install.sh", "skills/shop/cli/src/runtime/envelope.ts"]));
+    expect(touched.every((f: string) => f.startsWith("skills/shop/"))).toBe(true);
+  }, 60_000);
+
+  test("add-skill records every skill, so a plugin made with this version is up to date after the Task loop edited its SKILL.md (review)", () => {
+    const dir = makePlugin({ dir: join(work, "norecord-edited") }, REAL_STARTER);
+    expect(JSON.parse(read(join(dir, "generated.json"))).skills).toEqual({ bank: generatorVersion(), shop: generatorVersion() });
+    // As regen writes a Task's row.
+    edit(join(dir, "skills/shop/SKILL.md"), "|---|---|---|\n", "|---|---|---|\n| `thing show` | `--id` | shows a thing |\n");
+    edit(join(dir, "skills/shop/cli/src/runtime/envelope.ts"), "export const EXIT", "// a plugin edit\nexport const EXIT");
+    initRepo(dir);
+    expect(run(UPGRADE, ["--dir", dir, "--starters", starters], REAL_STARTER).out).toMatchObject({ upToDate: true });
+  }, 60_000);
+
+  test("copied at an older generatedWith: a file the skill deleted stays deleted, one it edited is the floor's and not addedInBoth, an edit is not a hand port, and compare starts at generatedWith (review)", () => {
+    // OLD's Starter code has no skill Dockerfile; LATER's and this one have it.
+    const past = join(work, "norecord-deleted-starters");
+    cpSync(base, join(past, OLD), { recursive: true });
+    cpSync(later, join(past, LATER), { recursive: true });
+    rmSync(join(past, OLD, "skill/Dockerfile"));
+    const dir = makePlugin({ dir: join(work, "norecord-deleted") }, later);
+    setGeneratedWith(dir, LATER);
+    rmSync(join(dir, "skills/shop/Dockerfile"));
+    edit(join(dir, "skills/bank/Dockerfile"), "WORKDIR /src/cli", "# a plugin edit\nWORKDIR /src/cli");
+    edit(join(dir, "skills/shop/cli/src/runtime/envelope.ts"), "export const EXIT", "// a plugin edit\nexport const EXIT");
+    initRepo(dir);
+    const result = run(UPGRADE, ["--dir", dir, "--starters", past], REAL_STARTER);
+    expect(result.code).toBe(0);
+    expect(result.out.bases.skills.shop).toEqual({ version: LATER, from: "generatedWith" });
+    expect(result.out.compare).toBe("https://github.com/hoaj/site-cli-creator/compare/v0.0.2...main");
+    expect(result.out.added).not.toContain("skills/shop/Dockerfile");
+    expect(existsSync(join(dir, "skills/shop/Dockerfile"))).toBe(false);
+    // The floor (LATER) has the Dockerfile, though the oldest base (OLD) lacks it: the plugin's edit holds every Starter change.
+    expect(result.out.addedInBoth).toEqual([]);
+    expect(read(join(dir, "skills/bank/Dockerfile"))).toContain("# a plugin edit\n");
+    expect(result.out.newerBases).toEqual({});
+    expect(result.out.merged).toContain("skills/shop/cli/src/runtime/envelope.ts");
   }, 60_000);
 });
 
@@ -357,6 +429,173 @@ describe("upgrade, binary files and file modes (review)", () => {
   }, 60_000);
 });
 
+describe("upgrade, a Starter change of the executable bit (#173)", () => {
+  const bits = (p: string) => statSync(p).mode & 0o111;
+
+  test("is applied on every path when the plugin kept its base's bit, compared with that base, and a change of only the bit is listed in updated", () => {
+    const root = join(work, "mode");
+    const past = join(root, "starters");
+    cpSync(base, join(past, OLD), { recursive: true });
+    cpSync(later, join(past, LATER), { recursive: true });
+    // A binary file the plugin replaces, which the Starter code changes and makes executable.
+    mkdirSync(join(past, OLD, "plugin/assets"), { recursive: true });
+    writeFileSync(join(past, OLD, "plugin/assets/logo.bin"), Buffer.from([0, 1, 2, 3]));
+    // LATER made envelope.ts executable; the target takes that back.
+    chmodSync(join(past, LATER, "skill/cli/src/runtime/envelope.ts"), 0o755);
+    const target = join(root, "target");
+    cpSync(REAL_STARTER, target, { recursive: true, filter: (src) => !src.split(sep).includes("node_modules") });
+    mkdirSync(join(target, "plugin/assets"), { recursive: true });
+    writeFileSync(join(target, "plugin/assets/logo.bin"), Buffer.from([0, 9, 9, 9]));
+    chmodSync(join(target, "plugin/assets/logo.bin"), 0o755);
+    chmodSync(join(target, "plugin/scripts/run.ts"), 0o755); // the bit is all that changes
+    chmodSync(join(target, "skill/install.sh"), 0o644);
+
+    const dir = makePlugin({ dir: join(root, "plugin") }, join(past, OLD));
+    setGeneratedWith(dir, OLD);
+    writeFileSync(join(dir, "assets/logo.bin"), Buffer.from([0, 5, 5, 5]));
+    // shop's install.sh holds LATER's line by hand, which is the target's, and an edit of the plugin's own.
+    const install = join(dir, "skills/shop/install.sh");
+    edit(install, "# Run it when the binary is missing", "# Run it once, when the binary is missing");
+    edit(install, "#   5. macOS: strip quarantine", "#   5. macOS (plugin edit): strip quarantine");
+    // shop's envelope.ts is LATER's copy, bit included: the plugin took that version by hand.
+    const envelope = join(dir, "skills/shop/cli/src/runtime/envelope.ts");
+    writeFileSync(envelope, read(join(past, LATER, "skill/cli/src/runtime/envelope.ts")));
+    chmodSync(envelope, 0o755);
+    initRepo(dir);
+
+    const result = run(UPGRADE, ["--dir", dir, "--starters", past], target);
+    expect(result.code).toBe(0);
+    // Equal to the target but for the bit: applied and listed.
+    expect(bits(join(dir, "scripts/run.ts"))).toBe(0o111);
+    expect(result.out.updated).toContain("scripts/run.ts");
+    // The plugin's edit already holds every Starter change to the text: the bit is applied and listed.
+    expect(result.out.newerBases).toEqual({ "skills/shop/install.sh": LATER });
+    expect(read(install)).toContain("(plugin edit)");
+    expect(bits(install)).toBe(0);
+    expect(result.out.updated).toContain("skills/shop/install.sh");
+    // A binary conflict keeps the plugin's content and takes the bit.
+    expect(result.out.binaryConflicts).toEqual(["assets/logo.bin"]);
+    expect([...readFileSync(join(dir, "assets/logo.bin"))]).toEqual([0, 5, 5, 5]);
+    expect(bits(join(dir, "assets/logo.bin"))).toBe(0o111);
+    // Compared with the version the file equals (LATER), not the floor's (OLD).
+    expect(result.out.updated).toContain("skills/shop/cli/src/runtime/envelope.ts");
+    expect(bits(envelope)).toBe(0);
+    // Never edited in the plugin: content and bit both taken.
+    expect(bits(join(dir, "skills/bank/install.sh"))).toBe(0);
+  }, 60_000);
+
+  test("a bit the plugin changed itself stays", () => {
+    const root = join(work, "mode-own");
+    const target = join(root, "target");
+    cpSync(REAL_STARTER, target, { recursive: true, filter: (src) => !src.split(sep).includes("node_modules") });
+    chmodSync(join(target, "plugin/scripts/run.ts"), 0o755);
+    chmodSync(join(target, "skill/install.sh"), 0o644);
+    const dir = makePlugin({ dir: join(root, "plugin") }, base);
+    setGeneratedWith(dir, OLD);
+    // Bits equal to neither the base's nor the target's.
+    chmodSync(join(dir, "scripts/run.ts"), 0o700);
+    chmodSync(join(dir, "skills/shop/install.sh"), 0o744);
+    initRepo(dir);
+    const result = run(UPGRADE, ["--dir", dir, "--starters", starters], target);
+    expect(result.code).toBe(0);
+    expect(statSync(join(dir, "scripts/run.ts")).mode & 0o777).toBe(0o700);
+    expect(result.out.updated).not.toContain("scripts/run.ts");
+    expect(statSync(join(dir, "skills/shop/install.sh")).mode & 0o777).toBe(0o744);
+  }, 60_000);
+
+  test("in a plugin already at this version, a CLI skill with no record whose file differs only in the bit is not up to date, and takes the bit", () => {
+    const root = join(work, "mode-current");
+    // A past version equal to this one but for install.sh's bit, which this version drops.
+    const past = join(root, "starters");
+    cpSync(REAL_STARTER, join(past, OLD), { recursive: true, filter: (src) => !src.split(sep).includes("node_modules") });
+    const target = join(root, "target");
+    cpSync(REAL_STARTER, target, { recursive: true, filter: (src) => !src.split(sep).includes("node_modules") });
+    chmodSync(join(target, "skill/install.sh"), 0o644);
+    const dir = makePlugin({ dir: join(root, "plugin") }, join(past, OLD));
+    setGenerated(dir, { skills: undefined });
+    initRepo(dir);
+    const result = run(UPGRADE, ["--dir", dir, "--starters", past], target);
+    expect(result.code).toBe(0);
+    expect(result.out.upToDate).toBeUndefined();
+    expect([...result.out.updated].sort()).toEqual(["skills/bank/install.sh", "skills/shop/install.sh"]);
+    expect(bits(join(dir, "skills/shop/install.sh"))).toBe(0);
+  }, 60_000);
+});
+
+describe("upgrade, a file both the plugin and a newer Starter added (#174)", () => {
+  test("is listed in addedInBoth and left as it was, never merged against an empty base; one equal to the new Starter file is in no list", () => {
+    const root = join(work, "both");
+    // Only OLD, which has no drift check: the plugin's copy of drift-check.ts has no past Starter version to merge from.
+    const past = join(root, "starters");
+    cpSync(base, join(past, OLD), { recursive: true });
+    const target = join(root, "target");
+    cpSync(REAL_STARTER, target, { recursive: true, filter: (src) => !src.split(sep).includes("node_modules") });
+    mkdirSync(join(target, "plugin/assets"), { recursive: true });
+    writeFileSync(join(target, "plugin/assets/logo.bin"), Buffer.from([0, 9, 9, 9]));
+    const dir = makePlugin({ dir: join(root, "plugin") }, join(past, OLD));
+    setGeneratedWith(dir, OLD);
+    // Copied by hand from a later Starter, then edited; a binary of the plugin's own at a path the Starter now uses.
+    const script = join(dir, "scripts/drift-check.ts");
+    writeFileSync(script, `// the plugin's own copy\n${read(join(REAL_STARTER, "plugin/scripts/drift-check.ts"))}`);
+    mkdirSync(join(dir, "assets"), { recursive: true });
+    writeFileSync(join(dir, "assets/logo.bin"), Buffer.from([0, 5, 5, 5]));
+    // Equal to the new Starter file, content and bit: nothing to do.
+    const test = join(dir, "tests/drift-check.test.ts");
+    cpSync(join(REAL_STARTER, "plugin/tests/drift-check.test.ts"), test);
+    initRepo(dir);
+    const before = read(script);
+
+    const result = run(UPGRADE, ["--dir", dir, "--starters", past], target);
+    expect(result.code).toBe(0);
+    expect(result.out.addedInBoth).toEqual(["assets/logo.bin", "scripts/drift-check.ts"]);
+    for (const list of ["added", "updated", "merged", "conflicts", "binaryConflicts"]) {
+      for (const f of ["assets/logo.bin", "scripts/drift-check.ts", "tests/drift-check.test.ts"]) expect({ list, f, in: result.out[list].includes(f) }).toEqual({ list, f, in: false });
+    }
+    expect(read(script)).toBe(before);
+    expect([...readFileSync(join(dir, "assets/logo.bin"))]).toEqual([0, 5, 5, 5]);
+    expect(read(test)).toBe(read(join(REAL_STARTER, "plugin/tests/drift-check.test.ts")));
+  }, 60_000);
+
+  test("a file a past version after the floor added is judged by the floor's render: a copy of the plugin's own is addedInBoth, also when that version's equals the new one, and a copy equal to that version's is updated (cold read)", () => {
+    const root = join(work, "both-later");
+    // OLD, the floor, lacks all three; LATER adds drift-check.ts as it is now, drift-check.test.ts as it was then, and extra.ts.
+    const past = join(root, "starters");
+    cpSync(base, join(past, OLD), { recursive: true });
+    cpSync(later, join(past, LATER), { recursive: true });
+    const laterTest = join(past, LATER, "plugin/tests/drift-check.test.ts");
+    writeFileSync(laterTest, `// as LATER had it\n${read(join(REAL_STARTER, "plugin/tests/drift-check.test.ts"))}`);
+    writeFileSync(join(past, LATER, "plugin/scripts/extra.ts"), "// v1\nexport const a = 1;\n");
+    const target = join(root, "target");
+    cpSync(REAL_STARTER, target, { recursive: true, filter: (src) => !src.split(sep).includes("node_modules") });
+    writeFileSync(join(target, "plugin/scripts/extra.ts"), "// v2\nexport const a = 1;\n");
+    const dir = makePlugin({ dir: join(root, "plugin") }, join(past, OLD));
+    setGeneratedWith(dir, OLD);
+    // The plugin's own drift-check.ts: closest to LATER's, which already is the new one.
+    const script = join(dir, "scripts/drift-check.ts");
+    writeFileSync(script, `// the plugin's own copy\n${read(join(REAL_STARTER, "plugin/scripts/drift-check.ts"))}`);
+    // extra.ts as LATER's plus a line: never merged against LATER's, which the plugin may not have started from.
+    const extra = join(dir, "scripts/extra.ts");
+    writeFileSync(extra, "// v1\nexport const a = 1;\nexport const mine = 2;\n");
+    // LATER's drift-check.test.ts as it was (a hand port of that version): that Starter file, taken to the new one.
+    const test = join(dir, "tests/drift-check.test.ts");
+    cpSync(laterTest, test);
+    initRepo(dir);
+    const before = { script: read(script), extra: read(extra) };
+
+    const result = run(UPGRADE, ["--dir", dir, "--starters", past], target);
+    expect(result.code).toBe(0);
+    expect(result.out.addedInBoth).toEqual(["scripts/drift-check.ts", "scripts/extra.ts"]);
+    for (const list of ["added", "updated", "merged", "conflicts", "binaryConflicts"]) {
+      for (const f of ["scripts/drift-check.ts", "scripts/extra.ts"]) expect({ list, f, in: result.out[list].includes(f) }).toEqual({ list, f, in: false });
+    }
+    expect(read(script)).toBe(before.script);
+    expect(read(extra)).toBe(before.extra);
+    expect(result.out.updated).toContain("tests/drift-check.test.ts");
+    expect(read(test)).toBe(read(join(REAL_STARTER, "plugin/tests/drift-check.test.ts")));
+    expect(result.out.newerBases).toEqual({});
+  }, 60_000);
+});
+
 describe("upgrade, a plugin in a shared repo", () => {
   test("merges the workflows at the repo root and never adds the daily drift check", () => {
     const root = join(work, "shared");
@@ -372,6 +611,39 @@ describe("upgrade, a plugin in a shared repo", () => {
     expect(existsSync(join(root, ".github/workflows/demo-drift-check.yml"))).toBe(false);
     expect(result.out.removedFromStarter).toEqual(["plugins/demo/scripts/legacy.ts"]);
    }, 60_000);
+
+  test("fills __PREFIX__ and __PLUGIN_DIR__ from generated.json, as add-skill does, not from the plugin's name (#172)", () => {
+    const root = join(work, "shared-renamed");
+    mkdirSync(join(root, ".claude-plugin"), { recursive: true });
+    writeFileSync(join(root, ".claude-plugin/marketplace.json"), JSON.stringify({ name: "hoaj", owner: { name: "test-owner" }, plugins: [] }));
+    const dir = makePlugin({ into: root }, base);
+    setGeneratedWith(dir, OLD);
+    // Renamed after new: its folder, tags and workflows keep the old name, as generated.json records.
+    edit(join(dir, ".claude-plugin/plugin.json"), '"name": "demo"', '"name": "renamed"');
+    for (const suffix of ["feedback", "deploy"]) renameSync(join(dir, `skills/demo-${suffix}`), join(dir, `skills/renamed-${suffix}`));
+    initRepo(root);
+    const result = run(UPGRADE, ["--dir", dir, "--starters", starters], REAL_STARTER);
+    expect(result.code).toBe(0);
+    // Merged, not added beside it or reported as deleted (its comment still names the plugin the old way).
+    expect(result.out.added).toEqual([]);
+    expect(result.out.deletedInPlugin).toEqual([]);
+    expect(result.out.merged).toContain(".github/workflows/demo-ci.yml");
+    expect(readdirSync(join(root, ".github/workflows")).sort()).toEqual(["demo-ci.yml", "demo-release.yml"]);
+    expect(read(join(root, ".github/workflows/demo-ci.yml"))).toContain("PLUGIN_DIR: plugins/demo\n");
+    expect(read(join(dir, "skills/shop/install.sh"))).toContain('TAG_PREFIX="demo-v"');
+  }, 60_000);
+
+  test("refuses a tagPrefix that is not v or <plugin>-v, as add-skill does (#172)", () => {
+    const root = join(work, "shared-bad-prefix");
+    mkdirSync(join(root, ".claude-plugin"), { recursive: true });
+    writeFileSync(join(root, ".claude-plugin/marketplace.json"), JSON.stringify({ name: "hoaj", owner: { name: "test-owner" }, plugins: [] }));
+    const dir = makePlugin({ into: root }, base);
+    setGenerated(dir, { generatedWith: OLD, tagPrefix: "Demo_v1" });
+    initRepo(root);
+    const result = run(UPGRADE, ["--dir", dir, "--starters", starters], REAL_STARTER);
+    expect(result.code).toBe(1);
+    expect(result.out.error.message).toContain("tagPrefix");
+  }, 60_000);
 });
 
 // The generator's merge procedure (AGENTS.md) tags its versions for upgrade; the script lives at the repo root, not in the plugin's skills/.

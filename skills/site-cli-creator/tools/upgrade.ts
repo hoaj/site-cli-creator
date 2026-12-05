@@ -2,9 +2,9 @@
 // bun tools/upgrade.ts --dir <plugin> [--starters <folder>]
 // Brings a plugin's Starter code to this generator's (SPEC §5 upgrade): renders every past Starter version
 // from the one each part was copied from (the plugin's own files: generated.json's generatedWith; each CLI
-// skill: its version in generated.json's `skills`, else generatedWith) and this generator's, merges each
-// Starter file three ways from the past version closest to it, leaves the site's own code alone, and
-// records the new generatedWith.
+// skill: its version in generated.json's `skills`, else generatedWith, with every older version a base too) and this
+// generator's, merges each Starter file three ways from the past version closest to it, leaves the site's own code
+// alone, and records the new generatedWith.
 // Past Starter code comes from the generator's version tags on GitHub, or from --starters.
 // STARTER_DIR overrides the target (tests only).
 
@@ -72,21 +72,31 @@ function githubStarters(repo: string, scratch: string): StarterSource {
 
 type Floor = { version: string; approximate: boolean };
 
-/** The version each CLI skill's Starter code was copied from. */
+/**
+ * The version each CLI skill's Starter code was copied from (its floor), and the oldest version that can be a base of
+ * its files (`since`): the floor, except for a skill with no record.
+ */
 function skillFloors(state: PluginState, past: string[], pluginBase: Floor, to: string) {
-  const out: Record<string, { version: string; from: "generated.json" | "generatedWith"; approximate?: true }> = {};
+  const out: Record<string, { version: string; from: "generated.json" | "generatedWith" | "oldest"; approximate?: true }> = {};
+  const since: Record<string, string> = {};
   for (const skill of state.skills) {
     const want = state.skillVersions[skill.name];
-    if (want && compareVersions(want, to) >= 0) {
-      out[skill.name] = { version: to, from: "generated.json" };
+    if (want) {
+      const b: Floor | null = compareVersions(want, to) >= 0 ? { version: to, approximate: false } : pickBase(past, want);
+      if (!b) fail(`no Starter code at or below ${want} (skills/${skill.name} in generated.json), ${OFFLINE}`);
+      out[skill.name] = { version: b.version, from: "generated.json", ...(b.approximate ? { approximate: true as const } : {}) };
+      since[skill.name] = b.version;
       continue;
     }
-    // A skill with no record (added before add-skill kept one) is only known to be no older than the plugin.
-    const b = want ? pickBase(past, want) : pluginBase;
-    if (!b) fail(`no Starter code at or below ${want} (skills/${skill.name} in generated.json), ${OFFLINE}`);
-    out[skill.name] = { version: b.version, from: want ? "generated.json" : "generatedWith", ...(b.approximate ? { approximate: true as const } : {}) };
+    // No record: added at generatedWith (add-skill before this generator recorded only another version), or by a
+    // generator before 0.23.0, which kept none, maybe after upgrade moved generatedWith past it. So every past version
+    // is a base, the closest one per file. In a plugin at this version every skill has a record (add-skill and
+    // upgrade write one): a skill without one is from before 0.23.0, and its floor is the oldest version.
+    if (!past[0]) fail(`no past Starter code for skills/${skill.name}, which generated.json holds no record of, ${OFFLINE}`);
+    out[skill.name] = compareVersions(pluginBase.version, to) < 0 ? { version: pluginBase.version, from: "generatedWith", ...(pluginBase.approximate ? { approximate: true as const } : {}) } : { version: past[0], from: "oldest" };
+    since[skill.name] = past[0];
   }
-  return out;
+  return { bases: out, since };
 }
 
 await runTool(async () => {
@@ -105,9 +115,9 @@ await runTool(async () => {
   const state = readPlugin(dir);
   const from = state.generatedWith;
   const to = generatorVersion();
-  // Only the records of CLI skills the plugin still has count.
+  // Only the records of CLI skills the plugin still has count; a skill with no record may be older than generatedWith.
   const recorded = state.skills.map((sk) => state.skillVersions[sk.name]).filter((v): v is string => !!v);
-  if (compareVersions(from, to) === 0 && recorded.every((v) => v === to)) return { dir, from, to, upToDate: true };
+  if (compareVersions(from, to) === 0 && recorded.length === state.skills.length && recorded.every((v) => v === to)) return { dir, from, to, upToDate: true };
   for (const v of [from, ...recorded]) {
     if (compareVersions(v, to) > 0) fail(`the plugin has Starter code from generator ${v}, newer than this one (${to}): update site-cli-creator first (/plugin marketplace update hoaj)`);
   }
@@ -125,11 +135,11 @@ await runTool(async () => {
     // A plugin already at this version keeps its own files; only a skill a record holds back is merged.
     const pluginBase = compareVersions(from, to) === 0 ? { version: to, approximate: false } : pickBase(past, from);
     if (!pluginBase) fail(`no Starter code at or below ${from} (the plugin's generatedWith) in ${values.starters ?? `${repo}'s tags`}, ${OFFLINE}`);
-    const skillBases = skillFloors(state, past, pluginBase, to);
-    const floors = [pluginBase.version, ...Object.values(skillBases).map((b) => b.version)];
-    const oldest = floors.sort(compareVersions)[0]!;
+    const { bases: skillBases, since } = skillFloors(state, past, pluginBase, to);
+    const oldest = [pluginBase.version, ...Object.values(skillBases).map((b) => b.version)].sort(compareVersions)[0]!;
+    const first = [oldest, ...Object.values(since)].sort(compareVersions)[0]!;
 
-    const wanted = past.filter((v) => compareVersions(v, oldest) >= 0);
+    const wanted = past.filter((v) => compareVersions(v, first) >= 0);
     const renders: Render[] = [];
     // Downloaded a few at a time, oldest first; of the failures in a batch the oldest version's is the one reported.
     for (let i = 0; i < wanted.length; i += DOWNLOADS) {
@@ -145,14 +155,17 @@ await runTool(async () => {
     }
     progress(`merging the Starter code of v${oldest}…v${to} into ${state.plugin}`);
     const target = starterDir();
-    renderStarter(target, join(scratch, "target"), state, to);
+    const targetRender: Render = { version: to, dir: join(scratch, "target") };
+    renderStarter(target, targetRender.dir, state, to);
+    // In a plugin already at this version, a skill with no record may have taken it by hand: its copy is a base as well.
+    if (compareVersions(from, to) === 0) renders.push(targetRender);
     const report = mergeStarter(
       state.root,
       renders,
-      { version: to, dir: join(scratch, "target") },
+      targetRender,
       (rel) => {
         const skill = skillOf(rel, state);
-        return skill ? skillBases[skill]!.version : pluginBase.version;
+        return skill ? { floor: skillBases[skill]!.version, since: since[skill]! } : { floor: pluginBase.version, since: pluginBase.version };
       },
       scratch,
       (v) => [state.plugin, `starter v${v}`, `starter v${to}`],
@@ -167,10 +180,9 @@ await runTool(async () => {
       const next = text.replace(/^(\s*generatedWith:\s*)(["'])[^"']*\2/m, `$1"${to}"`);
       if (next !== text) writeFileSync(site, next);
     }
-    // Every part is at this version now, so the per-skill record goes.
+    // Every part is at this version now. Each CLI skill's record says so: a skill with no record may be older.
     const genPath = generatedPath(dir);
-    const { skills: _skills, ...generated } = readJson<Record<string, unknown>>(genPath);
-    writeJson(genPath, { ...generated, generatedWith: to });
+    writeJson(genPath, { ...readJson<Record<string, unknown>>(genPath), generatedWith: to, skills: Object.fromEntries(state.skills.map((sk) => [sk.name, to])) });
 
     // The site's own site.ts is never merged, but the runtime may read fields the new Starter site.ts added.
     const siteDiff = run(["git", "diff", "--no-index", "--no-color", join(await source.get(oldest), "skill/cli/src/site.ts"), join(target, "skill/cli/src/site.ts")]);
