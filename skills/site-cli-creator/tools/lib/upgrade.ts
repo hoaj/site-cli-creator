@@ -24,7 +24,7 @@ export type PluginState = {
   plugin: string;
   version: string;
   generatedWith: string;
-  /** generated.json's `skills`: the generator version add-skill copied a skill's Starter code from, when not generatedWith. */
+  /** generated.json's `skills`: the generator version a CLI skill's Starter code was copied from (add-skill and upgrade write it). */
   skillVersions: Record<string, string>;
   tokens: Tokens;
   skills: PluginSkill[];
@@ -250,19 +250,20 @@ function mergeFile(scratch: string, ours: Buffer, base: Buffer, theirs: Buffer, 
 
 /**
  * Merges every Starter file into the plugin at `root`, by the rules of SPEC §5. `renders` are the past
- * versions' renders (ascending) and `target` this generator's; `floor(rel)` is the version the file's part
+ * versions' renders (ascending) and `target` this generator's; `floorOf(rel)` is the version the file's part
  * was copied from (generatedWith, or a CLI skill's own), and only renders from it up are a file's bases: a
  * part already at the target's version is left as it is.
  * A file equal to one of them was never edited and takes the target; an edited one is merged three ways
  * from the closest of them (fewest lines apart, the older on a tie, so a doubt applies a change twice
- * rather than skipping it); a new Starter file is added, and a removed one or one the plugin deleted is
- * only reported. A change of only the executable bit is applied too. `skip` leaves out the site's code.
+ * rather than skipping it); a new Starter file is added, and a removed one or one the plugin deleted (the
+ * floor's render has it) is only reported; an edited one whose base is newer than the floor's is named in
+ * `newerBases`. A change of only the executable bit is applied too. `skip` leaves out the site's code.
  */
 export function mergeStarter(
   root: string,
   renders: Render[],
   target: Render,
-  floor: (rel: string) => string,
+  floorOf: (rel: string) => string,
   scratch: string,
   labels: (version: string) => [string, string, string],
   skip: (rel: string) => boolean,
@@ -273,8 +274,10 @@ export function mergeStarter(
   const all = new Set(targetFiles);
   for (const set of files.values()) for (const rel of set) all.add(rel);
   for (const rel of [...all].sort()) {
-    if (skip(rel) || compareVersions(floor(rel), target.version) >= 0) continue;
-    const bases = renders.filter((r) => compareVersions(r.version, floor(rel)) >= 0 && files.get(r.version)!.has(rel));
+    if (skip(rel)) continue;
+    const floor = floorOf(rel);
+    if (compareVersions(floor, target.version) >= 0) continue;
+    const bases = renders.filter((r) => compareVersions(r.version, floor) >= 0 && files.get(r.version)!.has(rel));
     const mine = join(root, rel);
     const inPlugin = existsSync(mine);
     if (!targetFiles.has(rel)) {
@@ -286,7 +289,7 @@ export function mergeStarter(
     const first = bases[0];
     if (!inPlugin) {
       // Deleted by the plugin only when the version its part came from had the file; else new since then.
-      const atFloor = bases.find((r) => r.version === floor(rel));
+      const atFloor = bases.find((r) => r.version === floor);
       if (!atFloor) {
         mkdirSync(dirname(mine), { recursive: true });
         writeFileSync(mine, theirs);
@@ -314,7 +317,8 @@ export function mergeStarter(
       continue;
     }
     const base = closestBase(bases, rel, current);
-    if (base && first && base.version !== first.version) report.newerBases[rel] = base.version;
+    const floorBase = bases.find((r) => compareVersions(r.version, floor) >= 0);
+    if (base && floorBase && compareVersions(base.version, floorBase.version) > 0) report.newerBases[rel] = base.version;
     if (base && base.text.equals(theirs)) continue; // the plugin's edit already holds every Starter change to it
     if (isBinary(current) || isBinary(theirs) || (base && isBinary(base.text))) {
       report.binaryConflicts.push(rel);
@@ -326,6 +330,29 @@ export function mergeStarter(
     (conflict ? report.conflicts : report.merged).push(rel);
   }
   return report;
+}
+
+/**
+ * A warning for each CLI skill with no record in generated.json's `skills` that lacks a Starter file of its own which
+ * `floor`, the render of generatedWith (the version such a skill is taken to be at), has. A generator before 0.23.0
+ * kept no record, so the skill may have been added from an older Starter code, and the merge leaves such a file
+ * missing as if the plugin had deleted it.
+ */
+export function unrecordedSkillWarnings(state: PluginState, floor: Render): string[] {
+  const files = listFiles(floor.dir);
+  const warnings: string[] = [];
+  for (const { name } of state.skills) {
+    if (state.skillVersions[name]) continue;
+    const missing = files.filter((rel) => skillOf(rel, state) === name && !isSiteCode(rel, state) && !existsSync(join(state.root, rel)));
+    if (!missing.length) continue;
+    warnings.push(
+      `skills/${name} has no record in generated.json's skills and lacks ${missing.join(", ")}, which the Starter code of ${floor.version} (generatedWith) has: ` +
+        `it may have been added by a generator before 0.23.0, which kept no record, from an older Starter code. ` +
+        `Set generated.json's skills.${name} to the generator version it was added with (from the skill's git history), ` +
+        `reset the upgrade's changes if it made any (git reset --hard && git clean -fd), and run upgrade again.`,
+    );
+  }
+  return warnings;
 }
 
 /**
