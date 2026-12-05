@@ -543,7 +543,9 @@ await runTool(async () => {
     ? ` A write was aborted on ${suspects.join(", ")}, which the sign-in may go through: if signing in stalled, capture again with ${suspects.map((h) => `--login-host ${h}`).join(" ")}.`
     : "";
   const refusal = recording.loadLog.refusal();
-  // A refused Capture never replaces an earlier Capture of the Task (#158): it keeps it and fails.
+  // A refused Capture never replaces an earlier Capture of the Task (#158): it keeps it and fails, also when earlier
+  // page loads or calls had data (#160): the Task's data may have been on the refused page. Without an earlier
+  // Capture, one with earlier data is written as usual, with the refusal as a note.
   const kept = refusal !== undefined && captureFiles(dir).length > 0;
   const refused = refusal ? refusedPage(refusal, options.headless, kept) : undefined;
   const refusedNote = refused ? ` ${refused}` : "";
