@@ -351,7 +351,7 @@ describe("auth login", () => {
   describe("a write redirected to a login host is never sent again (#123)", () => {
     const toLoginHost = (status: number) => new Response(null, { status, headers: { location: "https://login.example.test/authorize?x=1" } });
     for (const status of [302, 303, 307]) {
-      test(`a PATCH answered ${status} to a login host: one request, kind session, no sign-in`, async () => {
+      test(`a PATCH answered ${status} to a login host: one request, kind session, no headed sign-in`, async () => {
         saved();
         const { fetch, calls } = fakeFetch((r) => (r.headers.authorization === "Bearer new" ? json({ ok: true }) : toLoginHost(status)));
         const { deps, loginCalls } = makeDeps(fetch, home.dir, [{ authorization: "Bearer new" }]);
@@ -362,7 +362,7 @@ describe("auth login", () => {
         expect(envNext(f)).toContain("check on the site");
         expect(envNext(f)).toContain("Do not run it again until they confirm");
         expect(calls.map((c) => c.method)).toEqual(["PATCH"]);
-        expect(loginCalls).toEqual([]);
+        expect(loginCalls).toEqual([true]); // the headless sign-in only (#150)
       });
     }
 
@@ -373,7 +373,7 @@ describe("auth login", () => {
       const f = await failure(client(loginSite(), deps, true).call(renameOrder, { orderId: "7", name: "N" }));
       expect(f.kind).toBe("session");
       expect(calls.map((c) => c.method)).toEqual(["PATCH", "GET"]);
-      expect(loginCalls).toEqual([]);
+      expect(loginCalls).toEqual([true]);
     });
 
     test("a PATCH answered 401, signed in again and resent, then redirected to a login host: two requests, no further sign-in", async () => {
@@ -406,7 +406,90 @@ describe("auth login", () => {
       expect(loadSession(home.dir)!.refresh).toEqual({ token: "r2" });
     });
 
-    test("a renew hook that answers null or throws there keeps the write's own failure, with login in next", async () => {
+    describe("without login.refresh, or when renewing fails, a headless sign-in follows, never headed Chrome (#150)", () => {
+      for (const surface of ["cli", "mcp"] as const) {
+        test(`${surface}: the headless sign-in from the profile signs the next run in, and the write is not resent`, async () => {
+          saved();
+          const { fetch, calls } = fakeFetch(() => toLoginHost(303));
+          const { deps, loginCalls } = makeDeps(fetch, home.dir, [{ authorization: "Bearer new" }]);
+          const f = await failure(new Client(loginSite(), deps, { confirm: true, surface }).call(renameOrder, { orderId: "7", name: "N" }));
+          expect(f.kind).toBe("session");
+          expect(f.message).toContain("not sent again");
+          expect(f.details.writeNotResent).toBe(true);
+          expect(f.details.signInRenewed).toBe(true);
+          expect(f.details.next).toContain("the sign-in has been renewed");
+          expect(envNext(f)).toContain("check on the site");
+          expect(calls.map((c) => c.method)).toEqual(["PATCH"]);
+          expect(loginCalls).toEqual([true]);
+          expect(loadSession(home.dir)!.headers.authorization).toBe("Bearer new");
+        });
+      }
+
+      test("a headless sign-in that does not complete opens no headed Chrome and keeps login in next", async () => {
+        saved();
+        const { fetch, calls } = fakeFetch(() => toLoginHost(303));
+        const { deps, loginCalls } = makeDeps(fetch, home.dir, [null, { authorization: "Bearer headed" }]);
+        const f = await failure(client(loginSite(), deps, true).call(renameOrder, { orderId: "7", name: "N" }));
+        expect(f.kind).toBe("session");
+        expect(f.details.signInRenewed).toBeUndefined();
+        expect(f.details.next).toContain("`shop login`");
+        expect(calls.map((c) => c.method)).toEqual(["PATCH"]);
+        expect(loginCalls).toEqual([true]);
+        expect(loadSession(home.dir)!.headers.authorization).toBe("Bearer old");
+      });
+
+      test("a renew that answers null is followed by the headless sign-in", async () => {
+        saveSession(home.dir, { headers: { authorization: "Bearer old" }, ids: { customerId: "C-1" }, refresh: { token: "r1" } });
+        const { fetch, calls } = fakeFetch(() => toLoginHost(303));
+        const { deps, loginCalls } = makeDeps(fetch, home.dir, [{ authorization: "Bearer new" }]);
+        const f = await failure(client(withRefresh(async () => null), deps, true).call(renameOrder, { orderId: "7", name: "N" }));
+        expect(f.details.signInRenewed).toBe(true);
+        expect(calls.filter((c) => c.method === "PATCH")).toHaveLength(1);
+        expect(loginCalls).toEqual([true]);
+      });
+
+      test("a Chrome that cannot start for the headless sign-in keeps the write's own failure: not found, or a launch that throws (#150 review)", async () => {
+        // A plain Error: launchPersistentContext on a profile another Chrome holds (a headed login, a parallel run).
+        for (const thrown of [new Failure("session", "Chrome was not found"), new Error("profile in use")]) {
+          saved();
+          const { fetch } = fakeFetch(() => toLoginHost(303));
+          const { deps } = makeDeps(fetch, home.dir);
+          deps.login = async () => {
+            throw thrown;
+          };
+          const f = await failure(client(loginSite(), deps, true).call(renameOrder, { orderId: "7", name: "N" }));
+          expect(f.kind).toBe("session");
+          expect(f.message).toContain("not sent again");
+          expect(f.details.writeNotResent).toBe(true);
+          expect(f.details.next).toContain("`shop login`");
+        }
+      });
+
+      test("a headless sign-in that fails with another kind than session (a postLogin Drift) passes it on: it is not hidden behind the write's session failure (#150 review)", async () => {
+        saved();
+        const { fetch, calls } = fakeFetch(() => toLoginHost(303));
+        const { deps, loginCalls } = makeDeps(fetch, home.dir, [{ authorization: "Bearer new" }]);
+        const s = loginSite({ login: { ...loginSite().login!, postLogin: async () => { throw new Failure("drift", "postLogin: the site changed", { fingerprint: "acme:shop:getMe:zod:id:invalid_type" }); } } });
+        const c = client(s, deps, true);
+        const f = await failure(c.call(renameOrder, { orderId: "7", name: "N" }));
+        expect(f.kind).toBe("drift");
+        expect(f.fingerprint).toBe("acme:shop:getMe:zod:id:invalid_type");
+        expect(c.writeNotResent).toBe(true);
+        expect(calls.map((r) => r.method)).toEqual(["PATCH"]);
+        expect(loginCalls).toEqual([true]);
+      });
+
+      test("a Client that may only renew (the Setup page's check) never opens Chrome", async () => {
+        saved();
+        const { fetch } = fakeFetch(() => toLoginHost(303));
+        const { deps, loginCalls } = makeDeps(fetch, home.dir, [{ authorization: "Bearer new" }]);
+        const f = await failure(new Client(loginSite(), deps, { confirm: true, reauth: "renew" }).call(renameOrder, { orderId: "7", name: "N" }));
+        expect(f.details.signInRenewed).toBeUndefined();
+        expect(loginCalls).toEqual([]);
+      });
+    });
+
+    test("a renew hook that answers null or throws there keeps the write's own failure, with login in next when the headless sign-in fails too", async () => {
       for (const renew of [async () => null, async () => Promise.reject(new Error("boom"))]) {
         home.cleanup();
         home = tempHome();
@@ -419,7 +502,7 @@ describe("auth login", () => {
         expect(f.details.next).toContain("`shop login`");
         expect(f.details.signInRenewed).toBeUndefined();
         expect(calls.filter((c) => c.method === "PATCH")).toHaveLength(1);
-        expect(loginCalls).toEqual([]);
+        expect(loginCalls).toEqual([true]);
       }
     });
   });
@@ -533,19 +616,27 @@ describe("auth login", () => {
         expect(loadSession(home.dir)!.headers.authorization).toBe("Bearer new");
       });
 
-      test("without login.refresh: nothing renews it here, and next names login", async () => {
-        saved();
-        const { fetch, calls } = fakeFetch(ranButUnauthenticated);
-        const { deps, loginCalls } = makeDeps(fetch, home.dir, [{ authorization: "Bearer new" }]);
-        const f = await failure(client(loginSite(), deps, true).call(renameCustomer, { id: "C-1" }));
-        expect(f.kind).toBe("session");
-        expect(f.details.writeRan).toBe(true);
-        expect(f.details.signInRenewed).toBeUndefined();
-        noRerun(f);
-        expect(envNext(f)).toContain("Run `shop login` before the next step.");
-        expect(calls).toHaveLength(1);
-        expect(loginCalls).toEqual([]);
-        expect(loadSession(home.dir)!.headers.authorization).toBe("Bearer old");
+      test("without login.refresh: the headless sign-in, never headed Chrome; when it does not complete, next names login", async () => {
+        for (const logins of [[{ authorization: "Bearer new" }], [null, { authorization: "Bearer headed" }]]) {
+          const completes = logins[0] !== null;
+          saved();
+          const { fetch, calls } = fakeFetch(ranButUnauthenticated);
+          const { deps, loginCalls } = makeDeps(fetch, home.dir, logins);
+          const f = await failure(client(loginSite(), deps, true).call(renameCustomer, { id: "C-1" }));
+          expect(f.kind).toBe("session");
+          expect(f.details.writeRan).toBe(true);
+          noRerun(f);
+          expect(calls).toHaveLength(1);
+          expect(loginCalls).toEqual([true]);
+          if (completes) {
+            expect(f.details.signInRenewed).toBe(true);
+            expect(loadSession(home.dir)!.headers.authorization).toBe("Bearer new");
+          } else {
+            expect(f.details.signInRenewed).toBeUndefined();
+            expect(envNext(f)).toContain("Run `shop login` before the next step.");
+            expect(loadSession(home.dir)!.headers.authorization).toBe("Bearer old");
+          }
+        }
       });
     });
 

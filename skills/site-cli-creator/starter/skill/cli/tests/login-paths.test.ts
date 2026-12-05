@@ -216,7 +216,7 @@ describe("a write is never sent twice (review 1)", () => {
     "200 sign-in form": () => html(FORM),
   };
   for (const [name, answer] of Object.entries(answers)) {
-    test(`${name}: one write request, kind session, no sign-in`, async () => {
+    test(`${name}: one write request, kind session, no headed sign-in`, async () => {
       saved();
       const { fetch, calls } = fakeFetch((r) => (r.url.endsWith("/login") ? html(FORM) : answer()));
       const d = makeDeps(fetch, home.dir, [{ authorization: "Bearer new" }]);
@@ -226,13 +226,13 @@ describe("a write is never sent twice (review 1)", () => {
       expect(f.message).toContain("not sent again");
       expect(calls.filter((x) => x.method === "PATCH")).toHaveLength(1);
       expect(calls).toHaveLength(1);
-      expect(d.loginCalls).toEqual([]);
+      expect(d.loginCalls).toEqual([true]); // the headless sign-in only (#150)
     });
   }
 });
 
 describe("a write is never resent, on any answer (review 2)", () => {
-  test("a PATCH that gets 401, is renewed, and then gets 303 /login: two requests, no further sign-in", async () => {
+  test("a PATCH that gets 401, is renewed, and then gets 303 /login: two requests, then only a headless sign-in (#150)", async () => {
     saveSession(home.dir, { headers: { authorization: "Bearer old" }, ids: { customerId: "C-1" }, refresh: { token: "r1" } });
     const s = withLogin({
       paths: ["/login"],
@@ -244,7 +244,7 @@ describe("a write is never resent, on any answer (review 2)", () => {
     expect(f.kind).toBe("session");
     expect(f.message).toContain("may have taken effect");
     expect(calls.map((c) => c.method)).toEqual(["PATCH", "PATCH"]);
-    expect(d.loginCalls).toEqual([]);
+    expect(d.loginCalls).toEqual([true]);
   });
 });
 
@@ -309,7 +309,7 @@ describe("review 3", () => {
       expect(next).toContain(surface === "mcp" ? "call the login tool" : "`shop login`");
       expect(next).toContain("Do not run it again until they confirm");
       expect(next).not.toMatch(/then rerun the command/);
-      expect(d.loginCalls).toEqual([]);
+      expect(d.loginCalls).toEqual([true]); // headless only (#150)
     }
   });
 

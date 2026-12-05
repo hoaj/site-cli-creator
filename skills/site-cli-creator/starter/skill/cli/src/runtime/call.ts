@@ -7,7 +7,7 @@
 // | GraphQL data null + server error code (after retries)  | network (INTERNAL*, SERVICE_UNAVAILABLE) |
 // | login: 401/403, or a read's redirect to a login host   | renew (login.refresh), else sign in again; retry; still → drift auth |
 // | login: a read's redirect to a login.paths entry, or its 2xx HTML answer showing login.signedOutSelector | as a login-host redirect; still after the sign-in → session |
-// | login: a write answered with any of the redirects or pages above                | session, not sent again               |
+// | login: a write answered with any of the redirects or pages above                | session, not sent again; renew, else headless sign-in (never headed) |
 // | login: sessionProbe not 2xx (5xx/429 aside), once a run before the first call | sign in again before sending |
 // | login: sign-in doesn't complete                        | session                              |
 // | none: 401/403                                          | rerun bootstrap, retry; still → drift auth |
@@ -573,7 +573,8 @@ export class Client {
     return dir && existsSync(dir) ? dir : undefined;
   }
 
-  private async signInOrFail(): Promise<Session> {
+  /** The silent sign-in: headless, from the profile login --from-profile used, else the CLI's own. Null when neither completes. */
+  private async signInHeadless(): Promise<Session | null> {
     const from = this.fromProfile();
     if (from) {
       // login --from-profile left the CLI's own profile signed out: refresh from the profile it used.
@@ -585,7 +586,11 @@ export class Client {
       if (seeded) return seeded;
     }
     this.deps.note("signing in again from the Chrome profile (headless)");
-    const refreshed = await this.signIn(true, { keepRefresh: true });
+    return this.signIn(true, { keepRefresh: true });
+  }
+
+  private async signInOrFail(): Promise<Session> {
+    const refreshed = await this.signInHeadless();
     if (refreshed) return refreshed;
     if (this.surface === "mcp" || nonInteractive(this.deps.env)) {
       // No person waiting at a Chrome window (an MCP tool call, or an agent): fail now instead of waiting for a headed sign-in.
@@ -758,14 +763,15 @@ export class Client {
     // Operation with it. A server that takes an expired token as no sign-in (a guest) still runs a guest-capable mutation and
     // refuses only the field that needs the user, so before that the Session is treated as one that may have expired (#154 review).
     const stale = why === "signed-out" || !(this.fresh || this.renewed || this.probeSignedIn || this.log.answered);
-    // The write is not sent again, but the sign-in is still renewed where reauthenticate() would (login.refresh, plain
-    // fetch, no Chrome), so the next run is signed in; on auth "none" the bootstrap is rerun. Nothing proves the renewal
-    // took, so `next` keeps the login step for a run that ends this way again. A site.never refusal of renew's own request
-    // is the bug it is everywhere. A proven Session is left alone: renewing it would only rotate the refresh token (#154).
+    // The write is not sent again, but the sign-in is still renewed where reauthenticate() would, so the next run is signed
+    // in: login.refresh (plain fetch), else the headless sign-in from the profile, never headed Chrome (#150); on auth "none"
+    // the bootstrap is rerun. Nothing proves the renewal took, so `next` keeps the login step for a run that ends this way
+    // again. A site.never refusal of renew's or postLogin's request is the bug it is everywhere. A proven Session is left
+    // alone: renewing it would only rotate the refresh token (#154).
     let renewed = false;
     let rebooted = false;
     try {
-      if (stale && !this.fresh && this.site.auth === "login") renewed = await this.renew();
+      if (stale && !this.fresh && this.site.auth === "login") renewed = (await this.renew()) || (this.reauth === true && (await this.silentSignIn()));
       if (stale && !this.fresh && this.site.auth === "none" && this.site.bootstrap && this.reauth === true) {
         this.deps.note("rerunning bootstrap");
         await this.bootstrap();
@@ -822,6 +828,23 @@ export class Client {
     // valid only then (#199). An answer before it (or to renew's own ctx.call) proves nothing about the renewed one.
     this.log.answered = false;
     throw this.log.notResent;
+  }
+
+  /**
+   * refuseResend's headless sign-in: true when it completed. One that cannot run (no Chrome, or a Chrome that fails to launch,
+   * such as on a profile another Chrome holds) or fails on the way with a session failure is a sign-in that did not complete,
+   * so the write's own failure stands: `login` then shows the cause. A site.never refusal, a mistake in site.ts, a write of
+   * postLogin's own that was not sent again (Client.notResent, #200) and a Failure of another kind (a postLogin Drift) pass on.
+   */
+  private async silentSignIn(): Promise<boolean> {
+    const mark = this.log.notResent;
+    try {
+      return (await this.signInHeadless()) !== null;
+    } catch (e) {
+      if (e instanceof NeverSent || e instanceof ContractError || this.log.notResent !== mark) throw e;
+      if (e instanceof Failure && e.kind !== "session") throw e;
+      return false;
+    }
   }
 
   /** A refusal that is still one after everything reauthenticate() may try. */
