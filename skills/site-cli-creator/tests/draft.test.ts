@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildRequest } from "../starter/skill/cli/src/runtime/call";
@@ -321,6 +321,16 @@ describe("draftOperation", () => {
     await importDraft("listNested.ts", source);
   });
 
+  test("a lines field whose selector carries its own TODO keeps the two comments apart, so the draft parses and type-checks (#168)", async () => {
+    // An earlier p.x (inside div.d) matches first, so the lines element falls back to the child path, unverified.
+    const page = `<ul class="l">${[1, 2].map((i) => `<li class="e"><div class="d"><p class="x">q${i}</p></div><p class="x">a${i}<br>b${i}<br>c${i}</p></li>`).join("")}</ul>`;
+    const { source } = draftOperation(htmlCapture(`${ORIGIN}/nestedLines`, page, "text/html"));
+    expect(source).toContain('{ css: "p.x" /* TODO: an earlier element matches this too: make it specific */, lines: true } /* TODO: if its first line is a label (not a value), drop it in the command */,');
+    const op = await importDraft("listNestedLines.ts", source);
+    const picked = extractHtml(page, op.html!.fields) as { ok: true; value: Record<string, any[]> };
+    expect(op.response.safeParse(picked.value).success).toBe(true);
+  });
+
   // Every drafted selector picks, on the page it was drafted from, the element it was drafted from (review 2).
   const picks = async (file: string, page: string) => {
     const { source } = draftOperation(htmlCapture(`${ORIGIN}/p`, page, "text/html"));
@@ -450,10 +460,14 @@ describe("draftOperation", () => {
     expect(op.response.safeParse(picked.value).success).toBe(true);
   });
 
+  // Every draft a test above wrote (#168): a hand-kept list missed some, which were then only transpiled on import.
   test("drafts type-check against the runtime's Operation type", () => {
+    const operations = join(work, "cli", "src", "operations");
+    const drafts = readdirSync(operations).filter((f) => f.endsWith(".ts"));
+    expect(drafts).toEqual(expect.arrayContaining(["listNested.ts", "listNestedLines.ts"]));
     const tsc = Bun.spawnSync(
       [process.execPath, "x", "tsc", "--noEmit", "--strict", "--skipLibCheck", "--target", "esnext", "--module", "esnext",
-        "--moduleResolution", "bundler", "--types", "bun", ...["getAccount.ts", "patchInvoice.ts", "addNote.ts", "createNote.ts", "updateOrder.ts", "updateTag.ts", "updateCart.ts", "listEvents.ts", "getViewsAjax.ts", "getEvent.ts", "listProducts.ts", "listTags.ts", "listLines.ts", "listLabelled.ts", "listIt.ts", "listIcons.ts", "getDetail.ts", "listMenu.ts", "getViewsAjaxRows.ts", "listViewRows.ts"].map((f) => join(work, "cli", "src", "operations", f))],
+        "--moduleResolution", "bundler", "--types", "bun", ...drafts.map((f) => join(operations, f))],
       { cwd: GENERATOR_ROOT, stdout: "pipe", stderr: "pipe" },
     );
     expect(tsc.stdout.toString() + tsc.stderr.toString()).toBe("");
