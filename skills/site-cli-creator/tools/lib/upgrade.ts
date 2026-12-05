@@ -185,6 +185,13 @@ export type MergeReport = {
   conflicts: string[];
   /** A binary file edited in the plugin and changed in the Starter code: left as it was, no markers. */
   binaryConflicts: string[];
+  /**
+   * New in the Starter code since the file's part was copied (the floor's render lacks it), but the plugin already had a
+   * file there equal to no past Starter version's (an edited hand copy of a later Starter file, or a file of its own):
+   * never merged against a version it may not have started from, left as it was. A file equal to the new Starter file,
+   * executable bit included, is in no list; one equal to a later past version's is `updated`.
+   */
+  addedInBoth: string[];
   /** In the old Starter code and not the new: reported, never deleted. */
   removedFromStarter: string[];
   /** Changed in the Starter code, but the plugin deleted its copy: left deleted. */
@@ -261,10 +268,11 @@ function mergeFile(scratch: string, ours: Buffer, base: Buffer, theirs: Buffer, 
  * bases: a part already at the target's version is left as it is.
  * A file equal to one of them was never edited and takes the target; an edited one is merged three ways
  * from the closest of them (fewest lines apart, the older on a tie, so a doubt applies a change twice
- * rather than skipping it); a new Starter file is added, and a removed one or one the plugin deleted (the
- * floor's render has it) is only reported; an edited one whose base is newer than the floor's is named in
- * `newerBases`. The target's executable bit is applied whenever the plugin kept its base's (one of the
- * renders equal to its file, else the closest), and a file whose only change is the bit is `updated`.
+ * rather than skipping it); a Starter file the floor's render lacks is added, or, when the plugin already has a
+ * file there equal to none of them, left as it is and `addedInBoth`; a removed one or one the plugin deleted
+ * (the floor's render has it) is only reported, and an edited one whose base is newer than the floor's is named
+ * in `newerBases`. The target's executable bit is applied whenever the plugin kept its base's (one of the renders
+ * equal to its file, else the closest), and a file whose only change is the bit is `updated`.
  * `skip` leaves out the site's code.
  */
 export function mergeStarter(
@@ -276,7 +284,7 @@ export function mergeStarter(
   labels: (version: string) => [string, string, string],
   skip: (rel: string) => boolean,
 ): MergeReport {
-  const report: MergeReport = { added: [], updated: [], merged: [], conflicts: [], binaryConflicts: [], removedFromStarter: [], deletedInPlugin: [], newerBases: {} };
+  const report: MergeReport = { added: [], updated: [], merged: [], conflicts: [], binaryConflicts: [], addedInBoth: [], removedFromStarter: [], deletedInPlugin: [], newerBases: {} };
   const files = new Map(renders.map((r) => [r.version, new Set(listFiles(r.dir))]));
   const targetFiles = new Set(listFiles(target.dir));
   const all = new Set(targetFiles);
@@ -294,9 +302,10 @@ export function mergeStarter(
     }
     const theirsPath = join(target.dir, rel);
     const theirs = content(theirsPath);
+    // Whether the version the file's part was copied from had the file; else it is new in the Starter code since then.
+    const atFloor = bases.find((r) => r.version === floor);
     if (!inPlugin) {
-      // Deleted by the plugin only when the version its part came from had the file; else new since then.
-      const atFloor = bases.find((r) => r.version === floor);
+      // Deleted by the plugin only when the floor had the file.
       if (!atFloor) {
         mkdirSync(dirname(mine), { recursive: true });
         writeFileSync(mine, theirs);
@@ -308,11 +317,17 @@ export function mergeStarter(
     const current = content(mine);
     // The renders the plugin's file equals (never edited), else the closest one: the file's base.
     const exact = bases.filter((r) => content(join(r.dir, rel)).equals(current));
-    const base = exact[0] ? { ...exact[0], text: current } : closestBase(bases, rel, current);
+    if (!atFloor && !exact[0]) {
+      // New in the Starter code since the floor, and the plugin has a file there equal to no Starter version's: its own
+      // or an edited hand copy, never merged against a version it may not have started from.
+      if (!current.equals(theirs) || execBits(mine) !== execBits(theirsPath)) report.addedInBoth.push(rel);
+      continue;
+    }
+    const base = exact[0] ? { ...exact[0], text: current } : closestBase(bases, rel, current)!;
     // The executable bit: take the target's when the plugin kept its base's (any equal render's). True when it changed.
     const fixMode = (): boolean => {
       const bits = execBits(mine);
-      if (bits === execBits(theirsPath) || !(exact[0] ? exact : base ? [base] : []).some((r) => execBits(join(r.dir, rel)) === bits)) return false;
+      if (bits === execBits(theirsPath) || !(exact[0] ? exact : [base]).some((r) => execBits(join(r.dir, rel)) === bits)) return false;
       chmodSync(mine, (statSync(mine).mode & ~0o111 & 0o777) | execBits(theirsPath));
       return true;
     };
@@ -326,19 +341,18 @@ export function mergeStarter(
       report.updated.push(rel);
       continue;
     }
-    const floorBase = bases.find((r) => compareVersions(r.version, floor) >= 0);
-    if (base && floorBase && compareVersions(base.version, floorBase.version) > 0) report.newerBases[rel] = base.version;
-    if (base && base.text.equals(theirs)) {
+    if (compareVersions(base.version, floor) > 0) report.newerBases[rel] = base.version;
+    if (base.text.equals(theirs)) {
       // the plugin's edit already holds every Starter change to it
       if (fixMode()) report.updated.push(rel);
       continue;
     }
-    if (isBinary(current) || isBinary(theirs) || (base && isBinary(base.text))) {
+    if (isBinary(current) || isBinary(theirs) || isBinary(base.text)) {
       fixMode();
       report.binaryConflicts.push(rel);
       continue;
     }
-    const { text, conflict } = mergeFile(scratch, current, base?.text ?? Buffer.alloc(0), theirs, labels(base?.version ?? "none"));
+    const { text, conflict } = mergeFile(scratch, current, base.text, theirs, labels(base.version));
     writeFileSync(mine, text);
     fixMode();
     (conflict ? report.conflicts : report.merged).push(rel);

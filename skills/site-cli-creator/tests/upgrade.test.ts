@@ -377,7 +377,7 @@ describe("upgrade, a CLI skill with no record (#171)", () => {
     expect(run(UPGRADE, ["--dir", dir, "--starters", starters], REAL_STARTER).out).toMatchObject({ upToDate: true });
   }, 60_000);
 
-  test("copied at an older generatedWith: a file the skill deleted stays deleted, an edit is not a hand port, and compare starts at generatedWith (review)", () => {
+  test("copied at an older generatedWith: a file the skill deleted stays deleted, one it edited is the floor's and not addedInBoth, an edit is not a hand port, and compare starts at generatedWith (review)", () => {
     // OLD's Starter code has no skill Dockerfile; LATER's and this one have it.
     const past = join(work, "norecord-deleted-starters");
     cpSync(base, join(past, OLD), { recursive: true });
@@ -386,6 +386,7 @@ describe("upgrade, a CLI skill with no record (#171)", () => {
     const dir = makePlugin({ dir: join(work, "norecord-deleted") }, later);
     setGeneratedWith(dir, LATER);
     rmSync(join(dir, "skills/shop/Dockerfile"));
+    edit(join(dir, "skills/bank/Dockerfile"), "WORKDIR /src/cli", "# a plugin edit\nWORKDIR /src/cli");
     edit(join(dir, "skills/shop/cli/src/runtime/envelope.ts"), "export const EXIT", "// a plugin edit\nexport const EXIT");
     initRepo(dir);
     const result = run(UPGRADE, ["--dir", dir, "--starters", past], REAL_STARTER);
@@ -394,6 +395,9 @@ describe("upgrade, a CLI skill with no record (#171)", () => {
     expect(result.out.compare).toBe("https://github.com/hoaj/site-cli-creator/compare/v0.0.2...main");
     expect(result.out.added).not.toContain("skills/shop/Dockerfile");
     expect(existsSync(join(dir, "skills/shop/Dockerfile"))).toBe(false);
+    // The floor (LATER) has the Dockerfile, though the oldest base (OLD) lacks it: the plugin's edit holds every Starter change.
+    expect(result.out.addedInBoth).toEqual([]);
+    expect(read(join(dir, "skills/bank/Dockerfile"))).toContain("# a plugin edit\n");
     expect(result.out.newerBases).toEqual({});
     expect(result.out.merged).toContain("skills/shop/cli/src/runtime/envelope.ts");
   }, 60_000);
@@ -515,6 +519,80 @@ describe("upgrade, a Starter change of the executable bit (#173)", () => {
     expect(result.out.upToDate).toBeUndefined();
     expect([...result.out.updated].sort()).toEqual(["skills/bank/install.sh", "skills/shop/install.sh"]);
     expect(bits(join(dir, "skills/shop/install.sh"))).toBe(0);
+  }, 60_000);
+});
+
+describe("upgrade, a file both the plugin and a newer Starter added (#174)", () => {
+  test("is listed in addedInBoth and left as it was, never merged against an empty base; one equal to the new Starter file is in no list", () => {
+    const root = join(work, "both");
+    // Only OLD, which has no drift check: the plugin's copy of drift-check.ts has no past Starter version to merge from.
+    const past = join(root, "starters");
+    cpSync(base, join(past, OLD), { recursive: true });
+    const target = join(root, "target");
+    cpSync(REAL_STARTER, target, { recursive: true, filter: (src) => !src.split(sep).includes("node_modules") });
+    mkdirSync(join(target, "plugin/assets"), { recursive: true });
+    writeFileSync(join(target, "plugin/assets/logo.bin"), Buffer.from([0, 9, 9, 9]));
+    const dir = makePlugin({ dir: join(root, "plugin") }, join(past, OLD));
+    setGeneratedWith(dir, OLD);
+    // Copied by hand from a later Starter, then edited; a binary of the plugin's own at a path the Starter now uses.
+    const script = join(dir, "scripts/drift-check.ts");
+    writeFileSync(script, `// the plugin's own copy\n${read(join(REAL_STARTER, "plugin/scripts/drift-check.ts"))}`);
+    mkdirSync(join(dir, "assets"), { recursive: true });
+    writeFileSync(join(dir, "assets/logo.bin"), Buffer.from([0, 5, 5, 5]));
+    // Equal to the new Starter file, content and bit: nothing to do.
+    const test = join(dir, "tests/drift-check.test.ts");
+    cpSync(join(REAL_STARTER, "plugin/tests/drift-check.test.ts"), test);
+    initRepo(dir);
+    const before = read(script);
+
+    const result = run(UPGRADE, ["--dir", dir, "--starters", past], target);
+    expect(result.code).toBe(0);
+    expect(result.out.addedInBoth).toEqual(["assets/logo.bin", "scripts/drift-check.ts"]);
+    for (const list of ["added", "updated", "merged", "conflicts", "binaryConflicts"]) {
+      for (const f of ["assets/logo.bin", "scripts/drift-check.ts", "tests/drift-check.test.ts"]) expect({ list, f, in: result.out[list].includes(f) }).toEqual({ list, f, in: false });
+    }
+    expect(read(script)).toBe(before);
+    expect([...readFileSync(join(dir, "assets/logo.bin"))]).toEqual([0, 5, 5, 5]);
+    expect(read(test)).toBe(read(join(REAL_STARTER, "plugin/tests/drift-check.test.ts")));
+  }, 60_000);
+
+  test("a file a past version after the floor added is judged by the floor's render: a copy of the plugin's own is addedInBoth, also when that version's equals the new one, and a copy equal to that version's is updated (cold read)", () => {
+    const root = join(work, "both-later");
+    // OLD, the floor, lacks all three; LATER adds drift-check.ts as it is now, drift-check.test.ts as it was then, and extra.ts.
+    const past = join(root, "starters");
+    cpSync(base, join(past, OLD), { recursive: true });
+    cpSync(later, join(past, LATER), { recursive: true });
+    const laterTest = join(past, LATER, "plugin/tests/drift-check.test.ts");
+    writeFileSync(laterTest, `// as LATER had it\n${read(join(REAL_STARTER, "plugin/tests/drift-check.test.ts"))}`);
+    writeFileSync(join(past, LATER, "plugin/scripts/extra.ts"), "// v1\nexport const a = 1;\n");
+    const target = join(root, "target");
+    cpSync(REAL_STARTER, target, { recursive: true, filter: (src) => !src.split(sep).includes("node_modules") });
+    writeFileSync(join(target, "plugin/scripts/extra.ts"), "// v2\nexport const a = 1;\n");
+    const dir = makePlugin({ dir: join(root, "plugin") }, join(past, OLD));
+    setGeneratedWith(dir, OLD);
+    // The plugin's own drift-check.ts: closest to LATER's, which already is the new one.
+    const script = join(dir, "scripts/drift-check.ts");
+    writeFileSync(script, `// the plugin's own copy\n${read(join(REAL_STARTER, "plugin/scripts/drift-check.ts"))}`);
+    // extra.ts as LATER's plus a line: never merged against LATER's, which the plugin may not have started from.
+    const extra = join(dir, "scripts/extra.ts");
+    writeFileSync(extra, "// v1\nexport const a = 1;\nexport const mine = 2;\n");
+    // LATER's drift-check.test.ts as it was (a hand port of that version): that Starter file, taken to the new one.
+    const test = join(dir, "tests/drift-check.test.ts");
+    cpSync(laterTest, test);
+    initRepo(dir);
+    const before = { script: read(script), extra: read(extra) };
+
+    const result = run(UPGRADE, ["--dir", dir, "--starters", past], target);
+    expect(result.code).toBe(0);
+    expect(result.out.addedInBoth).toEqual(["scripts/drift-check.ts", "scripts/extra.ts"]);
+    for (const list of ["added", "updated", "merged", "conflicts", "binaryConflicts"]) {
+      for (const f of ["scripts/drift-check.ts", "scripts/extra.ts"]) expect({ list, f, in: result.out[list].includes(f) }).toEqual({ list, f, in: false });
+    }
+    expect(read(script)).toBe(before.script);
+    expect(read(extra)).toBe(before.extra);
+    expect(result.out.updated).toContain("tests/drift-check.test.ts");
+    expect(read(test)).toBe(read(join(REAL_STARTER, "plugin/tests/drift-check.test.ts")));
+    expect(result.out.newerBases).toEqual({});
   }, 60_000);
 });
 
