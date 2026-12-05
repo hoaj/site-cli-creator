@@ -453,6 +453,15 @@ describe("auth login", () => {
       expect(c.writeNotResent).toBe(true);
     });
 
+    test("its answer is dropped, and the message says so: no value of it reaches the envelope (#157)", async () => {
+      saved();
+      const { fetch } = fakeFetch(() => json({ data: { renameCustomer: { id: "planted-new-id", owner: null } }, errors: [unauthenticated] }));
+      const { deps } = makeDeps(fetch, home.dir, [{ authorization: "Bearer new" }]);
+      const f = await failure(client(loginSite(), deps, true).call(renameCustomer, { id: "C-1" }));
+      expect(f.message).toContain("Its answer (such as the id of what it created) is not passed on: find it on the site.");
+      expect(JSON.stringify(errorEnvelope(f, loginSite()))).not.toContain("planted-new-id");
+    });
+
     test("the same answered with a non-2xx status is not sent again either, but not marked writeSent (#155)", async () => {
       saved();
       const { fetch, calls } = fakeFetch(() => json({ data: { renameCustomer: { id: "C-1", owner: null } }, errors: [unauthenticated] }, 401));

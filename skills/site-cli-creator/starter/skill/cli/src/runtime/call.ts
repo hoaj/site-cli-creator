@@ -752,7 +752,10 @@ export class Client {
     }
     // Its own `next`: the generic session one ("run login, then rerun the command") could duplicate the write.
     // Kept for runTask: a command that catches it and returns still ends with it (#194).
-    this.log.notResent = new Failure("session", `${op.name}: the site answered with ${how}. The write may have taken effect, and it was not sent again: check on the site before running it again.`, {
+    // A write that ran has an answer (a new item's id), and it is dropped: the envelope keeps values out and the Task ends
+    // with this failure, so the message says where to find it (#157). A sign-in page has no answer to the write.
+    const dropped = why === "ran" ? " Its answer (such as the id of what it created) is not passed on: find it on the site." : "";
+    this.log.notResent = new Failure("session", `${op.name}: the site answered with ${how}. The write may have taken effect, and it was not sent again: check on the site before running it again.${dropped}`, {
       writeNotResent: true,
       ...(renewed && { signInRenewed: true }),
       next: notResentNext(renewed, signInStep(this.site.skill, this.surface)),
