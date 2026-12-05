@@ -11,6 +11,7 @@ Users install the generator from the `hoaj` marketplace in `hoaj/agent-marketpla
 | `.claude-plugin/plugin.json` | `version` |
 | `.cursor-plugin/plugin.json` | `version` |
 | `.codex-plugin/plugin.json` | `version` |
+| `.codex-plugin/plugin.json` | `version` |
 | `.github/plugin/plugin.json` | `version` |
 
 ## Tests that assert them
