@@ -179,6 +179,11 @@ const CHALLENGE_200_PAGE = `<!doctype html><html><head><title>Just a moment...</
 // A sign-in on another host first, then the site's own page refuses the tab.
 const WALL_LOGIN_PAGE = `<!doctype html><html><body><a id="back" href="http://127.0.0.1:PORT/walled">continue</a></body></html>`;
 const FORBIDDEN_PAGE = `<!doctype html><html><body><h1>Forbidden</h1></body></html>`;
+// A block page in Imperva's style (invented markup) whose own script calls the site's origin, answering 200 (#159).
+const SENSOR_WALL_PAGE = `<!doctype html><html><head><meta name="robots" content="noindex,nofollow"></head><body>
+<p>Request unsuccessful. Incapsula incident ID: 0-0</p><script>
+fetch("/_wall_sensor?v=1").then((r) => r.json()).then(() => (window.loaded = true));
+</script></body></html>`;
 const FORBIDDEN_THEN_DATA_PAGE = `<!doctype html><html><body><h1>No access here</h1><script>
 fetch("/api/customers/${CUSTOMER_ID}/profile").then((r) => r.json()).then(() => (window.loaded = true));
 </script></body></html>`;
@@ -247,6 +252,8 @@ beforeAll(() => {
       if (url.pathname === "/sso-wall" && url.hostname === "127.0.0.1") return Response.redirect(`http://localhost:${server.port}/u/wall-login`, 302);
       if (url.pathname === "/u/wall-login") return new Response(WALL_LOGIN_PAGE.replace("PORT", String(server.port)), { headers: { "content-type": "text/html" } });
       if (url.pathname === "/forbidden") return new Response(FORBIDDEN_PAGE, { status: 403, headers: { "content-type": "text/html" } });
+      if (url.pathname === "/sensor-wall") return new Response(SENSOR_WALL_PAGE, { status: 403, headers: { "content-type": "text/html" } });
+      if (url.pathname === "/_wall_sensor") return json({ ok: true });
       if (url.pathname === "/forbidden-then-data") return new Response(FORBIDDEN_THEN_DATA_PAGE, { status: 403, headers: { "content-type": "text/html" } });
       if (url.pathname === "/events") return new Response(EVENTS_PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
       if (url.pathname === "/events/4711") return new Response(EVENT_PAGE, { headers: { "content-type": "text/html" } });
@@ -704,6 +711,13 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
     expect(r.code).toBe(0);
     const hint = wallHint(r);
     expect(hint).toContain("answered 200, the block page of a bot wall (cloudflare)");
+  }, 120_000);
+
+  test("a block page whose own script calls the site's origin, answering 200: still the hint (#159)", async () => {
+    const r = await capture(join(work, "sensor-wall-skill"), ["--script", join(work, "loaded.ts")], "/sensor-wall");
+    expect(r.code).toBe(0);
+    const hint = wallHint(r);
+    expect(hint).toContain("answered 403, the block page of a bot wall (imperva)");
   }, 120_000);
 
   test("a sign-in on another host, then the site's page refuses the tab: the hint names that page load (review 2, #119)", async () => {

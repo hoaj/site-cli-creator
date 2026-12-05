@@ -195,7 +195,7 @@ async function loadScript(file: string): Promise<(page: Page) => Promise<void>> 
   return mod.default as (page: Page) => Promise<void>;
 }
 
-/** A page load's answer, read as the load finishes, before a challenge's script can move on. The body stays in memory. */
+/** A page load's answer, read from the moment it answers, before a challenge's script can move on. The body stays in memory. */
 async function readPageAnswer(req: Request): Promise<PageAnswer | undefined> {
   const response = await req.response();
   if (!response) return undefined;
@@ -300,6 +300,15 @@ function isPageLoad(req: Request): boolean {
   }
 }
 
+/** The tab a request was sent from, or undefined for a service worker's request. */
+function tabOf(req: Request): Page | undefined {
+  try {
+    return req.frame().page();
+  } catch {
+    return undefined; // a service worker's request has no frame
+  }
+}
+
 /** The tab's page the request was sent from; a page load belongs to the page it loads. */
 function pageUrl(req: Request): string | undefined {
   if (isPageLoad(req)) return req.url();
@@ -330,6 +339,12 @@ async function attachRecorder(context: BrowserContext, recorder: CaptureRecorder
   const inflight = new Set<Request>();
   let open = true;
   const loadLog = new LoadLog();
+  /** The answer of each page load the refusal rule reads, read as it answers. */
+  const pageAnswers = new WeakMap<Request, Promise<PageAnswer | undefined>>();
+  /** Each tab's current page load's answer, when the refusal rule reads that page load. */
+  const tabAnswers = new WeakMap<Page, Promise<PageAnswer | undefined>>();
+  /** The answer of the page load each call was sent from (#159). */
+  const sentFrom = new WeakMap<Request, Promise<PageAnswer | undefined>>();
   const planOf = (req: Request): Planned | null => {
     if (!plans.has(req)) {
       plans.set(
@@ -373,7 +388,24 @@ async function attachRecorder(context: BrowserContext, recorder: CaptureRecorder
     // Here, not in the route handler: a page load that follows a redirect (a site handing sign-in to its
     // login host) never reaches the route handler, and a write aborted there later is a sign-in suspect.
     if (isPageLoad(req)) recorder.notePageHost(req.url());
+    else {
+      const tab = tabOf(req);
+      const from = tab && tabAnswers.get(tab);
+      if (from) sentFrom.set(req, from);
+    }
     if (planOf(req)) inflight.add(req);
+  });
+  // Before the page's own scripts run, so a call a block page sends is told apart from the Task's data (#159).
+  context.on("response", (response) => {
+    const req = response.request();
+    const tab = isPageLoad(req) ? tabOf(req) : undefined;
+    if (!tab) return;
+    const plan = planOf(req);
+    if (plan && !plan.loginFlow) {
+      const answer = readPageAnswer(req).catch(() => undefined);
+      pageAnswers.set(req, answer);
+      tabAnswers.set(tab, answer);
+    } else tabAnswers.delete(tab);
   });
   await context.route("**/*", async (route) => {
     const req = route.request();
@@ -413,13 +445,14 @@ async function attachRecorder(context: BrowserContext, recorder: CaptureRecorder
   });
   context.on("requestfinished", (req) => {
     const plan = planOf(req);
-    if (open && plan && !plan.loginFlow && isPageLoad(req)) loadLog.addPage(readPageAnswer(req));
+    const answer = pageAnswers.get(req);
+    if (open && answer) loadLog.addPage(answer);
     track(req, async () => {
       if (!plan) return;
       const response = await req.response();
       const headers = await req.allHeaders().catch(() => req.headers());
       if (!response) return recorder.record(plan, { headers });
-      if (!plan.loginFlow && req.resourceType() !== "document") loadLog.addFetch(response.status());
+      if (!plan.loginFlow && req.resourceType() !== "document") loadLog.addFetch(response.status(), sentFrom.get(req));
       const body = await response.body().catch(() => null);
       const responseHeaders = await response.allHeaders().catch(() => response.headers());
       recorder.record(plan, { headers, response: { status: response.status(), headers: responseHeaders, body } });

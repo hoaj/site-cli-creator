@@ -29,27 +29,37 @@ export function pageAnswer(status: number, headerLines: { name: string; value: s
 export class LoadLog {
   /** In the order the page loads finished. */
   private readonly pages: Promise<PageAnswer | undefined>[] = [];
+  /** Each fetch with data, and the answer of the page load it was sent from. */
+  private readonly fetches: (Promise<PageAnswer | undefined> | undefined)[] = [];
   private loads: PageAnswer[] = [];
   private fetchedData = false;
 
   /** A main-frame page load on the recorded hosts; one whose answer cannot be read counts for nothing. */
   addPage(answer: Promise<PageAnswer | undefined>): void {
-    this.pages.push(answer.catch(() => undefined));
+    this.pages.push(answer);
   }
 
-  /** The status of a fetch, XHR or event stream. Never a frame's document: a block page may frame a resource of the site that answers 200. */
-  addFetch(status: number): void {
-    if (withData(status)) this.fetchedData = true;
+  /**
+   * The status of a fetch, XHR or event stream, and `sentFrom`: the answer of the tab's page load it was sent
+   * from, the same promise as given to addPage. Never a frame's document: a block page may frame a resource of
+   * the site that answers 200. A block page's own calls (a vendor's sensor on the site's origin) are no data
+   * either (#159); a call sent from a page load that never finished (never given to addPage) is.
+   */
+  addFetch(status: number, sentFrom?: Promise<PageAnswer | undefined>): void {
+    if (withData(status)) this.fetches.push(sentFrom);
   }
 
   /** Waits for every page load's answer; call it before the browser closes. */
   async settle(): Promise<void> {
-    this.loads = (await Promise.all(this.pages)).filter((a): a is PageAnswer => a !== undefined);
+    const answers = new Map(await Promise.all(this.pages.map(async (p) => [p, await p.catch(() => undefined)] as const)));
+    this.loads = [...answers.values()].filter((a): a is PageAnswer => a !== undefined);
+    this.fetchedData = this.fetches.some((from) => !(from && answers.get(from)?.blocked));
   }
 
   /**
    * The tab's last page load, when it was refused and nothing else answered with data: the Task's data never
    * loaded. A page that loaded with data (not a block page) counts like a fetch: the data may be in its HTML.
+   * A fetch a block page sent does not (addFetch).
    */
   refusal(): PageAnswer | undefined {
     const last = this.loads.at(-1);
@@ -64,8 +74,8 @@ export class LoadLog {
  */
 export function refusedPage({ status, blocked }: PageAnswer, headless: boolean, kept: boolean): string {
   const what = blocked
-    ? `The tab's last page load answered ${status}, the block page of a bot wall (${blocked}), and no other call answered with data (2xx or 304), sign-in steps aside: the site refused this Chrome`
-    : `The tab's last page load answered ${status} and no other call answered with data (2xx or 304), sign-in steps aside: the site refused this Chrome (a bot wall, a blocked address) or is down`;
+    ? `The tab's last page load answered ${status}, the block page of a bot wall (${blocked}), and no other call answered with data (2xx or 304), sign-in steps and a block page's own calls aside: the site refused this Chrome`
+    : `The tab's last page load answered ${status} and no other call answered with data (2xx or 304), sign-in steps and a block page's own calls aside: the site refused this Chrome (a bot wall, a blocked address) or is down`;
   return (
     `${what}, so the Task's data never loaded${kept ? "" : " and the shapes hold only the refusal"}. ` +
     (headless ? "A wall may refuse only headless Chrome: capture again without --headless (--script still drives the page). " : "") +
