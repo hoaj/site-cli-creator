@@ -281,7 +281,7 @@ describe("draftOperation", () => {
     const addr = (i: number) => `<span class="addr">S${i}<br>C${i}</span>`.repeat(2);
     const page = `<ul class="l">${[1, 2].map((i) => `<li class="e"><h3 class="t">T${i}</h3><p class="s">a${i}<br>b${i}<br>c${i}</p><p class="a">L:<br>v${i}</p>${addr(i)}</li>`).join("")}</ul>`;
     const { source } = draftOperation(htmlCapture(`${ORIGIN}/lines`, page, "text/html"));
-    expect(source).toContain('{ css: "p.s", lines: true },');
+    expect(source).toContain('{ css: "p.s", lines: true } /* TODO: if its first line is a label (not a value), drop it in the command */,');
     expect(source).toContain('"p.a" /* TODO: a <br> inside: if it separates values (not a label), { css, lines: true } keeps them apart, with z.array(z.string()).nullable() */,');
     // A repeated element cannot combine all with lines: the TODO names the list that keeps each one's lines.
     expect(source).toContain('{ css: "span.addr", all: true } /* TODO: a <br> inside: if it separates values, make this an { each, in, fields } list whose item field is { css: ":scope", lines: true }, and its response z.array(z.object({ ...: z.array(z.string()) })) */,');
@@ -289,6 +289,16 @@ describe("draftOperation", () => {
     const picked = extractHtml(page, op.html!.fields) as { ok: true; value: Record<string, any[]> };
     expect(op.response.safeParse(picked.value).success).toBe(true);
     expect(Object.values(picked.value)[0]![1]).toMatchObject({ s: ["a2", "b2", "c2"], a: "L: v2", addr: ["S2 C2", "S2 C2"] });
+  });
+
+  test("a lines field drafts a TODO to drop a leading label line, which the runtime returns as a value (#166)", async () => {
+    const page = `<ul class="l">${[1, 2].map((i) => `<li class="e"><h3 class="t">T${i}</h3><p class="addr">L:<br>a${i}<br>b${i}</p></li>`).join("")}</ul>`;
+    const { source } = draftOperation(htmlCapture(`${ORIGIN}/labelled`, page, "text/html"));
+    expect(source).toContain('{ css: "p.addr", lines: true } /* TODO: if its first line is a label (not a value), drop it in the command */,');
+    const op = await importDraft("listLabelled.ts", source);
+    const picked = extractHtml(page, op.html!.fields) as { ok: true; value: Record<string, any[]> };
+    expect(op.response.safeParse(picked.value).success).toBe(true);
+    expect(Object.values(picked.value)[0]![1]).toMatchObject({ addr: ["L:", "a2", "b2"] });
   });
 
   test("a lines field drafts .nullable(), as a text field does, so an item without its element still validates (#165)", async () => {
@@ -443,7 +453,7 @@ describe("draftOperation", () => {
   test("drafts type-check against the runtime's Operation type", () => {
     const tsc = Bun.spawnSync(
       [process.execPath, "x", "tsc", "--noEmit", "--strict", "--skipLibCheck", "--target", "esnext", "--module", "esnext",
-        "--moduleResolution", "bundler", "--types", "bun", ...["getAccount.ts", "patchInvoice.ts", "addNote.ts", "createNote.ts", "updateOrder.ts", "updateTag.ts", "updateCart.ts", "listEvents.ts", "getViewsAjax.ts", "getEvent.ts", "listProducts.ts", "listTags.ts", "listLines.ts", "listIt.ts", "listIcons.ts", "getDetail.ts", "listMenu.ts", "getViewsAjaxRows.ts", "listViewRows.ts"].map((f) => join(work, "cli", "src", "operations", f))],
+        "--moduleResolution", "bundler", "--types", "bun", ...["getAccount.ts", "patchInvoice.ts", "addNote.ts", "createNote.ts", "updateOrder.ts", "updateTag.ts", "updateCart.ts", "listEvents.ts", "getViewsAjax.ts", "getEvent.ts", "listProducts.ts", "listTags.ts", "listLines.ts", "listLabelled.ts", "listIt.ts", "listIcons.ts", "getDetail.ts", "listMenu.ts", "getViewsAjaxRows.ts", "listViewRows.ts"].map((f) => join(work, "cli", "src", "operations", f))],
       { cwd: GENERATOR_ROOT, stdout: "pipe", stderr: "pipe" },
     );
     expect(tsc.stdout.toString() + tsc.stderr.toString()).toBe("");

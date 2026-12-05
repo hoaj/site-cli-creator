@@ -202,7 +202,9 @@ function fieldsOf(root: HtmlNode, used: Set<string>, ownAttrs: boolean, sk: Skel
     const brTodo = !brs.length || lines ? "" : node.many
       ? " /* TODO: a <br> inside: if it separates values, make this an { each, in, fields } list whose item field is { css: \":scope\", lines: true }, and its response z.array(z.object({ ...: z.array(z.string()) })) */"
       : " /* TODO: a <br> inside: if it separates values (not a label), { css, lines: true } keeps them apart, with z.array(z.string()).nullable() */";
-    if (node.text && lines) fields.push({ name: uniqueName(base, used), source: `{ css: ${css}, lines: true }`, zod: "z.array(z.string()).nullable()" });
+    // The outline holds no text, so it cannot tell a label line ("Label:<br>a<br>b") from a value: the runtime returns it as one.
+    // The TODO follows the closing brace, outside the selector's own comment.
+    if (node.text && lines) fields.push({ name: uniqueName(base, used), source: `{ css: ${css}, lines: true } /* TODO: if its first line is a label (not a value), drop it in the command */`, zod: "z.array(z.string()).nullable()" });
     else if (node.text) fields.push({ name: uniqueName(base, used), source: (node.many ? `{ css: ${css}${all} }` : css) + brTodo, zod: valueZod });
     for (const a of node.attrs ?? []) {
       if (!isValueAttr(a)) continue;
