@@ -7,8 +7,8 @@ import { defineCommand } from "../src/runtime/command";
 import { ContractError } from "../src/runtime/envelope";
 import { defineOperation } from "../src/runtime/operation";
 import { assertOutputSchema, outputJsonSchema } from "../src/runtime/output";
-import { saveSession } from "../src/runtime/session";
-import { callTool, errorOf as err, fakeFetch, json, loginSite, makeApp, makeDeps, makeSite, quiet, renameItem, tempHome, textOf, type Recorded } from "./helpers";
+import { loadSession, saveSession, stateDir } from "../src/runtime/session";
+import { callTool, errorOf as err, fakeFetch, getCustomer, getItem, json, loginSite, makeApp, makeDeps, makeSite, quiet, renameItem, tempHome, textOf, type Recorded } from "./helpers";
 
 let home: ReturnType<typeof tempHome>;
 beforeEach(() => (home = tempHome()));
@@ -311,6 +311,111 @@ describe("a write not sent again keeps WRITE_NOT_RESENT whatever fails after it 
     const plain = await run(["--confirm", "item", "rename"], appOf([rename], () => toLoginHost(), [renameItem], loginSite()).app);
     expect(err(plain.output).writeNotResent).toBe(true);
     expect(err(plain.output).signInRenewed).toBeUndefined();
+  });
+
+  // A site hook sends a write through its ctx.call (a Client of its own) and catches what it ends with (#200).
+  const hookSending = () =>
+    loginSite({
+      login: {
+        ...loginSite().login!,
+        postLogin: async (ctx) => {
+          try {
+            await ctx.call(renameItem, { id: "I1", name: "A" });
+          } catch {}
+          return { customerId: "C-1" };
+        },
+      },
+    });
+  const onlyItsWrite = (answer: () => Response) => (req: Recorded) => (req.method === "PATCH" ? answer() : json({ id: "I1" }));
+  const reading = (output: z.ZodType) => defineCommand({ name: "item show", summary: "x", args: z.object({}), uses: [getItem], output, run: async (_a, { call }) => call(getItem, { id: "I1" }) });
+  const hookApp = (answer: () => Response, commands: ReturnType<typeof defineCommand>[] = [reading(z.object({ id: z.string() }))]) => {
+    const f = fakeFetch(onlyItsWrite(answer));
+    return { f, app: makeApp(hookSending(), makeDeps(f.fetch, home.dir, [{ authorization: "Bearer t" }]).deps, { commands, operations: [getItem, renameItem] }) };
+  };
+
+  test("a postLogin that catches its own write's not-resent failure still ends the Task with it, before the Task sends anything (#200)", async () => {
+    const { f, app } = hookApp(toLoginHost);
+    const r = await run(["item", "show"], app);
+    expect(r.code).toBe(4);
+    expect(err(r.output).kind).toBe("session");
+    expect(err(r.output).writeNotResent).toBe(true);
+    expect(err(r.output).next).toStartWith(NOT_RESENT);
+    expect(f.calls.map((c) => c.method)).toEqual(["PATCH"]);
+  });
+
+  test("the login built-in: the same, on the CLI and the MCP login tool (#200)", async () => {
+    const cli = await run(["login"], hookApp(toLoginHost).app);
+    expect(cli.code).toBe(4);
+    expect(err(cli.output).writeNotResent).toBe(true);
+    expect(err(cli.output).next).toStartWith(NOT_RESENT);
+    const m: any = await callTool(mcpServer(hookApp(toLoginHost).app), "login", {});
+    expect(m.isError).toBe(true);
+    expect(textOf(m).error.writeNotResent).toBe(true);
+    expect(textOf(m).error.next).toStartWith(NOT_RESENT);
+  });
+
+  test("a write postLogin sent and the site answered with success marks whatever the Task then fails with (#200)", async () => {
+    const r = await run(["item", "show"], hookApp(() => json({ ok: true }), [reading(z.object({ id: z.number() }))]).app);
+    expect(err(r.output).kind).toBe("drift");
+    expect(err(r.output).writeSent).toBe(true);
+    expect(err(r.output).next).toStartWith(PREFIX);
+  });
+
+  test("what a postLogin returned after catching it is still saved, so the next Task does not run the hook and its write again (#200 review)", async () => {
+    const { f, app } = hookApp(toLoginHost);
+    const login = await run(["login"], app);
+    expect(login.code).toBe(4);
+    expect(err(login.output).writeNotResent).toBe(true);
+    expect(loadSession(stateDir(app.site, { SITE_CLI_HOME: home.dir }))!.ids).toEqual({ customerId: "C-1" });
+    const task = await run(["item", "show"], app);
+    expect(task.code).toBe(0);
+    expect(f.calls.map((c) => c.method)).toEqual(["PATCH", "GET"]);
+  });
+
+  // The hook catches the not-resent failure and then fails in some other way: still marked, on every step that runs it.
+  const catchingThenThrowing = () =>
+    loginSite({
+      login: {
+        ...loginSite().login!,
+        postLogin: async (ctx) => {
+          try {
+            await ctx.call(renameItem, { id: "I1", name: "A" });
+          } catch {}
+          throw new Error("no customer id");
+        },
+      },
+    });
+  const throwingApp = (answer: () => Response = toLoginHost, handler: (req: Recorded) => Response = onlyItsWrite(answer)) =>
+    makeApp(catchingThenThrowing(), makeDeps(fakeFetch(handler).fetch, home.dir, [{ authorization: "Bearer t" }]).deps, {
+      commands: [reading(z.object({ id: z.string() }))],
+      operations: [getCustomer, getItem, renameItem],
+    });
+
+  test("a postLogin that catches it and then throws something else is still marked writeNotResent: login, the login tool, check and a Task (#200 review)", async () => {
+    for (const argv of [["login"], ["check"], ["item", "show"]]) {
+      const r = await run(argv, throwingApp());
+      expect(err(r.output).kind).toBe("bug");
+      expect(err(r.output).writeNotResent).toBe(true);
+      expect(err(r.output).next).toStartWith(NOT_RESENT);
+    }
+    const login: any = await callTool(mcpServer(throwingApp()), "login", {});
+    // The check tool signs in again (headless, postLogin included) only for a saved sign-in the site refuses.
+    saveSession(stateDir(loginSite(), { SITE_CLI_HOME: home.dir }), { headers: { authorization: "Bearer old" }, ids: { customerId: "C-1" } });
+    const expired = (req: Recorded) => (req.method === "PATCH" ? toLoginHost() : json({}, 401));
+    const check: any = await callTool(mcpServer(throwingApp(toLoginHost, expired)), "check", {});
+    for (const m of [login, check]) {
+      expect(m.isError).toBe(true);
+      expect(textOf(m).error.kind).toBe("bug");
+      expect(textOf(m).error.writeNotResent).toBe(true);
+      expect(textOf(m).error.next).toStartWith(NOT_RESENT);
+    }
+  });
+
+  test("a write postLogin sent and the site answered with success marks what login then fails with (#200 review)", async () => {
+    const r = await run(["login"], throwingApp(() => json({ ok: true })));
+    expect(err(r.output).kind).toBe("bug");
+    expect(err(r.output).writeSent).toBe(true);
+    expect(err(r.output).next).toStartWith(PREFIX);
   });
 });
 

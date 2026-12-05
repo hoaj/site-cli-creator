@@ -85,33 +85,41 @@ export async function runTask(client: Client, command: Command, args: unknown, a
   // First of all: no sign-in, account step or request for a command whose output schema is broken.
   assertOutputSchema(command);
   const { site, deps } = client;
-  if (site.auth === "login") await client.ensureSession();
-  const chosen = await client.resolveAccount(account);
-  deps.note(`${command.name}: ${command.uses.map((o) => o.name).join(" → ") || "no Operations"}`);
   try {
-    // A refusal the command caught (a fallback) still ends it: the user does that step on the site.
+    // In the try: a site hook run here (postLogin, accounts) may already have sent a write (#200).
+    if (site.auth === "login") await client.ensureSession();
+    const chosen = await client.resolveAccount(account);
+    deps.note(`${command.name}: ${command.uses.map((o) => o.name).join(" → ") || "no Operations"}`);
+    // A refusal the command caught (a fallback) still ends it: the user does that step on the site. So does a write not
+    // sent again (#194): the user checks on the site first. It ends with what refuseResend threw (its session failure, or
+    // a bug renewing the sign-in there), marked writeNotResent below.
     const result = await client.withRefusals(() => command.run(args as never, {
       call: client.call,
       session: { get ids() { return client.peek()?.ids ?? {}; } },
       account: chosen,
       note: deps.note,
     }));
-    // So does a write not sent again (#194): the user checks on the site first. It ends with what refuseResend threw (its
-    // session failure, or a bug renewing the sign-in there), marked writeNotResent below.
-    if (client.writeNotResent) throw client.notResent;
     const value = result ?? null;
     // An undefined result the schema accepts is fine; otherwise what prints (null) is what is checked.
     const skip = result === undefined && command.output?.safeParse(undefined).success === true;
     if (!skip) checkOutput(site, command, value);
     return new Checked(value, command.output !== undefined && !skip);
   } catch (e) {
-    // Whatever fails after a write the site answered with success (a later call, the mapping, a bug) must not read as a failed
-    // write, nor anything after a write that was not sent again (renewing the sign-in there included) as one that never ran.
-    if ((client.writeSent || client.writeNotResent) && !(e instanceof DryRun)) {
-      throw new AfterWrite(e, { ...(client.writeSent && { writeSent: true }), ...(client.writeNotResent && { writeNotResent: true }) });
-    }
-    throw e;
+    throw afterWrite(client, e);
   }
+}
+
+/**
+ * What `client`'s run threw, wrapped in `AfterWrite` when it had sent a write: whatever fails after a write the site answered
+ * with success (a later call, the mapping, a bug) must not read as a failed write, nor anything after a write that was not
+ * sent again (renewing the sign-in there included) as one that never ran. runTask, and the built-ins whose site hooks may
+ * send one (login, check: the CLI and the MCP tools, #200).
+ */
+export function afterWrite(client: Client, e: unknown): unknown {
+  if ((client.writeSent || client.writeNotResent) && !(e instanceof DryRun) && !(e instanceof AfterWrite)) {
+    return new AfterWrite(e, { ...(client.writeSent && { writeSent: true }), ...(client.writeNotResent && { writeNotResent: true }) });
+  }
+  return e;
 }
 
 /** What a run that threw prints: the dry run, the classified Failure's envelope, or a bug. */

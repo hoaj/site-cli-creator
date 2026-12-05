@@ -100,12 +100,18 @@ export type ClientOptions = {
    * arguments instead of CLI flags.
    */
   surface?: Surface;
-  /** The refusals site.never made, shared with the Clients siteCtx makes for hooks (internal). */
-  refusals?: Refusals;
+  /** This run's log, shared with the Clients siteCtx makes for hooks (internal). */
+  log?: RunLog;
 };
 
 /** How many requests site.never refused in this run, and the last one: a hook that catches one still fails with it. */
 type Refusals = { count: number; last?: NeverSent };
+
+/**
+ * What one run's Client and the Clients siteCtx makes for its hooks share, so a hook's request counts as the run's own:
+ * site.never's refusals, and the writes (`writeSent`, `writeNotResent`, `notResent`: see Client).
+ */
+type RunLog = { refusals: Refusals; writeSent: boolean; writeNotResent: boolean; notResent?: unknown };
 
 export type Request = { method: string; url: string; headers: Record<string, string>; body?: string };
 /**
@@ -256,11 +262,13 @@ export class Client {
   private persisted: boolean;
   /** The account list fetched in this run, labels included. Only the ids are saved (SPEC §7). */
   private fetchedAccounts?: Account[];
+  private readonly log: RunLog;
   private readonly refusals: Refusals;
 
   constructor(site: Site, deps: Deps, options: ClientOptions = {}) {
     this.site = site;
-    this.refusals = options.refusals ?? { count: 0 };
+    this.log = options.log ?? { refusals: { count: 0 }, writeSent: false, writeNotResent: false };
+    this.refusals = this.log.refusals;
     // Every request this Client makes goes through one site.never guard: Operations (each redirect
     // hop of fetchFollowing), the hooks' ctx.fetch and login.refresh.renew's plain fetch.
     const note = (e: NeverSent) => this.noteRefusal(e);
@@ -305,10 +313,13 @@ export class Client {
 
   /**
    * Runs a site hook or a command's run: a request site.never refused while it ran fails it, even
-   * when the code caught that refusal (a fallback must never hide what the user has to do).
+   * when the code caught that refusal (a fallback must never hide what the user has to do). So does
+   * a write not sent again while it ran, when it returns: it ends with what refuseResend threw (#194, #200),
+   * at once, or with `kept` (a site hook) only when the caller has saved what the hook returned (`endIfNotResent`).
    */
-  async withRefusals<T>(run: () => Promise<T>): Promise<T> {
+  async withRefusals<T>(run: () => Promise<T>, kept = false): Promise<T> {
     const before = this.refusals.count;
+    const notResent = this.log.notResent;
     let out: T;
     try {
       out = await run();
@@ -316,12 +327,21 @@ export class Client {
       throw this.refusals.count > before ? this.refusals.last! : e;
     }
     if (this.refusals.count > before) throw this.refusals.last!;
+    if (!kept) this.endIfNotResent(notResent);
     return out;
+  }
+
+  /**
+   * After a site hook whose write was not sent again while it ran (`mark`: notResent before it ran): ends its step with
+   * what refuseResend threw. Its result is saved first, since running the hook again would send that write again (#200).
+   */
+  private endIfNotResent(mark: unknown): void {
+    if (this.log.notResent !== mark) throw this.log.notResent;
   }
 
   /** A context for site hooks. `live`: calls go through this client (with reauth); otherwise through a fixed session. */
   siteCtx(session: Session, live: boolean, base?: Fetch): SiteCtx {
-    const caller = live ? this : new Client(this.site, this.deps, { session, reauth: false, confirm: true, refusals: this.refusals });
+    const caller = live ? this : new Client(this.site, this.deps, { session, reauth: false, confirm: true, log: this.log });
     // ctx.cookies(): what this hook's ctx.fetch answers set, over Chrome's jar under transport
     // "browser" (asked only when the hook uses the Operations' fetch, never for renew's plain one).
     const set = new Map<string, string>();
@@ -365,9 +385,10 @@ export class Client {
     const { headers } = signedIn;
     const draft: Session = { headers, ids: {}, ...(signedIn.refresh && { refresh: signedIn.refresh }), savedAt: new Date().toISOString() };
     let raw: Record<string, unknown> | undefined;
+    const mark = this.log.notResent;
     try {
       const postLogin = this.site.login?.postLogin;
-      raw = postLogin ? await this.withRefusals(() => postLogin(this.siteCtx(draft, false))) : {};
+      raw = postLogin ? await this.withRefusals(() => postLogin(this.siteCtx(draft, false)), true) : {};
     } finally {
       await this.deps.release?.();
     }
@@ -383,6 +404,7 @@ export class Client {
     this.persisted = true;
     this.fresh = true;
     this.signedInHere = true;
+    this.endIfNotResent(mark);
     return this.session;
   }
 
@@ -575,10 +597,12 @@ export class Client {
     // transport "browser": a fresh tab, so ctx.cookies() is what the site sets now, not the old jar.
     await this.deps.release?.();
     const empty: Session = { headers: {}, ids: {}, savedAt: new Date().toISOString() };
-    const r = await this.withRefusals(() => this.site.bootstrap!(this.siteCtx(empty, false)));
+    const mark = this.log.notResent;
+    const r = await this.withRefusals(() => this.site.bootstrap!(this.siteCtx(empty, false)), true);
     this.session = saveSession(this.dir, { headers: r.headers ?? {}, ids: r.ids ?? {} });
     this.persisted = true;
     this.fresh = true;
+    this.endIfNotResent(mark);
     return this.session;
   }
 
@@ -692,7 +716,7 @@ export class Client {
     if (res.end?.kind === "blocked") throw this.blockedFailure(op, res.end.by);
     if (this.isAuthFailure(op, res)) throw this.authFailure(op, res);
     // Set before classify, whose Contract check may still fail.
-    if (op.effect === "write" && answeredWithSuccess(op, res)) this.writeSent = true;
+    if (op.effect === "write" && answeredWithSuccess(op, res)) this.log.writeSent = true;
     return this.classify(op, res);
   }) as Call;
 
@@ -701,7 +725,7 @@ export class Client {
     const how = why === "ran" ? "a sign-in error (UNAUTHENTICATED) after the write ran" : signInAnswer(res);
     // Before renewing: whatever fails from here on (renew's own request refused by site.never, a lock or save error)
     // still says the write may have taken effect (runTask marks the envelope writeNotResent).
-    this.writeNotResent = true;
+    this.log.writeNotResent = true;
     // The write is not sent again, but the sign-in is still renewed where reauthenticate() would (login.refresh, plain
     // fetch, no Chrome), so the next run is signed in. Nothing proves the renewal took, so `next` keeps the login step
     // for a run that ends this way again. A site.never refusal of renew's own request is the bug it is everywhere.
@@ -710,17 +734,17 @@ export class Client {
       renewed = !this.fresh && (await this.renew());
     } catch (e) {
       // Kept for runTask too: a command that catches what renewing threw still ends with it (#194).
-      this.notResent = e;
+      this.log.notResent = e;
       throw e;
     }
     // Its own `next`: the generic session one ("run login, then rerun the command") could duplicate the write.
     // Kept for runTask: a command that catches it and returns still ends with it (#194).
-    this.notResent = new Failure("session", `${op.name}: the site answered with ${how}. The write may have taken effect, and it was not sent again: check on the site before running it again.`, {
+    this.log.notResent = new Failure("session", `${op.name}: the site answered with ${how}. The write may have taken effect, and it was not sent again: check on the site before running it again.`, {
       writeNotResent: true,
       ...(renewed && { signInRenewed: true }),
       next: notResentNext(renewed, signInStep(this.site.skill, this.surface)),
     });
-    throw this.notResent;
+    throw this.log.notResent;
   }
 
   /** A refusal that is still one after everything reauthenticate() may try. */
@@ -738,14 +762,17 @@ export class Client {
     return this.drift(op, "auth", "", res.end ? "redirect" : String(res.status), `the site refused the request (HTTP ${res.status}) after ${after}`);
   }
 
-  /** A write Operation was sent and the site answered with success (runTask: any failure after it must say so). */
-  writeSent = false;
+  /**
+   * A write Operation was sent and the site answered with success (runTask: any failure after it must say so). In this
+   * run, a site hook's ctx.call included (RunLog), as for the two below.
+   */
+  get writeSent(): boolean { return this.log.writeSent; }
 
   /** A write Operation got a sign-in page and was not sent again (runTask: any failure after it must say so). */
-  writeNotResent = false;
+  get writeNotResent(): boolean { return this.log.writeNotResent; }
 
   /** What refuseResend threw for that write (the last one): its session failure, or what renewing the sign-in there threw. */
-  notResent: unknown;
+  get notResent(): unknown { return this.log.notResent; }
 
   /**
    * With a never list: the request this Operation sends with these variables (built once, the
@@ -773,7 +800,8 @@ export class Client {
     if (this.fetchedAccounts) return this.fetchedAccounts;
     if (!refresh && s.accounts) return s.accounts.map((a) => ({ id: String(a.id) }));
     const accounts = this.site.accounts;
-    const raw = await this.withRefusals(() => accounts(this.siteCtx(s, true)));
+    const mark = this.log.notResent;
+    const raw = await this.withRefusals(() => accounts(this.siteCtx(s, true)), true);
     const list: Account[] = raw.map((a) => (typeof a === "string" ? { id: a } : { id: String(a.id), ...(a.label ? { label: String(a.label) } : {}) }));
     this.fetchedAccounts = list;
     // The accounts go onto session.json as it is now when it is the same login: another run may have
@@ -785,6 +813,7 @@ export class Client {
     // Saved only where a session is saved anyway (login, bootstrap): an auth "none" skill without
     // bootstrap keeps nothing on disk, so a stale list can never lock it.
     this.session = this.persisted && this.savesSession() ? saveSession(this.dir, next) : next;
+    this.endIfNotResent(mark);
     return list;
   }
 

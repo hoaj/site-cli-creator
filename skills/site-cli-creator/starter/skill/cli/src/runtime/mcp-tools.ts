@@ -13,7 +13,7 @@ import { outputJsonSchema } from "./output";
 import type { Session } from "./session";
 import type { SessionCheck } from "./setup";
 import type { Site } from "./site";
-import { assertOutputSchemas, Checked, defaultDeps, failed, ok, runTask, signedIn, type App } from "./task";
+import { afterWrite, assertOutputSchemas, Checked, defaultDeps, failed, ok, runTask, signedIn, type App } from "./task";
 
 const CHECK_SUMMARY = "Call every read Operation live and validate it against its Contract, to tell whether the site changed";
 
@@ -155,7 +155,11 @@ export function mcpTools(app: App, options: McpOptions = {}): { info: ServerInfo
       if (options.remote && op !== undefined && findOperation(app.operations, op).effect === "write") {
         throw input("checking a write needs Chrome, which a remote server does not have; check reads only");
       }
-      return check(new Client(site, deps, { surface: "mcp" }), app.operations, { op, writes: !!writes, account }, app.checkWrites);
+      const client = new Client(site, deps, { surface: "mcp" });
+      // A site hook (its sign-in or bootstrap) may have sent a write, as a Task may (#200).
+      return check(client, app.operations, { op, writes: !!writes, account }, app.checkWrites).catch((e) => {
+        throw afterWrite(client, e);
+      });
     },
   }));
   // The report (paths, Chrome, gh) describes the server's host, which a remote client cannot act on.
@@ -191,9 +195,10 @@ function signInTool(site: Site, deps: Deps, waitMs: number) {
       if (!session) throw new Failure("session", `Sign-in to ${site.origin} did not complete in the Chrome window.`, { next: "Ask the user whether they want to try again; if so, call login again and have them finish signing in in the Chrome window." });
       return signedIn(client, session);
     }, (e) => {
-      // The login tool's own failure (no Chrome, a profile in use): pointing back at login would loop.
-      if (e instanceof Failure && e.kind === "session") throw new Failure("session", e.message, { ...e.details, next: "Tell the user what the message says; once they have fixed it, call login again." });
-      throw e;
+      // The login tool's own failure (no Chrome, a profile in use): pointing back at login would loop. A postLogin write
+      // not sent again keeps its own next: calling login again would send it again (#200).
+      if (e instanceof Failure && e.kind === "session" && !e.details.writeNotResent) e = new Failure("session", e.message, { ...e.details, next: "Tell the user what the message says; once they have fixed it, call login again." });
+      throw afterWrite(client, e);
     });
   };
   const run = async () => {
