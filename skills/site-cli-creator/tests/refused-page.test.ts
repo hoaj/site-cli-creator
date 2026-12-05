@@ -42,6 +42,17 @@ describe("pageAnswer", () => {
     const cookies = ["a=1; Path=/", "b=2; Path=/"].map((value) => ({ name: "set-cookie", value }));
     expect(pageAnswer(503, cookies, undefined)).toEqual({ status: 503 });
   });
+
+  test("a header Headers rejects (a value outside Latin-1, a control character, an invalid name) is skipped, not the page load (#161)", () => {
+    const rejected = [
+      { name: "x-note", value: "✓" },
+      { name: "x-line", value: "a\nb" },
+      { name: "bad name", value: "v" },
+    ];
+    expect(pageAnswer(403, [...rejected, { name: "cf-mitigated", value: "challenge" }], undefined)).toEqual({ status: 403, blocked: "cloudflare" });
+    expect(pageAnswer(503, rejected, undefined)).toEqual({ status: 503 });
+    expect(pageAnswer(200, [...rejected, ...HTML], SHELL_PAGE)).toEqual({ status: 200, noData: true });
+  });
 });
 
 describe("LoadLog.refusal", () => {

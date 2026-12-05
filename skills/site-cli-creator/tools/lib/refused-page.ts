@@ -25,11 +25,16 @@ export type Refusal = PageAnswer & { earlierData?: true };
 /**
  * A page load's answer. The bot protection is told as the CLI tells one (blockSignal); only the status, the
  * vendor's name and whether the HTML holds data are kept. Headers go in one line at a time: a response's
- * Set-Cookie lines joined into one value (Playwright's allHeaders) are no valid header value.
+ * Set-Cookie lines joined into one value (Playwright's allHeaders) are no valid header value. A line Headers
+ * rejects (a value outside Latin-1, an invalid name) is skipped, so the page load is still read (#161).
  */
 export function pageAnswer(status: number, headerLines: { name: string; value: string }[], body: string | undefined): PageAnswer {
   const headers = new Headers();
-  for (const { name, value } of headerLines) headers.append(name, value);
+  for (const { name, value } of headerLines) {
+    try {
+      headers.append(name, value);
+    } catch {}
+  }
   const blocked = blockSignal(status, headers, body === undefined ? undefined : parsedBody(body));
   if (blocked) return { status, blocked };
   const shape = bodyShape(body, headers.get("content-type"));
