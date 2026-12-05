@@ -11,7 +11,7 @@
 // | login: sessionProbe not 2xx (5xx/429 aside), once a run before the first call | sign in again before sending |
 // | login: sign-in doesn't complete                        | session                              |
 // | none: 401/403                                          | rerun bootstrap, retry; still → drift auth |
-// | none: a GraphQL write that ran with UNAUTHENTICATED   | drift auth, not sent again (no login step) |
+// | a GraphQL write that ran (root data) with UNAUTHENTICATED | drift auth, not sent again, no renew (no login step) |
 // | 404/405                                                | drift http (code = status)           |
 // | GraphQL validation error                               | drift graphql                        |
 // | 400/422 or GraphQL input error                         | drift input-rejected                 |
@@ -24,7 +24,7 @@
 // the table holds as it is.
 import { existsSync } from "node:fs";
 import type { Call } from "./command";
-import { ContractError, DryRun, Failure, ProfileUnavailable, notResentNext, ranNext, signInStep, type Account, type DiffEntry, type Surface } from "./envelope";
+import { ContractError, DryRun, Failure, ProfileUnavailable, notResentNext, signInStep, type Account, type DiffEntry, type Surface } from "./envelope";
 import { blockHost, blockSignal } from "./bot-wall";
 import { decodeBody, parsedBody, readBody } from "./decode-body";
 import { gqlCode, gqlErrors, gqlMessage, gqlPath, gqlServerError, hasRootData, INPUT_CODES, isValidation, unauthenticated } from "./graphql-answer";
@@ -249,6 +249,8 @@ export class Client {
   fresh = false;
   /** True once this run asked login.sessionProbe whether the saved session is still signed in. */
   private probed = false;
+  /** True once login.sessionProbe answered 2xx in this run: the Session it sent is current (#154 review). */
+  private probeSignedIn = false;
   /** True once this run tried login.refresh.renew: a further refusal goes to Chrome. */
   private renewTried = false;
   /** The bot protection that refused renew's request: reported if no Chrome sign-in gets past it. */
@@ -660,7 +662,10 @@ export class Client {
       return undefined; // network trouble: the Operation itself reports it
     }
     if (res.end?.kind === "blocked") return undefined; // a bot wall, not a sign-out: the Operation reports it
-    if (res.status >= 200 && res.status < 300 && !res.end) return undefined;
+    if (res.status >= 200 && res.status < 300 && !res.end) {
+      this.probeSignedIn = true;
+      return undefined;
+    }
     if (res.status >= 500 || res.status === 429) return undefined; // the site is struggling, not signed out
     return "signed-out";
   }
@@ -748,12 +753,24 @@ export class Client {
     if (why === "ran" && answeredWithSuccess(op, res)) this.log.writeSent = true;
     // Its root field proves it ran, whatever the status: every envelope from here on says so without a hedge (#156).
     if (why === "ran") this.log.writeRan = true;
+    // A write that ran was answered with this Session, but that proves the site took it only once this run has shown the
+    // Session current: it signed in, renewed or bootstrapped, login.sessionProbe answered 2xx, or the site answered an earlier
+    // Operation with it. A server that takes an expired token as no sign-in (a guest) still runs a guest-capable mutation and
+    // refuses only the field that needs the user, so before that the Session is treated as one that may have expired (#154 review).
+    const stale = why === "signed-out" || !(this.fresh || this.renewed || this.probeSignedIn || this.log.answered);
     // The write is not sent again, but the sign-in is still renewed where reauthenticate() would (login.refresh, plain
-    // fetch, no Chrome), so the next run is signed in. Nothing proves the renewal took, so `next` keeps the login step
-    // for a run that ends this way again. A site.never refusal of renew's own request is the bug it is everywhere.
-    let renewed: boolean;
+    // fetch, no Chrome), so the next run is signed in; on auth "none" the bootstrap is rerun. Nothing proves the renewal
+    // took, so `next` keeps the login step for a run that ends this way again. A site.never refusal of renew's own request
+    // is the bug it is everywhere. A proven Session is left alone: renewing it would only rotate the refresh token (#154).
+    let renewed = false;
+    let rebooted = false;
     try {
-      renewed = !this.fresh && (await this.renew());
+      if (stale && !this.fresh && this.site.auth === "login") renewed = await this.renew();
+      if (stale && !this.fresh && this.site.auth === "none" && this.site.bootstrap && this.reauth === true) {
+        this.deps.note("rerunning bootstrap");
+        await this.bootstrap();
+        rebooted = true;
+      }
     } catch (e) {
       // Kept for runTask too: a command that catches what renewing threw still ends with it (#194).
       this.log.notResent = e;
@@ -769,12 +786,28 @@ export class Client {
     const message = why === "ran"
       ? `${op.name}: the write ran, and the site also answered with ${how}. It was not sent again, and running it again would repeat it.${dropped}`
       : `${op.name}: the site answered with ${how}. The write may have taken effect, and it was not sent again: check on the site before running it again.`;
-    const signIn = signInStep(this.site.skill, this.surface);
-    // An auth "none" skill has no login and never ends as session (SPEC §7), and only a write that ran gets here. Its root
-    // field shows the site took the request without a sign-in, so a field that now asks for one is the site changing away
-    // from the Contract: drift auth, with the drift `next` and no login step (#153). Bootstrap is not rerun for it.
-    this.log.notResent = this.site.auth === "none"
-      ? new Failure("drift", `${message} This skill uses the site without signing in, so the site has changed.`, {
+    // A write that ran with a proven Session is no lost sign-in: its root field shows the site took the request with what
+    // the skill sends (this Session, or no sign-in on auth "none", which never ends as session, SPEC §7). A field that asks
+    // for a sign-in all the same is the site changing away from the Contract (a field-level permission): drift auth, with the
+    // drift `next`, no login step, and the Session left as it is, so no run reports it as a lost sign-in (#153, #154). With
+    // a Session not yet proven, a login skill ends as session (renewed above), with the ran `next` (envelope.ts, ranNext). On
+    // auth "none", a bootstrap rerun above means what it fetched (a guest token) had likely expired: no Drift, and never
+    // session there (SPEC §7), so network with its own `next` and no Fingerprint.
+    const took = this.site.auth === "none" ? "This skill uses the site without signing in" : "The site took the sign-in for the write itself";
+    this.log.notResent = why === "ran" && rebooted
+      ? new Failure("network", `${message} What this skill's bootstrap fetched had likely expired, so bootstrap has been rerun.`, {
+          writeNotResent: true,
+          writeRan: true,
+          next: "What the skill's bootstrap fetched (such as a guest token) had likely expired and has been fetched again, so a later run (command or tool call) can go on.",
+        })
+      : why === "ran" && stale && this.site.auth === "login"
+      ? new Failure("session", `${message} Nothing in this run had shown the saved sign-in to be current, and a site that takes an expired sign-in as none still runs such a write, so the sign-in is treated as expired.`, {
+          writeNotResent: true,
+          writeRan: true,
+          ...(renewed && { signInRenewed: true }),
+        })
+      : why === "ran"
+      ? new Failure("drift", `${message} ${took}, so the site has changed.`, {
           fingerprint: driftFingerprint(this.site, op.name, "auth", "", "UNAUTHENTICATED"),
           diff: [],
           writeNotResent: true,
@@ -782,9 +815,8 @@ export class Client {
         })
       : new Failure("session", message, {
           writeNotResent: true,
-          ...(why === "ran" && { writeRan: true }),
           ...(renewed && { signInRenewed: true }),
-          next: why === "ran" ? ranNext(renewed, signIn) : notResentNext(renewed, signIn),
+          next: notResentNext(renewed, signInStep(this.site.skill, this.surface)),
         });
     // From here on, `answered` means an answer after this write and its renewal: remote mode marks the renewed Session
     // valid only then (#199). An answer before it (or to renew's own ctx.call) proves nothing about the renewed one.
@@ -823,7 +855,7 @@ export class Client {
   get otherWriteSent(): boolean { return this.log.otherWriteSent === true; }
   get otherWriteNotResent(): boolean { return this.log.otherWriteNotResent === true; }
 
-  /** What refuseResend threw for that write (the last one): its session failure, or what renewing the sign-in there threw. */
+  /** What refuseResend threw for that write (the last one): its session or drift failure, or what renewing the sign-in there threw. */
   get notResent(): unknown { return this.log.notResent; }
 
   /**

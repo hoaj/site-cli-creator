@@ -436,28 +436,117 @@ describe("auth login", () => {
 
     const ranButUnauthenticated = () => json({ data: { renameCustomer: { id: "C-1", owner: null } }, errors: [unauthenticated] });
 
-    test("root data plus an UNAUTHENTICATED field error: one request, no sign-in, kind session saying the write ran", async () => {
-      saved();
-      const { fetch, calls } = fakeFetch(ranButUnauthenticated);
-      const { deps, loginCalls } = makeDeps(fetch, home.dir, [{ authorization: "Bearer new" }]);
-      const c = client(loginSite(), deps, true);
-      const f = await failure(c.call(renameCustomer, { id: "C-1" }));
-      expect(f.kind).toBe("session");
-      expect(f.message).toContain("not sent again");
-      expect(f.details.writeRan).toBe(true);
-      // The root field proves it ran: no hedge, and nothing that invites running it again (#156).
-      expect(envNext(f)).toStartWith("Tell the user the write ran on the site and was not sent again. Do not run it again");
-      for (const text of [f.message, envNext(f)]) {
-        expect(text).not.toContain("may");
-        expect(text).not.toContain("run it again.");
-        expect(text).not.toContain("then run it again");
+    // An earlier Operation of the run answered with this Session: it is current, so the field's refusal is no lost sign-in.
+    const readFirst = (r: { body: any }) => (r.body?.operationName === "getCustomer" ? json({ data: { getCustomer: { id: "C-1", name: "n" } } }) : ranButUnauthenticated());
+    const readThenWrite = async (c: Client) => {
+      await c.call(getCustomer, { customerId: "C-1" });
+      return failure(c.call(renameCustomer, { id: "C-1" }));
+    };
+
+    test("root data plus an UNAUTHENTICATED field error, the Session proven by an earlier answer of the run: one request, no sign-in, drift auth saying the write ran, on every run (#154)", async () => {
+      // The site took the sign-in for the write itself: a field-level refusal is no lost sign-in, so no run asks for login.
+      for (let runs = 0; runs < 2; runs++) {
+        saved();
+        const { fetch, calls } = fakeFetch(readFirst);
+        const { deps, loginCalls } = makeDeps(fetch, home.dir, [{ authorization: "Bearer new" }]);
+        const c = client(loginSite(), deps, true);
+        const f = await readThenWrite(c);
+        expect(f.kind).toBe("drift");
+        expect(f.fingerprint).toBe("acme:shop:renameCustomer:auth::UNAUTHENTICATED");
+        expect(f.message).toContain("not sent again");
+        expect(f.details.writeRan).toBe(true);
+        expect(f.details.next).toBeUndefined();
+        for (const surface of ["cli", "mcp"] as const) {
+          const e = errorEnvelope(f, loginSite(), surface).error;
+          // The root field proves it ran: no hedge, and nothing that invites running it again (#156).
+          expect(e.next).toStartWith("Tell the user the write ran on the site and was not sent again. Do not run it again");
+          expect(`${e.message} ${e.next}`).not.toMatch(/login|sign in again/);
+          for (const text of [e.message, e.next]) {
+            expect(text).not.toContain("may");
+            expect(text).not.toContain("run it again.");
+            expect(text).not.toContain("then run it again");
+          }
+        }
+        expect(calls.filter((r) => r.body?.operationName === "renameCustomer")).toHaveLength(1);
+        expect(loginCalls).toEqual([]);
+        // A 2xx with a non-null root field is a write answered with success (#155).
+        expect(c.writeSent).toBe(true);
+        expect(c.writeNotResent).toBe(true);
+        expect(loadSession(home.dir)!.headers.authorization).toBe("Bearer old");
       }
-      expect(f.details.next).toContain("`shop login`");
-      expect(calls).toHaveLength(1);
+    });
+
+    test("a Session login.sessionProbe answered 2xx in this run is proven too: drift auth, nothing renewed, no sign-in (#154 review)", async () => {
+      saveSession(home.dir, { headers: { authorization: "Bearer old" }, ids: { customerId: "C-1" }, refresh: { token: "r1" } });
+      const { fetch, calls } = fakeFetch((r) => (r.url.endsWith("/api/me") ? json({ ok: true }) : ranButUnauthenticated()));
+      const { deps, loginCalls } = makeDeps(fetch, home.dir, [{ authorization: "Bearer new" }]);
+      let renews = 0;
+      const s = loginSite({ login: { ...loginSite().login!, sessionProbe: "/api/me", refresh: { renew: async (ctx: any) => (renews++, { headers: { ...ctx.headers, authorization: "Bearer new" }, refresh: { token: "r2" } }) } } });
+      const f = await failure(client(s, deps, true).call(renameCustomer, { id: "C-1" }));
+      expect(f.kind).toBe("drift");
+      expect(f.fingerprint).toBe("acme:shop:renameCustomer:auth::UNAUTHENTICATED");
+      expect(f.details.signInRenewed).toBeUndefined();
+      expect(calls.map((c) => new URL(c.url).pathname)).toEqual(["/api/me", "/graphql"]);
+      expect(renews).toBe(0);
       expect(loginCalls).toEqual([]);
-      // A 2xx with a non-null root field is a write answered with success (#155).
-      expect(c.writeSent).toBe(true);
-      expect(c.writeNotResent).toBe(true);
+      expect(loadSession(home.dir)!.refresh).toEqual({ token: "r1" });
+    });
+
+    test("a Session this run signed in with is proven too: drift auth, no further sign-in (#154)", async () => {
+      const { fetch, calls } = fakeFetch(ranButUnauthenticated);
+      const { deps, loginCalls } = makeDeps(fetch, home.dir, [{ authorization: "Bearer new" }, { authorization: "Bearer newer" }]);
+      const f = await failure(client(loginSite(), deps, true).call(renameCustomer, { id: "C-1" }));
+      expect(f.kind).toBe("drift");
+      expect(calls).toHaveLength(1);
+      expect(loginCalls).toHaveLength(1);
+    });
+
+    describe("a saved Session nothing in the run has proven yet may have expired: a server that runs a guest-capable mutation anonymously answers so too (#154, review)", () => {
+      const RAN = "Tell the user the write ran on the site and was not sent again. Do not run it again";
+      const noRerun = (f: Failure) => {
+        for (const surface of ["cli", "mcp"] as const) {
+          const e = errorEnvelope(f, loginSite(), surface).error;
+          expect(e.next).toStartWith(RAN);
+          for (const text of [e.message, e.next]) {
+            expect(text).not.toContain("may");
+            expect(text).not.toContain("run it again.");
+            expect(text).not.toContain("then run it again");
+          }
+        }
+      };
+
+      test("with login.refresh: renewed there, not sent again, session saying the write ran", async () => {
+        saveSession(home.dir, { headers: { authorization: "Bearer old" }, ids: { customerId: "C-1" }, refresh: { token: "r1" } });
+        const { fetch, calls } = fakeFetch(ranButUnauthenticated);
+        const { deps, loginCalls } = makeDeps(fetch, home.dir);
+        const s = loginSite({ login: { ...loginSite().login!, refresh: { renew: async (ctx: any) => ({ headers: { ...ctx.headers, authorization: "Bearer new" }, refresh: { token: "r2" } }) } } });
+        const f = await failure(client(s, deps, true).call(renameCustomer, { id: "C-1" }));
+        expect(f.kind).toBe("session");
+        expect(f.message).toContain("not sent again");
+        expect(f.details.writeRan).toBe(true);
+        expect(f.details.writeNotResent).toBe(true);
+        expect(f.details.signInRenewed).toBe(true);
+        noRerun(f);
+        expect(envNext(f)).toContain("The sign-in has been renewed.");
+        expect(calls).toHaveLength(1);
+        expect(loginCalls).toEqual([]);
+        expect(loadSession(home.dir)!.headers.authorization).toBe("Bearer new");
+      });
+
+      test("without login.refresh: nothing renews it here, and next names login", async () => {
+        saved();
+        const { fetch, calls } = fakeFetch(ranButUnauthenticated);
+        const { deps, loginCalls } = makeDeps(fetch, home.dir, [{ authorization: "Bearer new" }]);
+        const f = await failure(client(loginSite(), deps, true).call(renameCustomer, { id: "C-1" }));
+        expect(f.kind).toBe("session");
+        expect(f.details.writeRan).toBe(true);
+        expect(f.details.signInRenewed).toBeUndefined();
+        noRerun(f);
+        expect(envNext(f)).toContain("Run `shop login` before the next step.");
+        expect(calls).toHaveLength(1);
+        expect(loginCalls).toEqual([]);
+        expect(loadSession(home.dir)!.headers.authorization).toBe("Bearer old");
+      });
     });
 
     test("its answer is dropped, and the message says so: no value of it reaches the envelope (#157)", async () => {
@@ -480,19 +569,20 @@ describe("auth login", () => {
       expect(c.writeSent).toBe(false);
     });
 
-    test("with login.refresh it is renewed there, still not sent again", async () => {
+    test("with login.refresh and a proven Session it is left alone: nothing is renewed, so the refresh token is not rotated (#154)", async () => {
       saveSession(home.dir, { headers: { authorization: "Bearer old" }, ids: { customerId: "C-1" }, refresh: { token: "r1" } });
-      const { fetch, calls } = fakeFetch(ranButUnauthenticated);
+      const { fetch } = fakeFetch(readFirst);
       const { deps, loginCalls } = makeDeps(fetch, home.dir);
-      const s = loginSite({ login: { ...loginSite().login!, refresh: { renew: async (ctx: any) => ({ headers: { ...ctx.headers, authorization: "Bearer new" }, refresh: { token: "r2" } }) } } });
-      const f = await failure(client(s, deps, true).call(renameCustomer, { id: "C-1" }));
-      expect(f.kind).toBe("session");
-      expect(f.details.next).toContain("The sign-in has been renewed");
-      expect(f.details.signInRenewed).toBe(true);
+      let renews = 0;
+      const s = loginSite({ login: { ...loginSite().login!, refresh: { renew: async (ctx: any) => (renews++, { headers: { ...ctx.headers, authorization: "Bearer new" }, refresh: { token: "r2" } }) } } });
+      const f = await readThenWrite(client(s, deps, true));
+      expect(f.kind).toBe("drift");
+      expect(f.details.signInRenewed).toBeUndefined();
       expect(envNext(f)).not.toContain("run it again.");
-      expect(calls).toHaveLength(1);
+      expect(renews).toBe(0);
       expect(loginCalls).toEqual([]);
-      expect(loadSession(home.dir)!.headers.authorization).toBe("Bearer new");
+      expect(loadSession(home.dir)!.headers.authorization).toBe("Bearer old");
+      expect(loadSession(home.dir)!.refresh).toEqual({ token: "r1" });
     });
 
     test("on auth none it is drift auth, never session, and names no login, with or without bootstrap (#153)", async () => {
@@ -516,8 +606,33 @@ describe("auth login", () => {
         expect(loginCalls).toEqual([]);
         expect(c.writeSent).toBe(true);
       }
-      // The write ran with the bootstrap's headers: it is not rerun for a write that is not sent again.
+      // The write ran with the bootstrap's headers of this run: it is not rerun for a write that is not sent again.
       expect(boots).toBe(1);
+    });
+
+    test("on auth none with a bootstrap from an earlier run, nothing proves it current: bootstrap is rerun, the write not sent again, and no Drift: what bootstrap fetched likely expired (#153, #154 review, review)", async () => {
+      saveSession(home.dir, { headers: { "x-csrf": "stale" }, ids: {} });
+      let boots = 0;
+      const site = makeSite({ bootstrap: async () => ({ headers: { "x-csrf": `t${++boots}` } }) });
+      const { fetch, calls } = fakeFetch(ranButUnauthenticated);
+      const { deps } = makeDeps(fetch, home.dir);
+      const c = client(site, deps, true);
+      const f = await failure(c.call(renameCustomer, { id: "C-1" }));
+      expect(f.kind).toBe("network");
+      expect(f.fingerprint).toBeUndefined();
+      expect(f.details.writeRan).toBe(true);
+      expect(f.details.writeNotResent).toBe(true);
+      expect(f.message).toContain("bootstrap has been rerun");
+      expect(c.writeSent).toBe(true);
+      for (const surface of ["cli", "mcp"] as const) {
+        const e = errorEnvelope(f, site, surface).error;
+        expect(e.next).toStartWith("Tell the user the write ran on the site and was not sent again. Do not run it again");
+        expect(e.next).not.toContain("isn't responding");
+        expect(`${e.message} ${e.next}`).not.toMatch(/login|sign in again|feedback|has changed/);
+      }
+      expect(calls).toHaveLength(1);
+      expect(boots).toBe(1);
+      expect(loadSession(home.dir)!.headers["x-csrf"]).toBe("t1");
     });
 
     test("UNAUTHENTICATED with a null root (the mutation did not run) still signs in and sends it again", async () => {

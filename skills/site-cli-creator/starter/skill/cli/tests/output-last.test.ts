@@ -113,6 +113,8 @@ describe("GraphQL partial success", () => {
     saveSession(home.dir, { headers: { authorization: "Bearer old" }, ids: { customerId: "C-1" } });
     const { app, f } = appOf([gql], ran, [gqlWrite], loginSite());
     const r = await run(["--confirm", "thing", "add"], app);
+    // The run's first Operation: nothing proved the Session current, so it may have expired (session, exit 4; #154 review).
+    expect(r.code).toBe(4);
     expect(err(r.output).kind).toBe("session");
     expect(err(r.output).writeSent).toBe(true);
     expect(err(r.output).writeNotResent).toBe(true);
@@ -127,17 +129,16 @@ describe("GraphQL partial success", () => {
 
   test("a write that ran is told so without a hedge, on the CLI and MCP, whatever the run then fails with (#156)", async () => {
     const ran = () => json({ data: { addThing: { id: 7 } }, errors: [{ message: "not signed in", path: ["addThing", "id"], extensions: { code: "UNAUTHENTICATED" } }] });
-    // Renewing there throws: renew's own request is one site.never forbids (#149).
-    const refusingRenew = () =>
-      loginSite({
-        never: [{ path: "/oauth/revoke", why: "Revoking every sign-in" }],
-        login: { ...loginSite().login!, refresh: { renew: async (ctx) => (await ctx.fetch(`${ctx.origin}/oauth/revoke`, { method: "POST" }), { headers: {} }) } },
-      });
-    for (const site of [loginSite(), refusingRenew()]) {
+    // A command that catches the write's failure and then throws something else (a bug) still ends with the notice.
+    const catches = defineCommand({ name: "thing add", summary: "x", args: z.object({}), uses: [gqlWrite], run: async (_a, { call }) => {
+      await call(gqlWrite, { name: "n" }).catch(() => undefined);
+      throw new Error("after the write");
+    } });
+    for (const command of [gql, catches]) {
       saveSession(home.dir, { headers: { authorization: "Bearer old" }, ids: { customerId: "C-1" }, refresh: { token: "r1" } });
-      const cli = err((await run(["--confirm", "thing", "add"], appOf([gql], ran, [gqlWrite], site).app)).output);
+      const cli = err((await run(["--confirm", "thing", "add"], appOf([command], ran, [gqlWrite], loginSite()).app)).output);
       saveSession(home.dir, { headers: { authorization: "Bearer old" }, ids: { customerId: "C-1" }, refresh: { token: "r1" } });
-      const mcp = textOf(await callTool(mcpServer(appOf([gql], ran, [gqlWrite], site).app), "thing_add", { confirm: true })).error;
+      const mcp = textOf(await callTool(mcpServer(appOf([command], ran, [gqlWrite], loginSite()).app), "thing_add", { confirm: true })).error;
       for (const e of [cli, mcp]) {
         expect(e.writeRan).toBe(true);
         expect(e.next).toStartWith(RAN);
@@ -210,9 +211,11 @@ describe("a GraphQL write that ran and got UNAUTHENTICATED on auth none (#153)",
     const r = await run(["--confirm", "thing", "add"], app);
     expect(r.code).not.toBe(4);
     expect(f.calls).toHaveLength(1);
+    // The MCP call reuses the CLI run's bootstrap, which nothing in its run proves current: rerun, and network, not Drift (review).
     const mcp = textOf(await callTool(mcpServer(appOf([gql], ran, [gqlWrite], site()).app), "thing_add", { confirm: true })).error;
+    expect(err(r.output).kind).toBe("drift");
+    expect(mcp.kind).toBe("network");
     for (const e of [err(r.output), mcp]) {
-      expect(e.kind).toBe("drift");
       expect(e.writeRan).toBe(true);
       expect(e.next).toStartWith(RAN);
       expect(`${e.message} ${e.next}`).not.toMatch(/login|sign in again/);

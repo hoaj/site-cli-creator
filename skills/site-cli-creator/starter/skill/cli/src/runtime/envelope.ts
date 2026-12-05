@@ -122,7 +122,7 @@ export const WRITE_RAN = "Tell the user the write ran on the site and was not se
 /** After WRITE_RAN, before the hedge of another write of the run (details.otherWriteSent, otherWriteNotResent). */
 export const OTHER_WRITE = "For another write of the same run:";
 
-/** The rest of that session failure's `next`: the sign-in the run renewed, or the surface's step to sign in again. */
+/** The rest of `next` of a session failure after that write, or of its own before the run had shown the Session current (#154): the sign-in the run renewed, or the surface's step to sign in again. */
 export function ranNext(renewed: boolean, signIn: string): string {
   return renewed ? `The sign-in has been renewed. If the next step ends with a session error, ${signIn}.` : `${capitalized(signIn)} before the next step.`;
 }
