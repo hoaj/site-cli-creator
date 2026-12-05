@@ -88,13 +88,17 @@ function sessionFailure(output: unknown, code: number, answered: boolean, setup:
   // the envelope's fields, never next's words. The user checks on the site first, whatever the Owner does.
   const notResent = error.writeNotResent === true;
   // Renewed here: the Session may work again, so it is not marked expired but unchecked (a renewed Session no call has
-  // tried yet, replacing an earlier call's "expired"); the Owner is asked only if it ends this way again.
+  // tried yet, replacing an earlier call's "expired"), or valid when a later request of the call was answered; the Owner
+  // is asked only if it ends this way again.
   const renewed = notResent && error.signInRenewed === true;
   const before = readStatus(setup.dir);
   if (before.state !== "missing") {
     const at = new Date(setup.now()).toISOString();
     const { uploadedAt } = before;
-    writeStatus(setup.dir, renewed ? { state: "unchecked", uploadedAt, checkedAt: at } : { state: "expired", uploadedAt, checkedAt: at, reason: String(error.message ?? "") });
+    // Renewed, and the site then answered a later request of the same call (`answered` is cleared at the write, #199):
+    // the renewal has been shown to work.
+    const renewal = answered ? "valid" : "unchecked";
+    writeStatus(setup.dir, renewed ? { state: renewal, uploadedAt, checkedAt: at } : { state: "expired", uploadedAt, checkedAt: at, reason: String(error.message ?? "") });
   }
   const owner = `the Owner to give this server a new Session at ${setup.url} (they run ${setup.skill} login on their computer and upload the session.json)`;
   const sent = error.writeSent ? `${WRITE_SENT} ` : "";
