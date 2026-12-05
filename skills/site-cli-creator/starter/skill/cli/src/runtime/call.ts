@@ -735,6 +735,9 @@ export class Client {
     // Before renewing: whatever fails from here on (renew's own request refused by site.never, a lock or save error)
     // still says the write may have taken effect (runTask marks the envelope writeNotResent).
     this.log.writeNotResent = true;
+    // A write that ran and was answered 2xx (its root field answered) was also answered with success, as call() would mark
+    // it (#155). A sign-in page never is: it cannot be told from a success that landed there.
+    if (why === "ran" && answeredWithSuccess(op, res)) this.log.writeSent = true;
     // The write is not sent again, but the sign-in is still renewed where reauthenticate() would (login.refresh, plain
     // fetch, no Chrome), so the next run is signed in. Nothing proves the renewal took, so `next` keeps the login step
     // for a run that ends this way again. A site.never refusal of renew's own request is the bug it is everywhere.

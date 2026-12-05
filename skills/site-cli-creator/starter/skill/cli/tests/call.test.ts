@@ -440,13 +440,28 @@ describe("auth login", () => {
       saved();
       const { fetch, calls } = fakeFetch(ranButUnauthenticated);
       const { deps, loginCalls } = makeDeps(fetch, home.dir, [{ authorization: "Bearer new" }]);
-      const f = await failure(client(loginSite(), deps, true).call(renameCustomer, { id: "C-1" }));
+      const c = client(loginSite(), deps, true);
+      const f = await failure(c.call(renameCustomer, { id: "C-1" }));
       expect(f.kind).toBe("session");
       expect(f.message).toContain("not sent again");
       expect(envNext(f)).toStartWith("Tell the user the write may already have taken effect and was not sent again");
       expect(f.details.next).toContain("`shop login`");
       expect(calls).toHaveLength(1);
       expect(loginCalls).toEqual([]);
+      // A 2xx with a non-null root field is a write answered with success (#155).
+      expect(c.writeSent).toBe(true);
+      expect(c.writeNotResent).toBe(true);
+    });
+
+    test("the same answered with a non-2xx status is not sent again either, but not marked writeSent (#155)", async () => {
+      saved();
+      const { fetch, calls } = fakeFetch(() => json({ data: { renameCustomer: { id: "C-1", owner: null } }, errors: [unauthenticated] }, 401));
+      const { deps } = makeDeps(fetch, home.dir, [{ authorization: "Bearer new" }]);
+      const c = client(loginSite(), deps, true);
+      const f = await failure(c.call(renameCustomer, { id: "C-1" }));
+      expect(f.details.writeNotResent).toBe(true);
+      expect(calls).toHaveLength(1);
+      expect(c.writeSent).toBe(false);
     });
 
     test("with login.refresh it is renewed there, still not sent again", async () => {

@@ -105,6 +105,21 @@ describe("GraphQL partial success", () => {
       expect(err(r.output).writeSent).toBeUndefined();
     }
   });
+
+  test("a non-null root field with UNAUTHENTICATED below it, which is not sent again, is still marked writeSent: CLI and MCP (#155)", async () => {
+    const ran = () => json({ data: { addThing: { id: 7 } }, errors: [{ message: "not signed in", path: ["addThing", "id"], extensions: { code: "UNAUTHENTICATED" } }] });
+    saveSession(home.dir, { headers: { authorization: "Bearer old" }, ids: { customerId: "C-1" } });
+    const { app, f } = appOf([gql], ran, [gqlWrite], loginSite());
+    const r = await run(["--confirm", "thing", "add"], app);
+    expect(err(r.output).kind).toBe("session");
+    expect(err(r.output).writeSent).toBe(true);
+    expect(err(r.output).writeNotResent).toBe(true);
+    expect(err(r.output).next).toStartWith(PREFIX);
+    expect(f.calls).toHaveLength(1);
+    const m: any = await callTool(mcpServer(appOf([gql], ran, [gqlWrite], loginSite()).app), "thing_add", { confirm: true });
+    expect(textOf(m).error.writeSent).toBe(true);
+    expect(textOf(m).error.next).toStartWith(PREFIX);
+  });
 });
 
 describe("a recursive factory cannot hang", () => {
