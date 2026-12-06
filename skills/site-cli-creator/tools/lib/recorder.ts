@@ -60,6 +60,8 @@ export type Planned = {
   url: string;
   /** The tab it was sent from (RequestInfo.tab). */
   tab?: object;
+  /** Sent to a login host (site.ts login.hosts, --login-host, a sign-in provider's host: isLoginHost). */
+  loginHost: boolean;
   /** `host/path` as sent and with the path redacted, for --allow-read and --write-op matching. In memory only. */
   where: string[];
 };
@@ -330,10 +332,10 @@ export class CaptureRecorder {
       declaredLoginHost,
       signInHost: declaredLoginHost || isLoginHostName(host),
     };
-    return { ...(gql ? this.planGraphql(sent, gql) : this.planRest(sent, req, contentType, parsed)), tab: req.tab };
+    return { ...(gql ? this.planGraphql(sent, gql) : this.planRest(sent, req, contentType, parsed)), tab: req.tab, loginHost: declaredLoginHost };
   }
 
-  private planGraphql({ method, url, host, where, base, request, declaredLoginHost, signInHost }: Sent, gql: GraphqlCall[]): Planned {
+  private planGraphql({ method, url, host, where, base, request, declaredLoginHost, signInHost }: Sent, gql: GraphqlCall[]): Omit<Planned, "loginHost"> {
     const calls = gql.map((call, index): PlannedCall => {
       const { variables, ...graphql } = call;
       const name = call.operationName ?? "anonymous";
@@ -374,7 +376,7 @@ export class CaptureRecorder {
     { headers, postData, resourceType }: RequestInfo,
     contentType: string | undefined,
     parsed: ReturnType<typeof parseJson> | undefined,
-  ): Planned {
+  ): Omit<Planned, "loginHost"> {
     const effect: Effect = READ_METHODS.has(method) ? "read" : "write";
     const version = /^\/([1-9])\/[^/]/.exec(url.pathname)?.[1] ?? null;
     this.versions.set(host, !this.versions.has(host) || this.versions.get(host) === version ? version : null);

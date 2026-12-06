@@ -403,8 +403,6 @@ async function attachRecorder(context: BrowserContext, recorder: CaptureRecorder
   const loadLog = new LoadLog();
   /** The answer of each page load the refusal rule reads, read as it answers. */
   const pageAnswers = new WeakMap<Request, Promise<PageAnswer | undefined>>();
-  /** Whether a request went to a login host (site.ts login.hosts, --login-host): no data call of the Task (#221). */
-  const onLoginHost = (req: Request) => recorder.isLoginHost(new URL(req.url()).hostname);
   /** Each tab's current page load's answer, when the refusal rule reads that page load. */
   const tabAnswers = new WeakMap<Page, Promise<PageAnswer | undefined>>();
   /** The answer of the page load each call was sent from (#159). */
@@ -568,7 +566,7 @@ async function attachRecorder(context: BrowserContext, recorder: CaptureRecorder
       const response = await req.response();
       const headers = await req.allHeaders().catch(() => req.headers());
       if (!response) return recorder.record(plan, { headers });
-      if (!plan.loginFlow && req.resourceType() !== "document") loadLog.addFetch(response.status(), sentFrom.get(req), onLoginHost(req), plan.calls.map((c) => c.key));
+      if (!plan.loginFlow && req.resourceType() !== "document") loadLog.addFetch(response.status(), sentFrom.get(req), plan.loginHost, plan.calls.map((c) => c.key));
       const body = await response.body().catch(() => null);
       const responseHeaders = await response.allHeaders().catch(() => response.headers());
       recorder.record(plan, { headers, response: { status: response.status(), headers: responseHeaders, body } });
