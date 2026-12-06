@@ -209,11 +209,15 @@ async function loadScript(file: string): Promise<(page: Page) => Promise<void>> 
 /**
  * A page load's answer, read from the moment it answers. The body stays in memory. A challenge whose script
  * reloads at once can still lose its body before Chromium gives it: that load is `unread`, unknown (#162).
+ * When its headers already name the wall, the body is not awaited: one whose page load never finishes never
+ * comes, and the calls that page sent are still the wall's (#219).
  */
 async function readPageAnswer(req: Request): Promise<PageAnswer | undefined> {
   const response = await req.response();
   if (!response) return undefined;
   const headers = await response.headersArray();
+  const byHeaders = pageAnswer(response.status(), headers, undefined);
+  if (byHeaders.blocked) return byHeaders;
   const body = (await response.body().catch(() => undefined))?.toString("utf8");
   return pageAnswer(response.status(), headers, body);
 }

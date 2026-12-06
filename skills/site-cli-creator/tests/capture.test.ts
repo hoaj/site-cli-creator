@@ -188,6 +188,11 @@ const SENSOR_WALL_PAGE = `<!doctype html><html><head><meta name="robots" content
 <p>Request unsuccessful. Incapsula incident ID: 0-0</p><script>
 fetch("/_wall_sensor?v=1").then((r) => r.json()).then(() => (window.loaded = true));
 </script></body></html>`;
+// A challenge in Cloudflare's style (its cf-mitigated header; invented markup) whose body never ends: its script
+// calls the site's origin, answering 200, then moves on at once, so its page load never finishes (#219).
+const RELOADING_CHALLENGE_PAGE = `<!doctype html><html><head><title>One moment</title></head><body><p>Checking</p><script>
+fetch("/_wall_sensor?v=2").then((r) => r.json()).then(() => location.replace("/walled"));
+</script>`;
 // A SPA's empty shell that answers 200 with nothing to read in it, opened before the walled page (#160).
 const SHELL_PAGE = `<!doctype html><html><head><title>Shop</title></head><body><div id="root"></div></body></html>`;
 // A server-rendered home page with text to read, opened before the walled page (#160).
@@ -284,6 +289,7 @@ beforeAll(() => {
   writeFileSync(join(work, "wall-back.ts"), "export default async (page) => {\n  await page.click('#back');\n  await page.waitForLoadState();\n};\n");
   writeFileSync(join(work, "to-walled.ts"), "export default async (page) => {\n  await page.goto(new URL('/walled', page.url()).href);\n};\n");
   writeFileSync(join(work, "socket.ts"), "export default async (page) => {\n  await page.waitForFunction(() => window.loaded === true);\n  await page.click('#more');\n  await page.waitForFunction(() => window.clicked === true);\n};\n");
+  writeFileSync(join(work, "to-walled-on-its-own.ts"), "export default async (page) => {\n  await page.waitForURL(/\\/walled$/);\n  await page.waitForLoadState();\n};\n");
   writeFileSync(join(work, "loaded.ts"), "export default async (page) => {\n  await page.waitForFunction(() => window.loaded === true);\n};\n");
   writeFileSync(join(work, "broken-late.ts"), "export default async (page) => {\n  await page.waitForFunction(() => window.loaded === true);\n  throw new Error('nope after the calls');\n};\n");
   writeFileSync(join(work, "side-effect.ts"), "export default async (page) => {\n  await page.waitForFunction(() => window.loaded === true);\n  await page.click('#save');\n  await page.waitForFunction(() => !!window.saved);\n};\n");
@@ -325,6 +331,10 @@ beforeAll(() => {
       if (url.pathname === "/forbidden") return new Response(FORBIDDEN_PAGE, { status: 403, headers: { "content-type": "text/html" } });
       if (url.pathname === "/sensor-wall") return new Response(SENSOR_WALL_PAGE, { status: 403, headers: { "content-type": "text/html" } });
       if (url.pathname === "/_wall_sensor") return json({ ok: true });
+      if (url.pathname === "/reloading-challenge") {
+        const body = new ReadableStream({ start: (c) => c.enqueue(new TextEncoder().encode(RELOADING_CHALLENGE_PAGE)) });
+        return new Response(body, { status: 403, headers: { "content-type": "text/html", "cf-mitigated": "challenge" } });
+      }
       if (url.pathname === "/shell") return new Response(SHELL_PAGE, { headers: { "content-type": "text/html" } });
       if (url.pathname === "/welcome") return new Response(WELCOME_PAGE, { headers: { "content-type": "text/html" } });
       if (url.pathname === "/forbidden-then-data") return new Response(FORBIDDEN_THEN_DATA_PAGE, { status: 403, headers: { "content-type": "text/html" } });
@@ -817,6 +827,14 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
     expect(r.code).toBe(0);
     const hint = wallHint(r);
     expect(hint).toContain("answered 403, the block page of a bot wall (imperva)");
+  }, 120_000);
+
+  test("a challenge whose script calls the site's origin, answering 200, and moves on before its page load finished: that call is the wall's, so the hint has no earlier data (#219)", async () => {
+    const r = await capture(join(work, "reloading-challenge-skill"), ["--script", join(work, "to-walled-on-its-own.ts")], "/reloading-challenge");
+    expect(r.code, JSON.stringify(r.out) + r.stderr).toBe(0);
+    const hint = wallHint(r);
+    expect(hint).toContain("answered 403, the block page of a bot wall (cloudflare)");
+    expect(hint).not.toContain("an earlier page load");
   }, 120_000);
 
   test("a SPA's empty shell answering 200, then the walled page: still the hint (#160)", async () => {
