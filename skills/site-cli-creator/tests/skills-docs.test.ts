@@ -30,10 +30,10 @@ describe("manifests", () => {
   const paths = [".claude-plugin/plugin.json", ".cursor-plugin/plugin.json", ".github/plugin/plugin.json"];
   const manifests = paths.map((p) => JSON.parse(read(join(PLUGIN, p))));
 
-  test("version 0.31.0, both skills exist", () => {
+  test("version 0.32.0, both skills exist", () => {
     manifests.forEach((m) => {
       expect(m.name).toBe("site-cli-creator");
-      expect(m.version).toBe("0.31.0");
+      expect(m.version).toBe("0.32.0");
       expect(m.skills).toEqual(["./skills/site-cli-creator", "./skills/site-cli-creator-feedback"]);
       for (const s of m.skills) expect(existsSync(join(PLUGIN, s, "SKILL.md"))).toBe(true);
     });
@@ -360,7 +360,7 @@ describe("SPEC behaviours in the skills", () => {
 
   test("contracts.md and call.ts say when a write that got a sign-in page is told to run again (#152)", () => {
     const hosts = read(join(GEN, "reference/contracts.md")).split("\n").find((l) => l.startsWith("- `startUrl`:")) ?? "";
-    for (const s of ["(in remote mode, the Owner's new Session)", "Without `refresh`", "already signed in or tried to renew", "the renewal does not succeed", "`next` names `login`"]) expect(hosts).toContain(s);
+    for (const s of ["(in remote mode, the Owner's new Session)", "no `refresh`, or the renewal does not succeed", "the headless refresh from the profile, never a Chrome window", "already signed in, or neither succeeds", "`next` names `login`"]) expect(hosts).toContain(s);
     const call = read(join(GEN, "starter/skill/cli/src/runtime/call.ts"));
     expect(call).toContain("// | login: 401/403, or a read's redirect to a login host ");
     expect(call).toContain("// | login: a read's redirect to a login.paths entry, or its 2xx HTML answer showing login.signedOutSelector ");

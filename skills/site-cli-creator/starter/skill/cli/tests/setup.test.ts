@@ -7,6 +7,7 @@ import { z } from "zod";
 import { checkSession, mcpTools, type App } from "../src/main";
 import { defineCommand } from "../src/runtime/command";
 import { Failure, SIGN_IN_RENEWED, WRITE_NOT_RESENT } from "../src/runtime/envelope";
+import { defineOperation } from "../src/runtime/operation";
 import { BUILTINS } from "../src/runtime/help";
 import { remoteConfig } from "../src/runtime/remote-config";
 import { serveHttp } from "../src/runtime/remote";
@@ -681,6 +682,50 @@ describe("remote tools", () => {
       expect(error.next).not.toContain("Do not retry until they have");
       expect(calls.filter((c) => c.method === "PATCH")).toHaveLength(2);
       expect(app.commands.map((c) => c.name)).toEqual(["order both"]);
+    });
+
+    test("a GraphQL write that ran and got UNAUTHENTICATED is told it ran, with no hedge: drift that leaves the Session as it is once an earlier answer proved it, else the Owner's step (#156, #154)", async () => {
+      const addThing = defineOperation({
+        name: "addThing",
+        effect: "write",
+        graphql: "mutation addThing($name: String!) { addThing(name: $name) { id } }",
+        variables: z.object({ name: z.string() }),
+        response: z.any(),
+      });
+      const add = defineCommand({ name: "thing add", summary: "Add a thing", args: z.object({}), uses: [addThing], run: async (_a, { call }) => call(addThing, { name: "n" }) });
+      // A read answered first: the site took this Session in this call.
+      const readThenAdd = defineCommand({ name: "thing readadd", summary: "Read, then add a thing", args: z.object({}), uses: [getCustomer, addThing], run: async (_a, { call }) => {
+        await call(getCustomer, { customerId: "C-1" });
+        return call(addThing, { name: "n" });
+      } });
+      const { base, state, calls } = await start({ extra: { commands: [add, readThenAdd], operations: [getCustomer, addThing] } });
+      const token = await signIn(base);
+      await upload(base, { file: sessionJson() });
+      const ran = () => json({ data: { addThing: { id: 7 } }, errors: [{ message: "not signed in", path: ["addThing", "id"], extensions: { code: "UNAUTHENTICATED" } }] });
+      state.handler = (r) => (r.body?.operationName === "addThing" ? ran() : sessionSite(r));
+      const noRerun = (next: string) => {
+        expect(next).toStartWith("Tell the user the write ran on the site and was not sent again. Do not run it again");
+        expect(next).not.toContain("may");
+        expect(next).not.toContain("run it again.");
+        expect(next).not.toContain("then run it again");
+      };
+      const before = readStatus(home.dir);
+      const proven = textOf(await toolCall(base, token, "thing_readadd", { confirm: true })).error;
+      // The site took the Session for the write itself: a field that asks for a sign-in is drift, and the Session is not
+      // marked expired nor the Owner asked for a new one (#154).
+      expect(proven.kind).toBe("drift");
+      expect(readStatus(home.dir)).toEqual(before);
+      expect(proven.writeRan).toBe(true);
+      noRerun(proven.next);
+      expect(proven.next).not.toContain("/setup");
+      // Its first Operation: nothing proves the Session current, so it may have expired (#154 review).
+      const unproven = textOf(await toolCall(base, token, "thing_add", { confirm: true })).error;
+      expect(unproven.kind).toBe("session");
+      expect(unproven.writeRan).toBe(true);
+      noRerun(unproven.next);
+      expect(unproven.next).toContain(`${base}/setup`);
+      expect(readStatus(home.dir).state).toBe("expired");
+      expect(calls.filter((c) => c.body?.operationName === "addThing")).toHaveLength(2);
     });
 
     test("the adapter reads the envelope's writeNotResent field, not the words of next (#151)", async () => {

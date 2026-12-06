@@ -65,10 +65,10 @@ export function assertOutputSchemas(app: App): void {
 
 /**
  * Whatever was thrown after a write the site answered with success, or one that got a sign-in page and was not sent
- * again (any value); `failed()` unwraps it and marks the envelope `writeSent`, `writeNotResent` or both.
+ * again (any value); `failed()` unwraps it and marks the envelope `writeSent`, `writeNotResent` or both (and `writeRan` when that write ran).
  */
 class AfterWrite {
-  constructor(readonly cause: unknown, readonly marks: Pick<FailureDetails, "writeSent" | "writeNotResent">) {}
+  constructor(readonly cause: unknown, readonly marks: Pick<FailureDetails, "writeSent" | "writeNotResent" | "writeRan" | "otherWriteSent" | "otherWriteNotResent">) {}
 }
 
 /** A result that passed the command's `output` schema: the MCP surface may send it as structuredContent. */
@@ -117,7 +117,7 @@ export async function runTask(client: Client, command: Command, args: unknown, a
  */
 export function afterWrite(client: Client, e: unknown): unknown {
   if ((client.writeSent || client.writeNotResent) && !(e instanceof DryRun) && !(e instanceof AfterWrite)) {
-    return new AfterWrite(e, { ...(client.writeSent && { writeSent: true }), ...(client.writeNotResent && { writeNotResent: true }) });
+    return new AfterWrite(e, { ...(client.writeSent && { writeSent: true }), ...(client.writeNotResent && { writeNotResent: true }), ...(client.writeRan && { writeRan: true }), ...(client.otherWriteSent && { otherWriteSent: true }), ...(client.otherWriteNotResent && { otherWriteNotResent: true }) });
   }
   return e;
 }

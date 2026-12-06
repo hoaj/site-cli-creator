@@ -179,6 +179,15 @@ const CHALLENGE_200_PAGE = `<!doctype html><html><head><title>Just a moment...</
 // A sign-in on another host first, then the site's own page refuses the tab.
 const WALL_LOGIN_PAGE = `<!doctype html><html><body><a id="back" href="http://127.0.0.1:PORT/walled">continue</a></body></html>`;
 const FORBIDDEN_PAGE = `<!doctype html><html><body><h1>Forbidden</h1></body></html>`;
+// A block page in Imperva's style (invented markup) whose own script calls the site's origin, answering 200 (#159).
+const SENSOR_WALL_PAGE = `<!doctype html><html><head><meta name="robots" content="noindex,nofollow"></head><body>
+<p>Request unsuccessful. Incapsula incident ID: 0-0</p><script>
+fetch("/_wall_sensor?v=1").then((r) => r.json()).then(() => (window.loaded = true));
+</script></body></html>`;
+// A SPA's empty shell that answers 200 with nothing to read in it, opened before the walled page (#160).
+const SHELL_PAGE = `<!doctype html><html><head><title>Shop</title></head><body><div id="root"></div></body></html>`;
+// A server-rendered home page with text to read, opened before the walled page (#160).
+const WELCOME_PAGE = `<!doctype html><html><body><h1>Welcome</h1><p>Today's offers</p></body></html>`;
 const FORBIDDEN_THEN_DATA_PAGE = `<!doctype html><html><body><h1>No access here</h1><script>
 fetch("/api/customers/${CUSTOMER_ID}/profile").then((r) => r.json()).then(() => (window.loaded = true));
 </script></body></html>`;
@@ -217,6 +226,7 @@ beforeAll(() => {
   writeFileSync(join(work, "tab.ts"), "export default async (page) => {\n  await page.waitForFunction(() => window.loaded === true);\n  const opened = page.context().waitForEvent('page');\n  await page.click('#tab');\n  const tab = await opened;\n  await tab.waitForLoadState();\n  await page.close();\n  await tab.click('#more');\n  await tab.waitForFunction(() => window.more === true);\n};\n");
   writeFileSync(join(work, "noop.ts"), "export default async () => {};\n");
   writeFileSync(join(work, "wall-back.ts"), "export default async (page) => {\n  await page.click('#back');\n  await page.waitForLoadState();\n};\n");
+  writeFileSync(join(work, "to-walled.ts"), "export default async (page) => {\n  await page.goto(new URL('/walled', page.url()).href);\n};\n");
   writeFileSync(join(work, "loaded.ts"), "export default async (page) => {\n  await page.waitForFunction(() => window.loaded === true);\n};\n");
   writeFileSync(join(work, "side-effect.ts"), "export default async (page) => {\n  await page.waitForFunction(() => window.loaded === true);\n  await page.click('#save');\n  await page.waitForFunction(() => !!window.saved);\n};\n");
   writeFileSync(join(work, "explore.ts"), "export default async (page) => {\n  await page.waitForFunction(() => window.loaded === true);\n  await page.click('#bills');\n  await page.waitForFunction(() => window.bills === true);\n  await page.click('#street');\n  await page.waitForFunction(() => window.street === true);\n};\n");
@@ -247,6 +257,10 @@ beforeAll(() => {
       if (url.pathname === "/sso-wall" && url.hostname === "127.0.0.1") return Response.redirect(`http://localhost:${server.port}/u/wall-login`, 302);
       if (url.pathname === "/u/wall-login") return new Response(WALL_LOGIN_PAGE.replace("PORT", String(server.port)), { headers: { "content-type": "text/html" } });
       if (url.pathname === "/forbidden") return new Response(FORBIDDEN_PAGE, { status: 403, headers: { "content-type": "text/html" } });
+      if (url.pathname === "/sensor-wall") return new Response(SENSOR_WALL_PAGE, { status: 403, headers: { "content-type": "text/html" } });
+      if (url.pathname === "/_wall_sensor") return json({ ok: true });
+      if (url.pathname === "/shell") return new Response(SHELL_PAGE, { headers: { "content-type": "text/html" } });
+      if (url.pathname === "/welcome") return new Response(WELCOME_PAGE, { headers: { "content-type": "text/html" } });
       if (url.pathname === "/forbidden-then-data") return new Response(FORBIDDEN_THEN_DATA_PAGE, { status: 403, headers: { "content-type": "text/html" } });
       if (url.pathname === "/events") return new Response(EVENTS_PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
       if (url.pathname === "/events/4711") return new Response(EVENT_PAGE, { headers: { "content-type": "text/html" } });
@@ -704,6 +718,43 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
     expect(r.code).toBe(0);
     const hint = wallHint(r);
     expect(hint).toContain("answered 200, the block page of a bot wall (cloudflare)");
+  }, 120_000);
+
+  test("a block page whose own script calls the site's origin, answering 200: still the hint (#159)", async () => {
+    const r = await capture(join(work, "sensor-wall-skill"), ["--script", join(work, "loaded.ts")], "/sensor-wall");
+    expect(r.code).toBe(0);
+    const hint = wallHint(r);
+    expect(hint).toContain("answered 403, the block page of a bot wall (imperva)");
+  }, 120_000);
+
+  test("a SPA's empty shell answering 200, then the walled page: still the hint (#160)", async () => {
+    const r = await capture(join(work, "shell-wall-skill"), ["--script", join(work, "to-walled.ts")], "/shell");
+    expect(r.code).toBe(0);
+    const hint = wallHint(r);
+    expect(hint).toContain("answered 403, the block page of a bot wall (cloudflare)");
+    expect(hint).not.toContain("an earlier page load");
+  }, 120_000);
+
+  test("a home page with text answering 200, then the walled page: the hint as a note and the Capture written (exit 0); over an earlier Capture, that one is kept and it exits 1 with the note (#160, review)", async () => {
+    const r = await capture(join(work, "welcome-wall-skill"), ["--script", join(work, "to-walled.ts")], "/welcome");
+    expect(r.code).toBe(0);
+    const hint = wallHint(r);
+    expect(hint).toContain("The tab's last page load answered 403, the block page of a bot wall (cloudflare), but an earlier page load or call answered with data");
+    expect(hint).toContain("If the Task's data was meant to come from that last page");
+    expect(r.out.operations.map((op: { operation: string }) => op.operation)).toEqual(["GET /welcome", "GET /walled"]);
+    expect(r.everything).not.toContain(RAY_ID);
+
+    const skill = join(work, "welcome-wall-earlier-skill");
+    const dir = earlierCapture(skill, "profile-show");
+    const over = await capture(skill, ["--script", join(work, "to-walled.ts")], "/welcome");
+    expect(over.code).toBe(1);
+    expect(over.files).toEqual(["index.json"]);
+    expect(readFileSync(join(dir, "index.json"), "utf8")).toBe('{"task":"profile-show","earlier":true}\n');
+    const message: string = over.out.error.message;
+    expect(message).toContain(`the earlier Capture in ${dir} was kept`);
+    expect(message).toContain("but an earlier page load or call answered with data (2xx or 304); the earlier Capture of the Task was kept all the same.");
+    expect(message).toEndWith("If the Task's data really came from an earlier page, end the --script (or the clicks) before the refused page and capture again.");
+    expect(over.everything).not.toContain(RAY_ID);
   }, 120_000);
 
   test("a sign-in on another host, then the site's page refuses the tab: the hint names that page load (review 2, #119)", async () => {

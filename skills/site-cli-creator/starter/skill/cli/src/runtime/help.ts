@@ -57,7 +57,7 @@ export const BUILTINS = {
   },
   check: {
     summary: "Call every read Operation live and validate it against its Contract; --writes also checks writes without sending them",
-    flags: [flag("op", "string", "check one Operation and the chain it needs"), flag("writes", "boolean", "also check write Operations in headless Chrome (aborted, never sent)")],
+    flags: [flag("op", "string", "check one Operation and the chain it needs"), flag("writes", "boolean", "also check write Operations in Chrome, a window with browserWindow (aborted, never sent)")],
   },
   doctor: { summary: "Versions, state dir, Chrome, gh status and binary findings, for reports", flags: [] },
   version: { summary: "Print the version", flags: [] },

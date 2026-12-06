@@ -3,6 +3,8 @@
 // plain objects; capture.ts reads the answers.
 import { blockSignal } from "../../starter/skill/cli/src/runtime/bot-wall";
 import { parsedBody } from "../../starter/skill/cli/src/runtime/decode-body";
+import { bodyShape } from "./body-shape";
+import { outlineHasData } from "./html-outline";
 
 /** The statuses of a refused page load: the Capture's own rule (ARCHITECTURE §6). */
 const REFUSALS = new Set([403, 429, 503]);
@@ -10,66 +12,117 @@ const REFUSALS = new Set([403, 429, 503]);
 /** An answer with data: 2xx, or a 304 the profile's cache revalidated. */
 const withData = (status: number) => (status >= 200 && status < 300) || status === 304;
 
-/** A main-frame page load's answer: its status, and the bot wall whose block page it is. */
-export type PageAnswer = { status: number; blocked?: string };
+/**
+ * A main-frame page load's answer: its status, the bot wall whose block page it is, `noData` when its HTML
+ * holds nothing to read (a SPA's empty shell; the recorder's rule for an HTML Operation, outlineHasData; or a
+ * 2xx HTML answer with an empty body, while a 304's is empty because the cache holds the page), and
+ * `unread` when its body could not be read (a challenge whose script moved on before Chromium gave the body):
+ * unknown, neither data nor a wall (#162).
+ */
+export type PageAnswer = { status: number; blocked?: string; noData?: true; unread?: true };
+
+/** A refused last page load, and `earlierData` when an earlier page load or call answered with data (#160). */
+export type Refusal = PageAnswer & { earlierData?: true };
 
 /**
- * A page load's answer. The bot protection is told as the CLI tells one (blockSignal); only the status and the
- * vendor's name are kept. Headers go in one line at a time: a response's Set-Cookie lines joined into one value
- * (Playwright's allHeaders) are no valid header value.
+ * A page load's answer. The bot protection is told as the CLI tells one (blockSignal); only the status, the
+ * vendor's name and whether the HTML holds data are kept. Headers go in one line at a time: a response's
+ * Set-Cookie lines joined into one value (Playwright's allHeaders) are no valid header value. A line Headers
+ * rejects (a value outside Latin-1, an invalid name) is skipped, so the page load is still read (#161).
  */
 export function pageAnswer(status: number, headerLines: { name: string; value: string }[], body: string | undefined): PageAnswer {
   const headers = new Headers();
-  for (const { name, value } of headerLines) headers.append(name, value);
+  for (const { name, value } of headerLines) {
+    try {
+      headers.append(name, value);
+    } catch {}
+  }
   const blocked = blockSignal(status, headers, body === undefined ? undefined : parsedBody(body));
-  return { status, ...(blocked ? { blocked } : {}) };
+  if (blocked) return { status, blocked };
+  if (body === undefined) return { status, unread: true };
+  const shape = bodyShape(body, headers.get("content-type"));
+  // An empty 2xx HTML page holds nothing to read either; a 304 is empty because the cache holds the page.
+  const empty = shape.kind === "empty" && status >= 200 && status < 300 && !!headers.get("content-type")?.includes("html");
+  return { status, ...(empty || (shape.kind === "html" && !outlineHasData(shape.outline)) ? { noData: true as const } : {}) };
 }
 
 /** What a Capture's page loads and calls answered, sign-in steps aside. */
 export class LoadLog {
   /** In the order the page loads finished. */
   private readonly pages: Promise<PageAnswer | undefined>[] = [];
+  /** Each fetch with data, and the answer of the page load it was sent from. */
+  private readonly fetches: (Promise<PageAnswer | undefined> | undefined)[] = [];
   private loads: PageAnswer[] = [];
-  private fetchedData = false;
+  /** A call with data sent from the last page load, and one sent from any other (or from none the rule read). */
+  private fetchedOnLast = false;
+  private fetchedElsewhere = false;
 
   /** A main-frame page load on the recorded hosts; one whose answer cannot be read counts for nothing. */
   addPage(answer: Promise<PageAnswer | undefined>): void {
-    this.pages.push(answer.catch(() => undefined));
+    this.pages.push(answer);
   }
 
-  /** The status of a fetch, XHR or event stream. Never a frame's document: a block page may frame a resource of the site that answers 200. */
-  addFetch(status: number): void {
-    if (withData(status)) this.fetchedData = true;
+  /**
+   * The status of a fetch, XHR or event stream, and `sentFrom`: the answer of the tab's page load it was sent
+   * from, the same promise as given to addPage. Never a frame's document: a block page may frame a resource of
+   * the site that answers 200. A block page's own calls (a vendor's sensor on the site's origin) are no data
+   * either (#159); a call sent from a page load that never finished (never given to addPage) is.
+   */
+  addFetch(status: number, sentFrom?: Promise<PageAnswer | undefined>): void {
+    if (withData(status)) this.fetches.push(sentFrom);
   }
 
   /** Waits for every page load's answer; call it before the browser closes. */
   async settle(): Promise<void> {
-    this.loads = (await Promise.all(this.pages)).filter((a): a is PageAnswer => a !== undefined);
+    const answers = new Map(await Promise.all(this.pages.map(async (p) => [p, await p.catch(() => undefined)] as const)));
+    const read = [...answers].filter((e): e is [Promise<PageAnswer | undefined>, PageAnswer] => e[1] !== undefined);
+    this.loads = read.map(([, a]) => a);
+    const last = read.at(-1)?.[0];
+    const data = this.fetches.filter((from) => !(from && answers.get(from)?.blocked));
+    this.fetchedOnLast = data.some((from) => from !== undefined && from === last);
+    this.fetchedElsewhere = data.some((from) => from === undefined || from !== last);
   }
 
   /**
-   * The tab's last page load, when it was refused and nothing else answered with data: the Task's data never
-   * loaded. A page that loaded with data (not a block page) counts like a fetch: the data may be in its HTML.
+   * The tab's last page load, when it was refused and no call it sent answered with data. With nothing else
+   * that answered with data, the Task's data never loaded; when an earlier page load or another call did, it is
+   * marked `earlierData`: the data may have come from there (#160). A page that loaded with data (not a block
+   * page, a body that was read, #162, and HTML with something to read: not a SPA's empty shell) counts like a
+   * fetch: the data may be in its HTML. A fetch a block page sent does not (addFetch).
    */
-  refusal(): PageAnswer | undefined {
+  refusal(): Refusal | undefined {
     const last = this.loads.at(-1);
-    const pageData = this.loads.some((a) => !a.blocked && withData(a.status));
-    return last && (REFUSALS.has(last.status) || last.blocked) && !this.fetchedData && !pageData ? last : undefined;
+    if (!last || !(REFUSALS.has(last.status) || last.blocked) || this.fetchedOnLast) return undefined;
+    const pageData = this.loads.some((a) => !a.blocked && !a.unread && !a.noData && withData(a.status));
+    return this.fetchedElsewhere || pageData ? { ...last, earlierData: true } : last;
   }
 }
 
 /**
  * What a Capture says when its page load was refused. `kept`: an earlier Capture of the Task was kept, so no
- * shapes were written (#158).
+ * shapes were written (#158). After earlier data, a note: the Capture was written (or the earlier one kept), and the
+ * steps hold only if the Task's data was meant to come from that last page (#160); when the earlier one was kept, and
+ * the data came from an earlier page, the --script ends before the refused page.
  */
-export function refusedPage({ status, blocked }: PageAnswer, headless: boolean, kept: boolean): string {
+export function refusedPage({ status, blocked, earlierData }: Refusal, headless: boolean, kept: boolean): string {
+  const retry =
+    (headless ? "A wall may refuse only headless Chrome: capture again without --headless (--script still drives the page). " : "") +
+    "A challenge solved in the window sends its answer as a write, which a read Task aborts (stderr names each aborted write): capture again with --allow-read <its path>. ";
+  if (earlierData) {
+    return (
+      `The tab's last page load answered ${status}${blocked ? `, the block page of a bot wall (${blocked})` : ""}, but an earlier page load or call answered with data (2xx or 304)` +
+      `${kept ? "; the earlier Capture of the Task was kept all the same" : ", so this Capture was written"}. ` +
+      `If the Task's data was meant to come from that last page, the site refused this Chrome there${blocked ? "" : " (a bot wall, a blocked address) or is down"}: ${retry}` +
+      `${blocked ? "If the wall stays" : "If it is a bot wall"}, follow the bot-block ladder: reference/fix.md#2c-a-bot-block.` +
+      (kept ? " If the Task's data really came from an earlier page, end the --script (or the clicks) before the refused page and capture again." : "")
+    );
+  }
   const what = blocked
-    ? `The tab's last page load answered ${status}, the block page of a bot wall (${blocked}), and no other call answered with data (2xx or 304), sign-in steps aside: the site refused this Chrome`
-    : `The tab's last page load answered ${status} and no other call answered with data (2xx or 304), sign-in steps aside: the site refused this Chrome (a bot wall, a blocked address) or is down`;
+    ? `The tab's last page load answered ${status}, the block page of a bot wall (${blocked}), and no other call answered with data (2xx or 304), sign-in steps and a block page's own calls aside: the site refused this Chrome`
+    : `The tab's last page load answered ${status} and no other call answered with data (2xx or 304), sign-in steps and a block page's own calls aside: the site refused this Chrome (a bot wall, a blocked address) or is down`;
   return (
     `${what}, so the Task's data never loaded${kept ? "" : " and the shapes hold only the refusal"}. ` +
-    (headless ? "A wall may refuse only headless Chrome: capture again without --headless (--script still drives the page). " : "") +
-    "A challenge solved in the window sends its answer as a write, which a read Task aborts (stderr names each aborted write): capture again with --allow-read <its path>. " +
+    retry +
     `${blocked ? "The CLI will likely meet the same wall" : "If it is a bot wall, the CLI will likely meet it too"}: reference/fix.md#2c-a-bot-block.`
   );
 }

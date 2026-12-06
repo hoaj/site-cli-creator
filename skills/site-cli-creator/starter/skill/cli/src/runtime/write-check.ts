@@ -1,4 +1,4 @@
-// The write half of `check` (SPEC §10): drives each write's trigger(page) in headless Chrome, decides
+// The write half of `check` (SPEC §10): drives each write's trigger(page) in Chrome, decides
 // what happens to every request the page sends, captures the write's own and compares its shape with
 // the Contract. The write is always aborted, never sent.
 import { mkdtempSync, rmSync } from "node:fs";
@@ -9,7 +9,7 @@ import { Failure, type DriftEntry } from "./envelope";
 import { driftFingerprint, errorName, zodDiff } from "./fingerprint";
 import { stripNoise, topLevelDefinitions, type GraphqlType } from "./graphql";
 import { mediaType } from "./html";
-import { closeContext, launch, launchInMemory, profileState } from "./chrome-context";
+import { closeContext, launch, launchInMemory, profileState, runsHeadless } from "./chrome-context";
 import { mountsForm } from "./login";
 import { escapeRegExp, forbiddenRequest, neverRuleLabel } from "./never";
 import type { Operation } from "./operation";
@@ -282,21 +282,22 @@ const REQUEST_WAIT_MS = 5_000;
 const ACTION_TIMEOUT_MS = 15_000;
 
 /**
- * Runs triggers in headless Chrome: for auth "none" a temporary profile, deleted afterwards; for a
- * login, the CLI's own profile, or with `fromProfile` (the profile `login --from-profile` used,
- * Client.fromProfile()) a context with no profile on disk holding that profile's cookies and the
- * origin's localStorage, as the CLI's own profile would hold them, so a sign-in carried over from a
- * Capture needs no second sign-in and nothing is written.
+ * Runs triggers in Chrome, headless unless site.browserWindow (runsHeadless): for auth "none" a
+ * temporary profile, deleted afterwards; for a login, the CLI's own profile, or with `fromProfile`
+ * (the profile `login --from-profile` used, Client.fromProfile()) a context with no profile on disk
+ * holding that profile's cookies and the origin's localStorage, as the CLI's own profile would hold
+ * them, so a sign-in carried over from a Capture needs no second sign-in and nothing is written.
  */
 export function chromeWriteChecker(site: Site, env = process.env, fromProfile?: string): WriteChecker {
   return async (writes, reads, declaredWrites = writes, warn = () => {}) => {
     const out = new Map<string, DriftEntry | null>();
     const seeded = site.auth === "login" && fromProfile !== undefined;
     const temp = site.auth === "none" ? mkdtempSync(join(tmpdir(), `${site.skill}-check-`)) : undefined;
+    const headless = runsHeadless(site, env);
     let context: BrowserContext | undefined;
     try {
-      if (seeded) context = await launchInMemory(site, true, env, await profileState(site, fromProfile, env, { localStorage: true }));
-      else context = await launch(site, temp ?? ensureProfileDir(site, env), true, env);
+      if (seeded) context = await launchInMemory(site, headless, env, await profileState(site, fromProfile, env, { localStorage: true }));
+      else context = await launch(site, temp ?? ensureProfileDir(site, env), headless, env);
       context.setDefaultTimeout(ACTION_TIMEOUT_MS);
       const origin = effectiveOrigin(site, env);
       const signIn = seeded ? `the sign-in carried over from ${fromProfile}` : "the CLI's Chrome profile";
