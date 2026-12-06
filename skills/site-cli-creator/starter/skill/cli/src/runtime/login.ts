@@ -2,8 +2,9 @@
 // headless for the silent refresh. Under SITE_CLI_TEST=1 the headed sign-in runs headless too.
 import type { Request } from "playwright-core";
 import type { SignedIn } from "./call";
-import { closeContext, launch, launchInMemory, profileState } from "./chrome-context";
-import { ContractError } from "./envelope";
+import { closeContext, launch, launchInMemory, profileState, refuseNever } from "./chrome-context";
+import { ContractError, note } from "./envelope";
+import { neverRuleLabel } from "./never";
 import { ensureProfileDir } from "./session";
 import { htmlMatches } from "./html";
 import { effectiveOrigin, isTest, rebase, refreshGrant, signedOutUrl, tokenMatches, type Env, type Site } from "./site";
@@ -156,6 +157,15 @@ export async function chromeLogin(site: Site, options: LoginOptions): Promise<Si
       }
     });
     const page = context.pages()[0] ?? (await context.newPage());
+    // site.never holds in the sign-in window too: a forbidden request is aborted and named once on stderr (#222).
+    const warned = new Set<string>();
+    await refuseNever(site, context, (req, rule) => {
+      const url = URL.canParse(req.url) ? new URL(req.url) : undefined;
+      const request = `${req.method} ${url ? `${url.host}${url.pathname}` : "?"}`;
+      if (warned.has(request)) return;
+      warned.add(request);
+      (options.note ?? note)(`the sign-in window sent a request site.never forbids (${request}, ${neverRuleLabel(rule)}: ${rule.why}); it was aborted and the sign-in goes on.`);
+    });
     page.goto(rebase(login.startUrl, site, env)).catch(() => {});
     if (!options.headless) options.note?.(`waiting for sign-in at ${login.startUrl} (up to ${Math.round(timeoutMs / 60_000)} min)`);
     const req = await done;

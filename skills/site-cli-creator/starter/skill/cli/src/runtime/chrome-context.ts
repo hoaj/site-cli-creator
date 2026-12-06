@@ -7,7 +7,7 @@ import { chromeLaunchOptions, chromeNotFound, findChrome } from "./chrome";
 import { parsedBody } from "./decode-body";
 import { Failure, ProfileUnavailable } from "./envelope";
 import { loginHostName, onSiteDomain, siteDomain } from "./hosts";
-import { forbiddenRequest } from "./never";
+import { forbiddenRequest, neverList } from "./never";
 import { effectiveOrigin, isLoginHost, isSignInWall, isTest, signInWallSelector, tokenMatches, type Env, type NeverRule, type PageRequest, type Site } from "./site";
 
 /**
@@ -151,6 +151,27 @@ export async function refuseRedirects(context: BrowserContext, page: Page, refus
     } else void cdp.send("Fetch.continueRequest", { requestId }).catch(() => {});
   });
   await cdp.send("Fetch.enable", { patterns: [{ urlPattern: "*", requestStage: "Request" }] });
+}
+
+/**
+ * The sign-in window's site.never guard (#222): aborts every request of `context`'s pages that site.never forbids, a
+ * redirect hop included (refuseRedirects on each page open now, and on each page opened later from when it opens), and
+ * tells `onRefuse` of each. It ends nothing: the user signs in by hand, and the page may work without the request.
+ * Call it once the first page exists and before it loads anything. With no site.never it adds no route.
+ */
+export async function refuseNever(site: Site, context: BrowserContext, onRefuse: (req: { method: string; url: string }, rule: NeverRule) => void): Promise<void> {
+  if (neverList(site).length === 0) return;
+  const refuse: Refuse = (req) => {
+    const rule = forbiddenRequest(site, req);
+    if (rule) onRefuse(req, rule);
+    return rule !== undefined;
+  };
+  await context.route("**/*", (route) => {
+    const r = route.request();
+    return refuse({ method: r.method(), url: r.url(), body: r.postData() ?? undefined }) ? route.abort() : route.continue();
+  });
+  context.on("page", (page) => void refuseRedirects(context, page, refuse).catch(() => {}));
+  await Promise.all(context.pages().map((page) => refuseRedirects(context, page, refuse)));
 }
 
 /**

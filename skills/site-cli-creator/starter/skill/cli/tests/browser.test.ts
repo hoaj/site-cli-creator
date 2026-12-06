@@ -179,6 +179,15 @@ const server = Bun.serve({
       return page(url.searchParams.get("do") === "hop"
         ? `fetch("/hop-place").catch(() => {});`
         : `fetch("/api/order/place", { method: "POST", body: "{}" }).catch(() => {}); setTimeout(() => fetch("${apiHost.url.origin}/1/indexes/events/query", { method: "POST", body: "{}" }), 300);`);
+    // A sign-in page that sends a request site.never forbids twice, opens a window whose fetch is redirected to one, sends
+    // one through a redirect of its own fetch, then signs in (#222).
+    if (url.pathname === "/never-account")
+      return page(`const place = () => fetch("/api/order/place", { method: "POST", body: "{}" }).catch(() => {});
+        const popup = window.open("/never-popup");
+        const hopped = () => new Promise((done) => { const t = setInterval(() => popup.hopped && (clearInterval(t), done()), 50); });
+        place().then(place).then(hopped).then(() => fetch("/hop-place").catch(() => {}))
+          .then(() => fetch("/graphql", { method: "POST", headers: { authorization: "Bearer tok-1", "content-type": "application/json" }, body: JSON.stringify({ operationName: "me", query: "query me { me { id } }" }) }));`);
+    if (url.pathname === "/never-popup") return page(`setTimeout(() => fetch("/hop-place").catch(() => {}).then(() => (window.hopped = true)), 300);`);
     // A Save that first reads through a GET that redirects to a request site.never forbids (review).
     if (url.pathname === "/hop-orders")
       return page(`
@@ -320,6 +329,33 @@ describe.skipIf(skip)("Chrome", () => {
       fresh.cleanup();
     }
   }, 60_000);
+
+  test("a sign-in, with --from-profile too, aborts every request site.never forbids, a redirect hop and a window it opens included, warns once per request and still signs in (#222)", async () => {
+    const source = tempHome();
+    try {
+      const { chromium } = await import("playwright-core");
+      const seeded = await chromium.launchPersistentContext(source.dir, { ...chromeLaunchOptions(findChrome()), headless: true });
+      await seeded.addCookies([{ name: "seeded_sid", value: "seeded-value", url: server.url.origin, expires: Math.floor(Date.now() / 1000) + 3600 }]);
+      await seeded.close();
+      const s = makeSite({ ...site(), never: [{ path: "/api/order/place*", why: "Placing an order" }] });
+      s.login!.startUrl = `${server.url.origin}/never-account`;
+      for (const fromProfile of [undefined, source.dir]) {
+        received.length = 0;
+        const notes: string[] = [];
+        const signedIn = await chromeLogin(s, { headless: true, fromProfile, note: (m) => notes.push(m), env: { SITE_CLI_HOME: home.dir } });
+        expect(signedIn?.headers.authorization).toBe("Bearer tok-1");
+        expect(received.filter((r) => r === "GET /hop-place")).toHaveLength(2);
+        expect(received.filter((r) => r.endsWith("/api/order/place"))).toEqual([]);
+        const host = server.url.host;
+        expect(notes.filter((m) => m.includes("site.never"))).toEqual([
+          `the sign-in window sent a request site.never forbids (POST ${host}/api/order/place, /api/order/place*: Placing an order); it was aborted and the sign-in goes on.`,
+          `the sign-in window sent a request site.never forbids (GET ${host}/api/order/place, /api/order/place*: Placing an order); it was aborted and the sign-in goes on.`,
+        ]);
+      }
+    } finally {
+      source.cleanup();
+    }
+  }, 90_000);
 
   test("headless refresh that lands on a login host returns null (logged out)", async () => {
     const s = site();
