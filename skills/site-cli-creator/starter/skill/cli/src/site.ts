@@ -41,6 +41,9 @@ export default defineSite({
     // plain fetch, without Chrome, also on a remote server.
   },
   bootstrap: async () => ({ headers: {} }),
+  // auth "none" only: a public site that shows a busy signed-out visitor its sign-in page instead
+  // of the content. Name it, and it exits 5 (blocked "sign-in-wall") instead of Drift:
+  // signInWall: { paths: ["/login"], selector: "form#login" },
   // Non-GET requests the pages send that change no data (token refresh, post-login), so
   // check --writes lets them through; every other non-GET is aborted while a trigger runs.
   readOnlyRequests: [],

@@ -82,8 +82,8 @@ function scaffoldCli(): string {
   const operationTs = join(cli, "src", "runtime", "operation.ts");
   if (existsSync(RUNTIME_OPERATION)) copyFileSync(RUNTIME_OPERATION, operationTs);
   else writeFileSync(operationTs, "export const defineOperation = <T>(op: T): T => op;\n");
-  // operation.ts names html.ts's types, and html.ts throws envelope.ts's ContractError.
-  for (const file of ["html.ts", "envelope.ts"]) if (existsSync(join(RUNTIME, file))) copyFileSync(join(RUNTIME, file), join(cli, "src", "runtime", file));
+  // operation.ts names html.ts's types, html.ts throws envelope.ts's ContractError, and envelope.ts names bot-wall.ts's wall.
+  for (const file of ["html.ts", "envelope.ts", "bot-wall.ts"]) if (existsSync(join(RUNTIME, file))) copyFileSync(join(RUNTIME, file), join(cli, "src", "runtime", file));
   return cli;
 }
 

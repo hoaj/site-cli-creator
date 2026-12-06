@@ -52,6 +52,8 @@ describe("classify", () => {
   test("a check killed by a signal is a crash; a site that blocks the runner is an error to file; a Drift entry with no Fingerprint is counted (review 2)", () => {
     expect(classify(KILLED, "")).toMatchObject({ result: "error", kind: "crash" });
     expect(classify(5, JSON.stringify({ error: { kind: "network", message: "m", blocked: "challenge page" } }))).toMatchObject({ result: "error", kind: "blocked" });
+    // a signed-out site's sign-in wall passes with time: a day the site did not answer, never a reason to turn the check off
+    expect(classify(5, JSON.stringify({ error: { kind: "network", message: "m", blocked: "sign-in-wall" } }))).toMatchObject({ result: "network", kind: "network" });
     const mixed = classify(3, JSON.stringify({ error: { kind: "drift", drifts: [{ operation: "a", fingerprint: FP, diff: [] }, { operation: "b", fingerprint: "", diff: [] }] } }));
     expect(mixed).toMatchObject({ result: "drift", unfiled: 1 });
     expect(mixed.drifts.map((d) => d.fingerprint)).toEqual([FP]);
