@@ -285,6 +285,7 @@ beforeAll(() => {
   writeFileSync(join(work, "to-walled.ts"), "export default async (page) => {\n  await page.goto(new URL('/walled', page.url()).href);\n};\n");
   writeFileSync(join(work, "socket.ts"), "export default async (page) => {\n  await page.waitForFunction(() => window.loaded === true);\n  await page.click('#more');\n  await page.waitForFunction(() => window.clicked === true);\n};\n");
   writeFileSync(join(work, "loaded.ts"), "export default async (page) => {\n  await page.waitForFunction(() => window.loaded === true);\n};\n");
+  writeFileSync(join(work, "broken-late.ts"), "export default async (page) => {\n  await page.waitForFunction(() => window.loaded === true);\n  throw new Error('nope after the calls');\n};\n");
   writeFileSync(join(work, "side-effect.ts"), "export default async (page) => {\n  await page.waitForFunction(() => window.loaded === true);\n  await page.click('#save');\n  await page.waitForFunction(() => !!window.saved);\n};\n");
   writeFileSync(join(work, "explore.ts"), "export default async (page) => {\n  await page.waitForFunction(() => window.loaded === true);\n  await page.click('#bills');\n  await page.waitForFunction(() => window.bills === true);\n  await page.click('#street');\n  await page.waitForFunction(() => window.street === true);\n};\n");
   writeFileSync(join(work, "events.ts"), "export default async (page) => {\n  await page.waitForFunction(() => window.loaded === true);\n  await page.click('#detail');\n  await page.waitForLoadState();\n};\n");
@@ -871,6 +872,22 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
     expect(r.out.error.message).toContain("--script failed: nope");
     expect(r.out.error.message).toContain(`the earlier Capture in ${dir} was kept`);
     expect(r.out.error.message).toContain("fix.md#2c-a-bot-block");
+  }, 120_000);
+
+  test("a --script that fails after the page's calls, with an earlier Capture of the Task: exit 1, the earlier Capture kept byte for byte, the error says so (#214)", async () => {
+    const skill = join(work, "broken-earlier-skill");
+    const dir = earlierCapture(skill, "profile-show");
+    writeFileSync(join(dir, "GET-api-customers-id-profile.shape.json"), '{"earlier":true}\n');
+    const r = await capture(skill, ["--script", join(work, "broken-late.ts")]);
+    expect(r.code).toBe(1);
+    expect(r.files).toEqual(["GET-api-customers-id-profile.shape.json", "index.json"]);
+    expect(readFileSync(join(dir, "GET-api-customers-id-profile.shape.json"), "utf8")).toBe('{"earlier":true}\n');
+    expect(readFileSync(join(dir, "index.json"), "utf8")).toBe('{"task":"profile-show","earlier":true}\n');
+    const message: string = r.out.error.message;
+    expect(message).toContain("--script failed: nope after the calls");
+    expect(message).toContain(`the earlier Capture in ${dir} was kept`);
+    expect(message).not.toContain("shapes so far written");
+    expect(message).not.toContain("fix.md#2c-a-bot-block");
   }, 120_000);
 
   test("a refused --explore keeps the earlier explore Capture (#158)", async () => {

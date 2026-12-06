@@ -620,16 +620,20 @@ await runTool(async () => {
     ? ` A write was aborted on ${suspects.join(", ")}, which the sign-in may go through: if signing in stalled, capture again with ${suspects.map((h) => `--login-host ${h}`).join(" ")}.`
     : "";
   const refusal = recording.loadLog.refusal();
-  // A refused Capture never replaces an earlier Capture of the Task (#158): it keeps it and fails, also when earlier
-  // page loads or calls had data (#160): the Task's data may have been on the refused page. Without an earlier
-  // Capture, one with earlier data is written as usual, with the refusal as a note.
-  const kept = refusal !== undefined && captureFiles(dir).length > 0;
+  // A refused or failed Capture never replaces an earlier Capture of the Task: it keeps it and fails. Refused (#158),
+  // also when earlier page loads or calls had data (#160): the Task's data may have been on the refused page. Failed
+  // (#214): a --script that failed stopped partway, so its shapes may lack the Task's other Operations. Without an
+  // earlier Capture, it is written as usual (refused with earlier data: the refusal as a note; failed: then exit 1).
+  const kept = (refusal !== undefined || scriptError !== undefined) && captureFiles(dir).length > 0;
   const refused = refusal ? refusedPage(refusal, options.headless, kept) : undefined;
   const refusedNote = refused ? ` ${refused}` : "";
   const why = scriptError ? `--script failed: ${firstLine(scriptError.message)}; ` : "";
   // No refusedNote here: every page load the refusal rule reads is also recorded as an Operation (#163).
   if (operations.length === 0) fail(`${why}no calls to ${origin} were recorded, so ${dir} was left as it was.${suspectNote}`);
-  if (kept) fail(`${why}the earlier Capture in ${dir} was kept as it was: this Capture's page load was refused (below), and a refused Capture never replaces an earlier one.${suspectNote}${refusedNote}`);
+  const because = refusal
+    ? "this Capture's page load was refused (below), and a refused Capture never replaces an earlier one"
+    : "its --script failed, and a failed Capture never replaces an earlier one: it may have stopped before some of the Task's calls";
+  if (kept) fail(`${why}the earlier Capture in ${dir} was kept as it was: ${because}.${suspectNote}${refusedNote}`);
   const files = shapeFileNames(operations, new URL(origin).hostname);
   mkdirSync(dir, { recursive: true });
   clearPreviousCapture(dir);
