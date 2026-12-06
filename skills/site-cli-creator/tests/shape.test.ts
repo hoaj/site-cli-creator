@@ -1158,7 +1158,7 @@ describe("WebSockets (#90)", () => {
   });
 
   test("a hint when a socket carried frames to the page, and when one was beyond the Capture's reach; none for a socket that carried nothing", () => {
-    const facts = { write: false, operations: [], loginHosts: [], signInHosts: [], suspects: [], blockedElsewhere: [], blockedRedirects: [], explore: false };
+    const facts = { write: false, operations: [], loginHosts: [], signInHosts: [], suspects: [], blockedElsewhere: [], blockedRequests: [], blockedRedirects: [], explore: false };
     const socket = { host: "www.shop.example", path: "/_stcore/stream", pages: ["/"], sent: 1, received: 3, dropped: 0 };
     const hints = captureHints({ ...facts, sockets: [socket] }).filter((h) => h.includes("WebSocket"));
     expect(hints).toHaveLength(1);
@@ -1173,7 +1173,7 @@ describe("WebSockets (#90)", () => {
 
 describe("login.tokenRequest (#215)", () => {
   const origin = "https://www.shop.example";
-  const facts = { write: false, loginHosts: [], signInHosts: ["login.idp.example"], suspects: [], blockedElsewhere: [], blockedRedirects: [], sockets: [], explore: false };
+  const facts = { write: false, loginHosts: [], signInHosts: ["login.idp.example"], suspects: [], blockedElsewhere: [], blockedRequests: [], blockedRedirects: [], sockets: [], explore: false };
   const bearer = { authorization: `Bearer ${SECRETS.token}`, "content-type": "application/json" };
 
   /** A start page that signs in, loads its data over GraphQL, and only then asks who the user is. */
@@ -1225,5 +1225,16 @@ describe("login.tokenRequest (#215)", () => {
     expect(hint("/api/me")).toEqual([]);
     expect(JSON.stringify(operations)).not.toContain("fields=name");
     expect(JSON.stringify(operations)).not.toContain("/42/");
+  });
+});
+
+describe("--block hint (review, #126)", () => {
+  const facts = { write: false, operations: [], loginHosts: [], signInHosts: [], suspects: [], blockedElsewhere: [], blockedRedirects: [], sockets: [], explore: false };
+
+  test("a request --block aborted gets a hint: the page may have needed it, answer it inside the page with page.route and a reload", () => {
+    const hints = captureHints({ ...facts, blockedRequests: ["GET www.shop.example/api/me"] }).filter((h) => h.includes("blockedRequests"));
+    expect(hints).toHaveLength(1);
+    for (const part of ["page.route(", "fulfill", "page.reload()", "never reaches the site", "reference/add-task.md"]) expect(hints[0]).toContain(part);
+    expect(captureHints({ ...facts, blockedRequests: [] }).join("\n")).not.toContain("blockedRequests");
   });
 });

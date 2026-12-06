@@ -224,6 +224,18 @@ async function load() {
 load();
 </script></body></html>`;
 
+// A page whose own script needs a URL the maintainer blocks (review, #126): it asks who the user is before it loads the data.
+const NEEDS_ME_PAGE = `<!doctype html><html><body><script>
+async function load() {
+  const me = await fetch("/api/me");
+  if (!me.ok) throw new Error("no user");
+  await me.json();
+  await fetch("/data/profile").then((r) => r.json());
+  window.loaded = true;
+}
+load();
+</script></body></html>`;
+
 // A page whose data comes over a WebSocket (#90), as a Streamlit app's does: it sends two frames when the
 // socket opens, then fires the same write to another host five times. A click sends one more frame and
 // starts a Web Worker, whose own socket the page's routing cannot reach. A SharedWorker, whose socket nothing
@@ -310,6 +322,11 @@ beforeAll(() => {
       "",
     ].join("\n"),
   );
+  // Answers the blocked /api/me inside the page, then reloads it (review, #126).
+  writeFileSync(
+    join(work, "answer-me.ts"),
+    "export default async (page) => {\n  await page.route('**/api/me', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: '{}' }));\n  await page.reload();\n  await page.waitForFunction(() => window.loaded === true);\n};\n",
+  );
   writeFileSync(join(work, "to-walled-on-its-own.ts"), "export default async (page) => {\n  await page.waitForURL(/\\/walled$/);\n  await page.waitForLoadState();\n};\n");
   writeFileSync(join(work, "loaded.ts"), "export default async (page) => {\n  await page.waitForFunction(() => window.loaded === true);\n};\n");
   writeFileSync(join(work, "broken-late.ts"), "export default async (page) => {\n  await page.waitForFunction(() => window.loaded === true);\n  throw new Error('nope after the calls');\n};\n");
@@ -330,6 +347,7 @@ beforeAll(() => {
       if (url.pathname.startsWith("/api/") || url.pathname.endsWith(".json")) blockedReceived.push(`${req.method} ${url.pathname}`);
       if (url.pathname === "/") return new Response(PAGE, { headers: { "content-type": "text/html" } });
       if (url.pathname === "/guarded") return new Response(GUARDED_PAGE, { headers: { "content-type": "text/html" } });
+      if (url.pathname === "/needs-me") return new Response(NEEDS_ME_PAGE, { headers: { "content-type": "text/html" } });
       if (url.pathname === "/hop") return Response.redirect(`http://127.0.0.1:${server.port}/api/after-redirect`, 302);
       if (url.pathname === "/data/profile") return json({ ok: true });
       if (url.pathname === "/signed-in") return new Response(SIGNED_IN_PAGE, { headers: { "content-type": "text/html" } });
@@ -996,6 +1014,24 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
     expect(redirects).toEqual([expect.not.stringContaining("times in all"), expect.stringMatching(/, 2 times in all$/)]);
   }, 120_000);
 
+  test("--block on a URL the page's own script needs: a hint says so and how to answer it inside the page, stderr names its path; a page.route that answers it, then a reload, gets the data without the site seeing it (review, #126)", async () => {
+    blockedReceived = [];
+    const broken = await capture(join(work, "needs-me-skill"), ["--script", join(work, "noop.ts"), "--block", "/api/me"], "/needs-me");
+    expect(broken.code, broken.stderr).toBe(0);
+    expect(broken.out.blockedRequests).toEqual(["GET 127.0.0.1/api/me"]);
+    expect(broken.out.operations.map((o: { operation: string }) => o.operation)).not.toContain("GET /data/profile");
+    expect(broken.stderr).toContain("aborted --block request: GET 127.0.0.1/api/me (not recorded)");
+    const hint = (broken.out.hints ?? []).filter((h: string) => h.includes("blockedRequests"));
+    expect(hint).toHaveLength(1);
+    expect(hint[0]).toContain("page.route(");
+    expect(hint[0]).toContain("fulfill");
+    expect(hint[0]).toContain("page.reload()");
+    const answered = await capture(join(work, "needs-me-skill"), ["--script", join(work, "answer-me.ts"), "--block", "/api/me"], "/needs-me");
+    expect(answered.code, answered.stderr).toBe(0);
+    expect(answered.out.operations.map((o: { operation: string }) => o.operation)).toContain("GET /data/profile");
+    expect(blockedReceived).toEqual([]);
+  }, 120_000);
+
   test("a WebSocket: listed in sockets with no values and a hint, frames after a click dropped, a Worker's socket named unstopped, no SharedWorker; a write repeated outside the recorded hosts prints one line, then a count (#90)", async () => {
     framesReceived = [];
     writesReceived = [];
@@ -1031,6 +1067,19 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
     expect(framesReceived).toEqual(expect.arrayContaining(["second tab, no click", "second tab, after its load"]));
     expect(framesReceived).not.toContain("first tab, after its click");
     expect(framesReceived.join("\n")).not.toContain("rerun");
+  }, 120_000);
+
+  test("--profile whose Preferences is no JSON object: kept as Preferences.bad, as Chrome does, and the Capture runs with preloading off (review, #126)", async () => {
+    for (const broken of ["{not json", "null"]) {
+      const profile = join(work, `bad-prefs-${broken.length}`);
+      mkdirSync(join(profile, "Default"), { recursive: true });
+      writeFileSync(join(profile, "Default", "Preferences"), broken);
+      const r = await capture(join(work, "bad-prefs-skill"), ["--script", join(work, "loaded.ts"), "--profile", profile]);
+      expect(r.code, r.stderr).toBe(0);
+      expect(r.stderr).toContain(join(profile, "Default", "Preferences"));
+      expect(readFileSync(join(profile, "Default", "Preferences.bad"), "utf8")).toBe(broken);
+      expect(JSON.parse(readFileSync(join(profile, "Default", "Preferences"), "utf8")).net.network_prediction_options).toBe(2);
+    }
   }, 120_000);
 
   test("nothing recorded: an error, and the previous Capture is left alone", async () => {

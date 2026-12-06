@@ -9,14 +9,14 @@
 // records a read-only walk through the site before the Tasks are known, into
 // <skill>/captures/explore/, with the Operations each page called.
 
-import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { BrowserContext, Page, Request, WebSocketRoute } from "playwright-core";
 import { parseFlags, requireKebab } from "./lib/args";
 import { captureHints } from "./lib/capture-hints";
-import { readJson, writeJson } from "./lib/manifests";
+import { writeJson } from "./lib/manifests";
 import { slugHint } from "./lib/linked-slugs";
 import { EXPLORE, markers, shapeFileNames, type CaptureEntry } from "./lib/operation-shape";
 import { fail, firstLine, progress, runTool } from "./lib/output";
@@ -24,18 +24,18 @@ import { toolCommand } from "./lib/paths";
 import { blockedBy, CaptureRecorder, type Planned } from "./lib/recorder";
 import { LoadLog, pageAnswer, refusedPage, type PageAnswer } from "./lib/refused-page";
 import { parseHttpUrl, parseOrigin } from "./lib/scaffold";
-import { redactPath } from "./lib/shape";
+import { parseJson, redactPath } from "./lib/shape";
 import { loginHostName } from "../starter/skill/cli/src/runtime/site";
 
 const USAGE =
   "bun tools/capture.ts --skill-dir <dir> --task <slug> | --explore --url <start> [--write] [--write-op <op>] [--allow-read <op>] [--block <part>] [--script <file.ts>] [--profile <dir>] [--headless] [--origin <url>] [--login-host <host>]";
 
 const NOTES = [
-  "--script <file.ts> must `export default async (page) => { ... }` (page is a Playwright Page). The tool has already opened --url (and followed its redirects, to a login host too) when the function is called; the Capture stops when it resolves. Drive the page with real input (page.click, page.fill, page.press, locators), not element.click() inside page.evaluate: --write counts only real clicks, key presses and submits. A guard the page needs from its first load on (URLs it must never request) is --block, not a page.route in the script.",
+  "--script <file.ts> must `export default async (page) => { ... }` (page is a Playwright Page). The tool has already opened --url (and followed its redirects, to a login host too) when the function is called; the Capture stops when it resolves. Drive the page with real input (page.click, page.fill, page.press, locators), not element.click() inside page.evaluate: --write counts only real clicks, key presses and submits. A guard the page needs from its first load on (URLs it must never request) is --block, not a page.route in the script. A blocked URL the page's own scripts need can be answered inside the page: page.route(<url>, (r) => r.fulfill(...)), then page.reload(); the request never reaches the site.",
   "Without --script, Chrome opens headed: the user performs the Task, then closes the Task window or presses Enter in the terminal. The Capture ends when no window on the site is left open (windows on other sites, such as a shop the page opened, close with it); a tab the site opened on its own hosts keeps it going. SIGINT or SIGTERM (kill -INT <pid>; stderr prints the pid) is a clean stop that still writes the Capture: use it to end a Capture you run in the background.",
   "--explore records no Task: the user walks through every page worth a command (submitting a form only to show a write; every write is aborted), and the Capture goes to <skill-dir>/captures/explore/ with the Operations each page called (pages). split-capture.ts then copies each chosen read Task's Operations into its own captures/<task>/.",
   "Hosts are host names without scheme or port (login.example.com).",
-  "The profile (~/.site-cli-creator/profile/ by default) keeps cookies between Captures; pass --profile <empty dir> to see a site set its cookies from scratch.",
+  "The profile (~/.site-cli-creator/profile/ by default) keeps cookies between Captures; pass --profile <empty dir> to see a site set its cookies from scratch. The Capture turns off page preloading in the profile it uses, and it stays off.",
 ];
 
 const SETTLE_MS = 5_000;
@@ -98,8 +98,18 @@ async function launch(profile: string, headless: boolean): Promise<BrowserContex
   mkdirSync(profile, { recursive: true, mode: 0o700 });
   // Preloading off (#126): Chrome makes Speculation Rules prefetches and prerenders itself, where no route can
   // abort them (--block, a read Task's writes), so the profile's "Preload pages" setting is "no preloading".
+  // A Preferences file that is no JSON object goes to Preferences.bad, as Chrome itself moves it, and the profile
+  // starts from empty settings.
   const prefsFile = join(profile, "Default", "Preferences");
-  const prefs = existsSync(prefsFile) ? readJson<{ net?: Record<string, unknown> }>(prefsFile) : {};
+  let prefs: { net?: Record<string, unknown> } = {};
+  if (existsSync(prefsFile)) {
+    const read = parseJson(readFileSync(prefsFile, "utf8"));
+    if (read.ok && read.value && typeof read.value === "object" && !Array.isArray(read.value)) prefs = read.value;
+    else {
+      renameSync(prefsFile, `${prefsFile}.bad`);
+      progress(`${prefsFile} is no JSON object: moved to Preferences.bad, as Chrome does with such a file, and the profile starts from empty settings`);
+    }
+  }
   writeJson(prefsFile, { ...prefs, net: { ...prefs.net, network_prediction_options: 2 } });
   const executablePath = process.env.SITE_CLI_CHROME;
   try {
@@ -276,7 +286,10 @@ async function parseOptions(argv: string[]): Promise<Options> {
         help: "a part of a URL the Capture never requests (host/path?query, no scheme: /api/, .json, ?format=), on any host and from the first page load on: aborted before any other rule, not recorded, listed in blockedRequests (robots.txt Disallow rules, without * or $)",
       },
       script: { type: "string", help: "a module that drives the page instead of a person (see notes)" },
-      profile: { type: "string", help: "Chrome profile dir (default ~/.site-cli-creator/profile/)" },
+      profile: {
+        type: "string",
+        help: "Chrome profile dir (default ~/.site-cli-creator/profile/); the Capture turns off page preloading in it (Chrome's Preload pages setting), so --block and a read Task's aborts hold",
+      },
       headless: { type: "boolean", help: "no visible window; only useful with --script" },
       origin: { type: "string", help: "record calls to this origin instead of site.ts's, for this Capture only (an API on another domain is a CLI skill of its own: add-skill --origin, reference/contracts.md, API on another host)" },
       "login-host": { type: "string", multiple: true, help: "a login host not yet in site.ts; its requests are sign-in steps" },
@@ -460,7 +473,8 @@ async function attachRecorder(context: BrowserContext, recorder: CaptureRecorder
     const elsewhere = { method: req.method(), url: req.url(), resourceType: req.resourceType(), headers: req.headers(), postData: req.postDataBuffer() };
     const blocked = recorder.blocks(elsewhere);
     if (blocked) {
-      once(`aborted --block request: ${req.method()} ${new URL(req.url()).hostname} (not recorded)`);
+      const u = new URL(req.url());
+      once(`aborted --block request: ${req.method()} ${u.hostname}${recorder.redactValues(redactPath(u.pathname))} (not recorded)`);
       abort = true;
     } else if (!plan && !recorder.allowElsewhere(elsewhere)) {
       once(`aborted write outside the recorded hosts: ${req.method()} ${new URL(req.url()).hostname} (not recorded)`);
@@ -696,6 +710,7 @@ await runTool(async () => {
     signInHosts,
     suspects,
     blockedElsewhere,
+    blockedRequests,
     blockedRedirects: recorder.blockedRedirects,
     sockets,
     explore,
