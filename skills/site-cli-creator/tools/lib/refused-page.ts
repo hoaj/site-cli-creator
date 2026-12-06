@@ -62,20 +62,18 @@ export function pageAnswer(status: number, headerLines: { name: string; value: s
 export class LoadLog {
   /** In the order the page loads finished. */
   private readonly pages: Promise<PageAnswer | undefined>[] = [];
-  /** The page loads on a login host (site.ts login.hosts, --login-host). */
-  private readonly loginHostPages = new Set<Promise<PageAnswer | undefined>>();
-  /** Each fetch's status, the answer of the page load it was sent from, and whether it went to a login host. */
-  private readonly fetches: { status: number; from?: Promise<PageAnswer | undefined>; loginHost: boolean }[] = [];
+  /** Each fetch's status, the answer of the page load it was sent from, whether it went to a login host, and its Operations. */
+  private readonly fetches: { status: number; from?: Promise<PageAnswer | undefined>; loginHost: boolean; operations: string[] }[] = [];
   private loads: PageAnswer[] = [];
-  private denials: number[] | undefined;
+  /** The Task's data calls (settle): the one set denied() and lostData() read (#221). */
+  private calls: DataCall[] = [];
   /** A call with data sent from the last page load, and one sent from any other (or from none the rule read). */
   private fetchedOnLast = false;
   private fetchedElsewhere = false;
 
   /** A main-frame page load on the recorded hosts; one whose answer cannot be read counts for nothing. */
-  addPage(answer: Promise<PageAnswer | undefined>, loginHost = false): void {
+  addPage(answer: Promise<PageAnswer | undefined>): void {
     this.pages.push(answer);
-    if (loginHost) this.loginHostPages.add(answer);
   }
 
   /**
@@ -84,10 +82,11 @@ export class LoadLog {
    * the site that answers 200. A block page's own calls (a vendor's sensor on the site's origin) are no data
    * either (#159), also when that page load never finished (a challenge that moves on at once, never given to
    * addPage): settle waits up to UNFINISHED_MS for its answer, and a call whose page load's answer never came is data (#219).
-   * `loginHost`: sent to a login host, so it is no data call of the Task for denied().
+   * `loginHost`: sent to a login host, so it is no data call of the Task (denied, lostData). `operations`: the names of
+   * the Operations it was recorded as (several for a batch), which lostData looks up in the earlier Capture.
    */
-  addFetch(status: number, sentFrom?: Promise<PageAnswer | undefined>, loginHost = false): void {
-    this.fetches.push({ status, from: sentFrom, loginHost });
+  addFetch(status: number, sentFrom?: Promise<PageAnswer | undefined>, loginHost = false, operations: string[] = []): void {
+    this.fetches.push({ status, from: sentFrom, loginHost, operations });
   }
 
   /** Waits for every page load's answer; call it before the browser closes. */
@@ -106,20 +105,37 @@ export class LoadLog {
     const data = own.filter((f) => withData(f.status)).map((f) => f.from);
     this.fetchedOnLast = data.some((from) => from !== undefined && from === last);
     this.fetchedElsewhere = data.some((from) => from === undefined || from !== last);
-    // The Task's data calls: its fetches on the site's hosts, or with none, its page loads there (an HTML Task).
-    const fetched = own.filter((f) => !f.loginHost && !isRedirect(f.status)).map((f) => f.status);
-    const loaded = read.filter(([p, a]) => !this.loginHostPages.has(p) && !a.blocked && !isRedirect(a.status)).map(([, a]) => a.status);
-    const calls = fetched.length ? fetched : loaded;
-    this.denials = calls.length && calls.every((s) => DENIALS.has(s)) ? [...new Set(calls)].sort((a, b) => a - b) : undefined;
+    // The Task's data calls (#221): its fetches, XHRs and event streams on the site's hosts. Page loads are none.
+    this.calls = own.filter((f) => !f.loginHost && !isRedirect(f.status)).map(({ status, operations }) => ({ status, operations }));
   }
 
   /**
-   * The statuses, when the site answered every data call of the Task with 401 or 403 (#221): its fetches, XHRs and
-   * event streams, or with none, its page loads. Sign-in steps, calls and page loads on a login host, a block page's
-   * own calls and redirect hops aside. The site refused this session: the data never loaded.
+   * The statuses of every data call, when none answered with data (2xx or 304) and one or more answered 401 or 403
+   * (#221): the site refused this session, or fails for its own page too. Data calls are the Task's fetches, XHRs and
+   * event streams; sign-in steps, calls on a login host, a block page's own calls, redirect hops and page loads aside.
+   * Read on every Capture, with no earlier one to compare.
    */
   denied(): number[] | undefined {
-    return this.denials;
+    const statuses = this.calls.map((c) => c.status);
+    if (statuses.some(withData) || !statuses.some((s) => DENIALS.has(s))) return undefined;
+    return [...new Set(statuses)].sort((a, b) => a - b);
+  }
+
+  /**
+   * What a re-capture lost (#221, review): each Operation that answered with data (2xx or 304) in the earlier Capture
+   * (`earlier`, its shape files) and that a data call now answered 401 or 403, when no data call now answered with
+   * data. Non-empty, the earlier Capture is kept. An Operation the earlier Capture lacks by name counts for nothing, so a
+   * renamed call never keeps it; nor does a call that was denied then too (signed out then, or a public page's call).
+   */
+  lostData(earlier: Answered[]): { operation: string; status: number }[] {
+    if (this.calls.some((c) => withData(c.status))) return [];
+    const hadData = new Set(earlier.filter((op) => op.responses.some((r) => withData(r.status))).map((op) => op.operation));
+    const lost = new Map<string, number>();
+    for (const c of this.calls) {
+      if (!DENIALS.has(c.status)) continue;
+      for (const operation of c.operations) if (hadData.has(operation) && !lost.has(operation)) lost.set(operation, c.status);
+    }
+    return [...lost].map(([operation, status]) => ({ operation, status }));
   }
 
   /**
@@ -166,25 +182,16 @@ export function refusedPage({ status, blocked, earlierData }: Refusal, headless:
   );
 }
 
-/** What sameDenials reads of an Operation: a shape file's, or the recorder's. */
-export type Answered = { operation: string; loginFlow?: true; responses: { status: number }[] };
+/** What lostData reads of an earlier Capture's Operation: its shape file's name and statuses. */
+export type Answered = { operation: string; responses: { status: number }[] };
+
+/** A data call of the Task (#221): its status, and the Operations it was recorded as. */
+type DataCall = { status: number; operations: string[] };
 
 /**
- * Whether the earlier Capture of the Task got the same denials (#221, review): every Operation that answered 401 or 403
- * now, sign-in steps aside, was in the earlier Capture and never answered with data there (a public page's call that
- * asks who is signed in). The denial is then part of the site, not of this session. A denied Operation the earlier
- * Capture lacks, or that answered with data there, is a change: the denial counts.
- */
-export function sameDenials(earlier: Answered[], now: Answered[]): boolean {
-  const before = new Map<string, boolean>();
-  for (const op of earlier) if (op.responses.length) before.set(op.operation, (before.get(op.operation) ?? false) || op.responses.some((r) => withData(r.status)));
-  const denied = now.filter((op) => !op.loginFlow && op.responses.some((r) => DENIALS.has(r.status)));
-  return denied.length > 0 && denied.every((op) => before.get(op.operation) === false);
-}
-
-/**
- * What a Capture says when the site answered every data call with 401 or 403 (#221). `kept`: an earlier Capture of
- * the Task was kept, and the error has already said why, so only the next steps follow.
+ * What a Capture says when no data call answered with data and some answered 401 or 403 (#221, LoadLog.denied), with
+ * the statuses of every data call. `kept`: an earlier Capture of the Task was kept (LoadLog.lostData), and the error has
+ * already said why, so only the next steps follow.
  */
 export function deniedCalls(statuses: number[], headless: boolean, kept: boolean): string {
   const s = statuses.join(" or ");

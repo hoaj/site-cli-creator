@@ -222,6 +222,12 @@ const PUBLIC_ME_PAGE = `<!doctype html><html><body><h1>Opening hours</h1><p>Mond
 fetch("/api/public-me").then(() => (window.loaded = true));
 </script></body></html>`;
 
+// A page under an auth Drift whose side call still answers with data (a feature flag) while the Task's call answers 401
+// (#221, review): written, an accepted limit of the keep rule.
+const PARTLY_DENIED_PAGE = `<!doctype html><html><body><h1>Your account</h1><script>
+fetch("/api/partly/flags").then(() => fetch("/api/denied/profile")).then(() => (window.loaded = true));
+</script></body></html>`;
+
 // A page whose own scripts call URLs a robots.txt rules out while its first load runs (#126): a read, an
 // --allow-read POST, a sign-in step (grant_type), a .json format variant and a redirect into /api/. Its
 // Speculation Rules (as WordPress and Shopify ship) have Chrome itself prefetch and prerender two more.
@@ -400,6 +406,8 @@ beforeAll(() => {
       if (url.pathname === "/denied") return new Response(DENIED_PAGE, { headers: { "content-type": "text/html" } });
       if (url.pathname === "/api/denied/profile" || url.pathname === "/denied/graphql") return json({ errors: [{ message: "Authentication required.", extensions: { code: "UNAUTHENTICATED" } }] }, { status: 401 });
       if (url.pathname === "/api/denied/bills") return json({ error: "FORBIDDEN" }, { status: 403 });
+      if (url.pathname === "/partly-denied") return new Response(PARTLY_DENIED_PAGE, { headers: { "content-type": "text/html" } });
+      if (url.pathname === "/api/partly/flags") return json({ beta: true });
       if (url.pathname === "/public-me") return new Response(PUBLIC_ME_PAGE, { headers: { "content-type": "text/html" } });
       if (url.pathname === "/api/public-me") return json({ error: "Not signed in" }, { status: 401 });
       if (url.pathname === "/shell") return new Response(SHELL_PAGE, { headers: { "content-type": "text/html" } });
@@ -518,6 +526,13 @@ function earlierCapture(skill: string, name: string): string {
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "index.json"), `{"task":"${name}","earlier":true}\n`);
   return dir;
+}
+
+/** An earlier Capture's shape file for `operation`, answered with `status`, as capture.ts writes one; returns its text. */
+function earlierShape(dir: string, file: string, operation: string, status: number): string {
+  const text = `${JSON.stringify({ operation, responses: [{ status, body: { kind: "json" } }] })}\n`;
+  writeFileSync(join(dir, file), text);
+  return text;
 }
 
 function assertNoValues(text: string) {
@@ -1026,36 +1041,61 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
     expect(wallHint(r)).toBeUndefined();
   }, 120_000);
 
-  test("every data call answered 401 or 403, sign-in steps aside: written with a hint and no HTML hint (its calls answered JSON); over an earlier Capture, exit 1 and the earlier one kept byte for byte (#221)", async () => {
-    const r = await capture(join(work, "denied-skill"), ["--script", join(work, "loaded.ts")], "/denied");
-    expect(r.code, JSON.stringify(r.out) + r.stderr).toBe(0);
-    const hints: string = (r.out.hints ?? []).join("\n");
-    expect(hints).toContain("The site answered every data call of this Capture with 401 or 403 (sign-in steps aside)");
-    expect(hints).not.toContain("the data is in the HTML");
+  /** The hint every Capture gets when no data call answered with data and some answered 401 or 403 (#221). */
+  const DENIED_HINT = "The site answered every data call of this Capture with";
 
+  test("#221: an Operation that had data in the earlier Capture now answers 401 or 403 and no data call has data: exit 1, the earlier Capture kept byte for byte, the message names it", async () => {
     const skill = join(work, "denied-earlier-skill");
     const dir = earlierCapture(skill, "profile-show");
-    writeFileSync(join(dir, "GET-api-denied-profile.shape.json"), '{"earlier":true}\n');
+    const shape = earlierShape(dir, "GET-api-denied-profile.shape.json", "GET /api/denied/profile", 200);
     const over = await capture(skill, ["--script", join(work, "loaded.ts")], "/denied");
     expect(over.code, JSON.stringify(over.out) + over.stderr).toBe(1);
     expect(over.files).toEqual(["GET-api-denied-profile.shape.json", "index.json"]);
-    expect(readFileSync(join(dir, "GET-api-denied-profile.shape.json"), "utf8")).toBe('{"earlier":true}\n');
+    expect(readFileSync(join(dir, "GET-api-denied-profile.shape.json"), "utf8")).toBe(shape);
     expect(readFileSync(join(dir, "index.json"), "utf8")).toBe('{"task":"profile-show","earlier":true}\n');
     const message: string = over.out.error.message;
-    expect(message).toContain(`the earlier Capture in ${dir} was kept as it was: the site answered every data call with 401 or 403`);
-    expect(message).toContain("reference/fix.md");
+    expect(message).toContain(`the earlier Capture in ${dir} was kept as it was: GET /api/denied/profile answered with data in it and now answers 401, and no data call of this Capture answered with data`);
+    expect(message).toContain("reference/fix.md#2a-drift");
     expect(message).not.toContain("fix.md#2c-a-bot-block");
   }, 120_000);
 
-  test("a 401 the earlier Capture of the Task got too (a public page's who-is-signed-in call) is part of the site: the re-capture replaces it, exit 0, with the HTML hint and no denied hint (#221, review)", async () => {
+  test("#221: the denied Operation's name differs from the earlier Capture's: written (no keep), with the denied hint", async () => {
+    const skill = join(work, "denied-renamed-skill");
+    const dir = earlierCapture(skill, "profile-show");
+    earlierShape(dir, "GET-api-v1-profile.shape.json", "GET /api/v1/profile", 200);
+    const r = await capture(skill, ["--script", join(work, "loaded.ts")], "/denied");
+    expect(r.code, JSON.stringify(r.out) + r.stderr).toBe(0);
+    expect(r.files).toContain("GET-api-denied-profile.shape.json");
+    expect(r.files).not.toContain("GET-api-v1-profile.shape.json");
+    expect((r.out.hints ?? []).join("\n")).toContain(DENIED_HINT);
+  }, 120_000);
+
+  test("#221: two signed-out Captures in a row: both written, both with the denied hint", async () => {
+    const skill = join(work, "denied-skill");
+    for (const run of ["first", "second"]) {
+      const r = await capture(skill, ["--script", join(work, "loaded.ts")], "/denied");
+      expect(r.code, run + JSON.stringify(r.out) + r.stderr).toBe(0);
+      expect((r.out.hints ?? []).join("\n"), run).toContain(`${DENIED_HINT} 401 or 403 (sign-in steps aside)`);
+    }
+  }, 120_000);
+
+  test("#221: a public page with its data in the page load and a who-is-signed-in call that answers 401: written, first and as a re-capture, with the HTML hint", async () => {
     const skill = join(work, "public-me-skill");
-    const first = await capture(skill, ["--script", join(work, "loaded.ts")], "/public-me");
-    expect(first.code, JSON.stringify(first.out) + first.stderr).toBe(0);
-    const again = await capture(skill, ["--script", join(work, "loaded.ts")], "/public-me");
-    expect(again.code, JSON.stringify(again.out) + again.stderr).toBe(0);
-    const hints: string = (again.out.hints ?? []).join("\n");
-    expect(hints).toContain("the data is in the HTML");
-    expect(hints).not.toContain("answered every data call");
+    for (const run of ["first", "again"]) {
+      const r = await capture(skill, ["--script", join(work, "loaded.ts")], "/public-me");
+      expect(r.code, run + JSON.stringify(r.out) + r.stderr).toBe(0);
+      expect((r.out.hints ?? []).join("\n"), run).toContain("the data is in the HTML");
+    }
+  }, 120_000);
+
+  test("#221: earlier with data, now one call answers 200 with data and the Task's call 401: written (an accepted limit)", async () => {
+    const skill = join(work, "partly-denied-skill");
+    const dir = earlierCapture(skill, "profile-show");
+    earlierShape(dir, "GET-api-denied-profile.shape.json", "GET /api/denied/profile", 200);
+    const r = await capture(skill, ["--script", join(work, "loaded.ts")], "/partly-denied");
+    expect(r.code, JSON.stringify(r.out) + r.stderr).toBe(0);
+    expect(r.files).toContain("GET-api-partly-flags.shape.json");
+    expect((r.out.hints ?? []).join("\n")).not.toContain(DENIED_HINT);
   }, 120_000);
 
   test("--block: requests the page makes while its first load runs never reach the site, over sign-in steps, --allow-read and Speculation Rules, and are listed in blockedRequests; a redirect into one is named, on stderr once (#126)", async () => {

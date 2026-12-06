@@ -5,7 +5,7 @@ import type { OperationShape, SocketEntry } from "./operation-shape";
 export type CaptureFacts = {
   /** refusedPage()'s sentence, when the site refused this Chrome. */
   refused?: string;
-  /** deniedCalls()'s sentence, when the site answered every data call with 401 or 403 (#221). */
+  /** deniedCalls()'s sentence, when no data call answered with data and some answered 401 or 403 (#221). */
   denied?: string;
   write: boolean;
   writeOp?: string;
@@ -69,10 +69,11 @@ export function captureHints(c: CaptureFacts): string[] {
     );
   }
   // A site whose data arrives in no JSON call (#102): say where it is instead of leaving only page loads to drop.
-  // A denied Capture (every data call answered 401 or 403) has its own hint: its calls were refused, the data is not in the HTML (#221).
+  // Only a call that answered JSON with data (2xx) means the data is elsewhere: a call's JSON error (a 401 in an auth Drift,
+  // a public page's who-is-signed-in call) does not, so a denied Capture still gets this hint (#221, review).
   const data = c.operations.filter((op) => !op.loginFlow && !op.serverAction && !op.rsc);
   const plainJson = data.some((op) => !op.html && op.responses.some((r) => r.status >= 200 && r.status < 300 && r.body.kind === "json"));
-  if (!plainJson && !c.denied && data.some((op) => op.html)) {
+  if (!plainJson && data.some((op) => op.html)) {
     hints.push(
       "No call answered plain JSON, and some answered HTML (html: true): the data is in the HTML. Keep the page load or fragment that holds it as an HTML Operation, whose Contract picks values with CSS selectors from the shape file's outline (reference/contracts.md, HTML Operations).",
     );

@@ -22,7 +22,7 @@ import { EXPLORE, markers, shapeFileNames, type CaptureEntry } from "./lib/opera
 import { fail, firstLine, progress, runTool } from "./lib/output";
 import { toolCommand } from "./lib/paths";
 import { blockedBy, CaptureRecorder, type Planned } from "./lib/recorder";
-import { deniedCalls, LoadLog, pageAnswer, refusedPage, sameDenials, type Answered, type PageAnswer } from "./lib/refused-page";
+import { deniedCalls, LoadLog, pageAnswer, refusedPage, type Answered, type PageAnswer } from "./lib/refused-page";
 import { parseHttpUrl, parseOrigin } from "./lib/scaffold";
 import { parseJson, redactPath } from "./lib/shape";
 import { loginHostName } from "../starter/skill/cli/src/runtime/site";
@@ -563,13 +563,13 @@ async function attachRecorder(context: BrowserContext, recorder: CaptureRecorder
   context.on("requestfinished", (req) => {
     const plan = planOf(req);
     const answer = pageAnswers.get(req);
-    if (open && answer) loadLog.addPage(answer, onLoginHost(req));
+    if (open && answer) loadLog.addPage(answer);
     track(req, async () => {
       if (!plan) return;
       const response = await req.response();
       const headers = await req.allHeaders().catch(() => req.headers());
       if (!response) return recorder.record(plan, { headers });
-      if (!plan.loginFlow && req.resourceType() !== "document") loadLog.addFetch(response.status(), sentFrom.get(req), onLoginHost(req));
+      if (!plan.loginFlow && req.resourceType() !== "document") loadLog.addFetch(response.status(), sentFrom.get(req), onLoginHost(req), plan.calls.map((c) => c.shape.operation));
       const body = await response.body().catch(() => null);
       const responseHeaders = await response.allHeaders().catch(() => response.headers());
       recorder.record(plan, { headers, response: { status: response.status(), headers: responseHeaders, body } });
@@ -668,14 +668,17 @@ await runTool(async () => {
   const blockNote = scriptError && blockedRequests.length ? ` ${BLOCKED_HINT}` : "";
   const blocked = blockNote ? { blockedRequests } : undefined;
   const refusal = recording.loadLog.refusal();
-  // Denials the earlier Capture got too (a public page's who-is-signed-in call) are part of the site: no denied Capture.
-  const denials = refusal || sameDenials(earlierOperations(dir), operations) ? undefined : recording.loadLog.denied();
-  // A refused, denied or failed Capture never replaces an earlier Capture of the Task: it keeps it and fails. Refused
+  // No data call answered with data and some 401 or 403 (#221): a hint on every Capture, with no comparison.
+  const denials = refusal ? undefined : recording.loadLog.denied();
+  // What the earlier Capture had data for that now answers 401 or 403, with no data call answering data (#221, review).
+  const lost = refusal ? [] : recording.loadLog.lostData(earlierOperations(dir));
+  // A refused, data-losing or failed Capture never replaces an earlier Capture of the Task: it keeps it and fails. Refused
   // (#158), also when earlier page loads or calls had data (#160): the Task's data may have been on the refused page.
-  // Denied (#221): the site answered every data call with 401 or 403, so the shapes hold only its errors. Failed (#214):
-  // a --script that failed stopped partway, so its shapes may lack the Task's other Operations. Without an earlier
-  // Capture, it is written as usual (refused with earlier data: the refusal as a note; denied: a hint; failed: then exit 1).
-  const kept = (refusal !== undefined || denials !== undefined || scriptError !== undefined) && captureFiles(dir).length > 0;
+  // Lost data (#221): Operations that had data in the earlier Capture now answer 401 or 403 and nothing has data, so the
+  // shapes hold only the site's errors. Failed (#214): a --script that failed stopped partway, so its shapes may lack the
+  // Task's other Operations. Without an earlier Capture, it is written as usual (refused with earlier data: the refusal as
+  // a note; denied: a hint; failed: then exit 1).
+  const kept = (refusal !== undefined || lost.length > 0 || scriptError !== undefined) && captureFiles(dir).length > 0;
   const refused = refusal ? refusedPage(refusal, options.headless, kept) : undefined;
   const refusedNote = refused ? ` ${refused}` : "";
   const denied = denials ? deniedCalls(denials, options.headless, kept) : undefined;
@@ -685,8 +688,8 @@ await runTool(async () => {
   if (operations.length === 0) fail(`${why}no calls to ${origin} were recorded, so ${dir} was left as it was.${suspectNote}${blockNote}`, blocked);
   const because = refusal
     ? "this Capture's page load was refused (below), and a refused Capture never replaces an earlier one"
-    : denials
-      ? `the site answered every data call with ${denials.join(" or ")} (sign-in steps aside), so this Capture holds only its error answers and never replaces an earlier one`
+    : lost.length
+      ? `${lost.map((l) => l.operation).join(", ")} answered with data in it and now ${lost.length === 1 ? "answers" : "answer"} ${[...new Set(lost.map((l) => l.status))].sort().join(" or ")}, and no data call of this Capture answered with data (sign-in steps aside), so it holds only the site's error answers and never replaces an earlier one`
       : "its --script failed, and a failed Capture never replaces an earlier one: it may have stopped before some of the Task's calls";
   if (kept) fail(`${why}the earlier Capture in ${dir} was kept as it was: ${because}.${suspectNote}${refusedNote}${deniedNote}${blockNote}`, blocked);
   const files = shapeFileNames(operations, new URL(origin).hostname);

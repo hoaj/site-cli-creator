@@ -1,6 +1,6 @@
 // When a Capture says the site refused its Chrome (tools/lib/refused-page.ts), without a browser.
 import { describe, expect, test } from "bun:test";
-import { deniedCalls, LoadLog, pageAnswer, refusedPage, sameDenials, type PageAnswer, type Refusal } from "../tools/lib/refused-page";
+import { deniedCalls, LoadLog, pageAnswer, refusedPage, type PageAnswer, type Refusal } from "../tools/lib/refused-page";
 
 const BLOCK_PAGE = "<html><head><title>Attention Required! | Cloudflare</title></head><body></body></html>";
 /** A SPA's empty shell: nothing to read until its script loads the data. */
@@ -161,69 +161,81 @@ describe("LoadLog.refusal", () => {
   });
 });
 
-describe("LoadLog.denied (#221)", () => {
-  type Fetch = { status: number; from?: Promise<PageAnswer | undefined>; loginHost?: boolean };
-  async function denied(pages: (PageAnswer & { loginHost?: boolean })[], fetches: Fetch[]): Promise<number[] | undefined> {
-    const log = new LoadLog();
-    for (const { loginHost, ...p } of pages) log.addPage(Promise.resolve(p), loginHost);
-    for (const f of fetches) log.addFetch(f.status, f.from, f.loginHost);
-    await log.settle();
-    return log.denied();
+describe("LoadLog's data calls: denied and lostData (#221, review)", () => {
+  type Fetch = { status: number; from?: Promise<PageAnswer | undefined>; loginHost?: boolean; operations?: string[] };
+  async function log(pages: PageAnswer[], fetches: Fetch[]): Promise<LoadLog> {
+    const l = new LoadLog();
+    for (const p of pages) l.addPage(Promise.resolve(p));
+    for (const f of fetches) l.addFetch(f.status, f.from, f.loginHost, f.operations);
+    await l.settle();
+    return l;
   }
+  const denied = async (pages: PageAnswer[], fetches: Fetch[]) => (await log(pages, fetches)).denied();
   const page = { status: 200 };
+  /** An Operation of the earlier Capture, as its shape file holds it. */
+  const op = (operation: string, ...statuses: number[]) => ({ operation, responses: statuses.map((status) => ({ status })) });
+  const call = (operation: string, status: number, more: Partial<Fetch> = {}): Fetch => ({ status, operations: [operation], ...more });
 
-  test("every data call answered 401 or 403: their statuses, whatever the page loads answered", async () => {
+  test("denied: no data call answered with data and one or more 401 or 403: the statuses of every data call", async () => {
     expect(await denied([page], [{ status: 401 }, { status: 401 }])).toEqual([401]);
     expect(await denied([page], [{ status: 403 }, { status: 401 }])).toEqual([401, 403]);
+    expect(await denied([page], [{ status: 401 }, { status: 404 }])).toEqual([401, 404]);
   });
 
-  test("one data call that answered anything else, or none at all: undefined", async () => {
-    for (const status of [200, 304, 404, 500]) expect(await denied([page], [{ status: 401 }, { status }])).toBeUndefined();
+  test("denied: a data call that answered with data (2xx or 304), no 401 or 403, or no data call at all: undefined", async () => {
+    for (const status of [200, 204, 304]) expect(await denied([page], [{ status: 401 }, { status }])).toBeUndefined();
+    expect(await denied([page], [{ status: 404 }, { status: 500 }])).toBeUndefined();
     expect(await denied([page], [])).toBeUndefined();
     expect(await denied([], [])).toBeUndefined();
+  });
+
+  test("page loads are no data calls: a page load that answered 401 or 403, or 200, decides nothing", async () => {
+    expect(await denied([{ status: 401 }], [])).toBeUndefined();
+    expect(await denied([{ status: 200 }], [{ status: 401 }])).toEqual([401]);
   });
 
   test("calls on a login host, redirect hops and a block page's own calls are no data calls of the Task", async () => {
     expect(await denied([page], [{ status: 401 }, { status: 200, loginHost: true }])).toEqual([401]);
     expect(await denied([page], [{ status: 302 }, { status: 401 }])).toEqual([401]);
-    const log = new LoadLog();
     const wall = Promise.resolve<PageAnswer>({ status: 403, blocked: "imperva" });
     const own = Promise.resolve<PageAnswer>(page);
-    log.addPage(own);
-    log.addPage(wall);
-    log.addFetch(401, own);
-    log.addFetch(200, wall);
-    await log.settle();
-    expect(log.denied()).toEqual([401]);
+    const l = new LoadLog();
+    l.addPage(own);
+    l.addPage(wall);
+    l.addFetch(401, own);
+    l.addFetch(200, wall);
+    await l.settle();
+    expect(l.denied()).toEqual([401]);
   });
 
-  test("with no data call, the page loads on the site's hosts are the Task's (an HTML Task): every one 401 or 403, login-host pages, block pages and redirects aside", async () => {
-    expect(await denied([{ status: 200, loginHost: true }, { status: 302 }, { status: 401 }], [])).toEqual([401]);
-    expect(await denied([{ status: 401 }, { status: 200 }], [])).toBeUndefined();
-    expect(await denied([{ status: 403, blocked: "cloudflare" }], [])).toBeUndefined();
-    // A login host's fetch is no data call: the page loads still decide.
-    expect(await denied([{ status: 401 }], [{ status: 200, loginHost: true }])).toEqual([401]);
-  });
-});
-
-describe("sameDenials (#221, review)", () => {
-  const op = (operation: string, ...statuses: number[]) => ({ operation, responses: statuses.map((status) => ({ status })) });
-
-  test("every call denied now was denied, and never answered with data, in the earlier Capture too: true (the denial is part of the site)", () => {
-    expect(sameDenials([op("GET /api/me", 401), op("GET /", 200)], [op("GET /api/me", 401), op("GET /", 200)])).toBe(true);
-    expect(sameDenials([op("GET /api/me", 401), op("GET /api/flags", 403)], [op("GET /api/me", 401), op("GET /api/flags", 403)])).toBe(true);
+  test("lostData: an Operation that answered with data in the earlier Capture now answers 401 or 403, and no data call answered with data: that Operation and its status", async () => {
+    const now = await log([page], [call("GET /api/bills", 401), call("getCustomer", 403), call("GET /api/me", 401)]);
+    expect(now.lostData([op("GET /api/bills", 200), op("getCustomer", 304), op("GET /api/me", 401), op("GET /", 200)])).toEqual([
+      { operation: "GET /api/bills", status: 401 },
+      { operation: "getCustomer", status: 403 },
+    ]);
+    // A batch is one call that carries several Operations.
+    expect((await log([page], [{ status: 401, operations: ["a", "getCustomer"] }])).lostData([op("getCustomer", 200)])).toEqual([{ operation: "getCustomer", status: 401 }]);
   });
 
-  test("a denied call that answered with data before, or that the earlier Capture lacks: false (the session or the site changed)", () => {
-    expect(sameDenials([op("GET /api/bills", 200)], [op("GET /api/bills", 401)])).toBe(false);
-    expect(sameDenials([op("GET /api/me", 401), op("GET /api/bills", 304)], [op("GET /api/me", 401), op("GET /api/bills", 403)])).toBe(false);
-    expect(sameDenials([op("GET /api/me", 401)], [op("GET /api/me", 401), op("GET /api/v2/bills", 401)])).toBe(false);
-    expect(sameDenials([], [op("GET /api/me", 401)])).toBe(false);
+  test("lostData: an Operation the earlier Capture lacks by name never keeps it (the site renamed a call)", async () => {
+    expect((await log([page], [call("GET /api/v2/bills", 401)])).lostData([op("GET /api/bills", 200)])).toEqual([]);
+    expect((await log([page], [call("GET /api/bills", 401)])).lostData([])).toEqual([]);
   });
 
-  test("sign-in steps and calls not denied now count for nothing; with no denied call, false", () => {
-    expect(sameDenials([op("GET /api/me", 401)], [op("GET /api/me", 401), { ...op("POST /oauth/token", 401), loginFlow: true as const }, op("GET /", 200)])).toBe(true);
-    expect(sameDenials([op("GET /", 200)], [op("GET /", 200)])).toBe(false);
+  test("lostData: an earlier Capture that got the same 401 or 403 (signed out then too, or a public page's who-is-signed-in call) keeps nothing", async () => {
+    expect((await log([page], [call("GET /api/me", 401)])).lostData([op("GET /api/me", 401)])).toEqual([]);
+    expect((await log([page], [call("GET /api/me", 401)])).lostData([op("GET /", 200), op("GET /api/me", 401)])).toEqual([]);
+  });
+
+  test("lostData: a data call that answered with data now keeps nothing, even with the Task's call denied (an accepted limit)", async () => {
+    expect((await log([page], [call("GET /api/flags", 200), call("GET /api/bills", 401)])).lostData([op("GET /api/bills", 200)])).toEqual([]);
+  });
+
+  test("lostData: a page load, a login host's call and a redirect hop are no data calls: none of them is lost", async () => {
+    expect((await log([{ status: 401 }], [])).lostData([op("GET /account", 200)])).toEqual([]);
+    expect((await log([page], [call("GET /api/bills", 401, { loginHost: true })])).lostData([op("GET /api/bills", 200)])).toEqual([]);
+    expect((await log([page], [call("GET /api/bills", 302)])).lostData([op("GET /api/bills", 200)])).toEqual([]);
   });
 });
 
