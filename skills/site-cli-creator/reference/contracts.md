@@ -329,7 +329,7 @@ bootstrap: async (ctx) => {
 Some sites' pages hold no data: their frontend asks a hosted search or data service on another host, with a public client key the page's script holds. Plain fetch of the site's pages may even be refused while the service answers.
 
 - **`origin`:** the service's host (`add-skill --origin https://<service host>`). The site itself appears only in `bootstrap`.
-- **Capture:** `--url <the site's page that asks the service>`. A search sent as a POST is aborted in a read Task: add `--allow-read <its path>`. A version number the service puts first in every path (`/1/indexes/…`) stays in the Operation's path.
+- **Capture:** `--url <the site's page that asks the service>`. A search sent as a POST is aborted in a read Task: add `--allow-read <its path>`. A one-digit version the service puts first in every path (`/1/indexes/…`) stays in the Operation's path; two or more digits there become `:id`.
 - **`auth`:** `none`.
 - **`bootstrap`:** gets the key. When the page's source, or a script it serves, holds it as it is sent, `ctx.fetch` that and read it. Otherwise `ctx.pageRequest` the page, with `bootstrapNeedsChrome: true`, and read the key where its request carries it: the query string or a header. Return it as the headers the service accepts (many take a key as a header as well as a query parameter).
 - **A key that only works from the site's pages** (the service checks `origin` or `referer`): put those fixed values in `site.ts`'s `headers`, which go to the origin (the service) only.

@@ -121,20 +121,12 @@ export function bearerClaims(authorization: string | undefined): Shape | undefin
   }
 }
 
-/** A key that names an id (`id`, `user_id`, `userId`, `objectIDs`), not one that only ends in the letters (`paid`). */
-const ID_KEY = /(?:^|[_-])(?:id|Id|ID)s?$|[a-z0-9](?:Id|ID)s?$/;
-
-/**
- * Every string value inside a JSON value (not its keys: those name fields), and every number under an id key, for
- * recognising values in URL paths later. Other numbers are counts and times (`nbPages: 1`), no one's id.
- */
-function collectValues(value: unknown, into: (s: string) => void, depth = 0, key = ""): void {
+/** Every string value inside a JSON value (not its keys: those name fields), for recognising values in URL paths later. */
+function collectStrings(value: unknown, into: (s: string) => void, depth = 0): void {
   if (depth > 32 || value === null || value === undefined) return;
   if (typeof value === "string") into(value);
-  else if (typeof value === "number") {
-    if (ID_KEY.test(key)) into(String(value));
-  } else if (Array.isArray(value)) for (const v of value) collectValues(v, into, depth + 1, key);
-  else if (typeof value === "object") for (const [k, v] of Object.entries(value as Record<string, unknown>)) collectValues(v, into, depth + 1, k);
+  else if (Array.isArray(value)) for (const v of value) collectStrings(v, into, depth + 1);
+  else if (typeof value === "object") for (const v of Object.values(value as Record<string, unknown>)) collectStrings(v, into, depth + 1);
 }
 
 function httpHost(url: string): string | null {
@@ -195,8 +187,6 @@ export class CaptureRecorder {
   /** Values seen in bodies, variables and query strings, as sent. Memory only. */
   private readonly values = new Set<string>();
   private readonly valueWords = new Set<string>();
-  /** Values of one or two digits seen as values: too short for redactValues, but never kept as an API version (restPath). Memory only. */
-  private readonly shortNumbers = new Set<string>();
   private readonly linked = new LinkedSlugs();
   /** The calls of the write that went through with --write. */
   private written: OperationShape[] = [];
@@ -209,8 +199,9 @@ export class CaptureRecorder {
   /** WebSockets the pages opened, by host and redacted path, in the order first opened. */
   private readonly socketsSeen = new Map<string, SocketEntry>();
   /**
-   * Per host: the number of one or two digits that every REST call to it starts its path with, followed by another
-   * segment (an API version, `/1/indexes/…`); null once a call had another or none (SPEC §3).
+   * Per host: the single digit 1-9 that every REST call to it starts its path with, followed by another segment (an
+   * API version, `/1/indexes/…`); null once a call had another or none. Two digits are never a version: they may be
+   * a user's id (`/42/orders`) (SPEC §3).
    */
   private readonly versions = new Map<string, string | null>();
   /**
@@ -285,7 +276,6 @@ export class CaptureRecorder {
 
   private remember(text: string): void {
     const s = text.trim();
-    if (/^\d{1,2}$/.test(s)) this.shortNumbers.add(s);
     if (s.length < 3 || s.length > 200) return;
     this.values.add(s);
     for (const w of s.split(/[\s,;|/()]+/)) if (w.length >= 3) this.valueWords.add(w);
@@ -319,7 +309,7 @@ export class CaptureRecorder {
       parsed = parseJson(text);
       if (parsed.ok) {
         gql = graphqlFromBody(parsed.value, { graphqlPath });
-        collectValues(parsed.value, (s) => this.remember(s));
+        collectStrings(parsed.value, (s) => this.remember(s));
       } else if (mediaType(contentType) === "application/x-www-form-urlencoded") {
         for (const v of new URLSearchParams(text).values()) this.remember(v);
       }
@@ -386,7 +376,7 @@ export class CaptureRecorder {
     parsed: ReturnType<typeof parseJson> | undefined,
   ): Planned {
     const effect: Effect = READ_METHODS.has(method) ? "read" : "write";
-    const version = /^\/(\d{1,2})\/[^/]/.exec(url.pathname)?.[1] ?? null;
+    const version = /^\/([1-9])\/[^/]/.exec(url.pathname)?.[1] ?? null;
     this.versions.set(host, !this.versions.has(host) || this.versions.get(host) === version ? version : null);
     // Next.js: a server action POSTs to the page itself with a `next-action` header; nothing shows
     // whether it writes. An RSC stream is the page's render, not data.
@@ -538,7 +528,7 @@ export class CaptureRecorder {
     if (response?.body && response.body.length > 0) {
       parsed = parseJson(response.body.toString("utf8"));
       if (parsed.ok) {
-        collectValues(parsed.value, (s) => {
+        collectStrings(parsed.value, (s) => {
           this.remember(s);
           if (looksLikeHtml(s)) this.addLinks(s, planned.url);
         });
@@ -635,13 +625,10 @@ export class CaptureRecorder {
     return this.linked.has(segment);
   }
 
-  /**
-   * A REST Operation's path as written: its host's API version kept (`versions`) unless it is a value the Capture
-   * sent or received (a user's id in `/42/orders`), value-like segments redacted.
-   */
+  /** A REST Operation's path as written: its host's API version kept (`versions`), value-like segments redacted. */
   private restPath(shape: { host: string; path: string; navigation?: true }): string {
     const version = this.versions.get(shape.host);
-    const path = version && !this.shortNumbers.has(version) && shape.path.startsWith("/:id/") ? `/${version}${shape.path.slice(4)}` : shape.path;
+    const path = version && shape.path.startsWith("/:id/") ? `/${version}${shape.path.slice(4)}` : shape.path;
     return this.redactValues(path, shape.navigation);
   }
 

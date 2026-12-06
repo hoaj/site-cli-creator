@@ -496,7 +496,7 @@ describe("Capture safety", () => {
       return r.operations().map((s) => s.operation);
     };
 
-    test("a number of one or two digits that every REST call to a host starts with is kept (an API version), not :id", () => {
+    test("a single digit 1-9 that every REST call to a host starts with is kept (an API version), not :id", () => {
       const r = new CaptureRecorder({ origin: api, allowRead: ["/indexes/events/query"] });
       const search = req({ url: `${api}/1/indexes/events/query`, method: "POST", postData: json({ query: "" }), headers: { "content-type": "application/json" } });
       for (const call of [req({ url: `${api}/1/indexes/events/settings` }), search]) {
@@ -509,42 +509,39 @@ describe("Capture safety", () => {
       expect(ops.map((s) => (s.kind === "rest" ? s.path : ""))).toEqual(["/1/indexes/events/settings", "/1/indexes/events/query"]);
     });
 
-    test("but not when the calls to a host differ in it, a call lacks it, nothing follows it or it is longer", () => {
+    test("but not when the calls to a host differ in it, a call lacks it, nothing follows it, it is 0 or it is longer", () => {
       expect(names(api, [`${api}/1/items/a`, `${api}/2/items/b`])).toEqual(["GET /:id/items/a", "GET /:id/items/b"]);
       expect(names(api, [`${api}/1/a`, `${api}/b`])).toEqual(["GET /:id/a", "GET /b"]);
       expect(names(api, [`${api}/7`])).toEqual(["GET /:id"]);
+      expect(names(api, [`${api}/0/x`])).toEqual(["GET /:id/x"]);
       expect(names(api, [`${api}/1234/x`])).toEqual(["GET /:id/x"]);
       // Per host: each host's calls decide for that host.
       expect(names("https://www.shop.example", ["https://api.shop.example/1/x", "https://cdn.shop.example/2/y"])).toEqual(["GET /1/x", "GET /2/y"]);
     });
 
-    test("the documented limit (SPEC §3): a constant small tenant index in that place is kept too", () => {
-      expect(names(api, [`${api}/12/products`, `${api}/12/cart`])).toEqual(["GET /12/products", "GET /12/cart"]);
-    });
-
-    test("but never a number the Capture sent or received: a user's id is redacted, in every output (review)", () => {
+    test("two digits are never a version: a user's id first in every path is :id, in every output, and so is a rare two-digit version (SPEC §3, review)", () => {
       const site = "https://www.shop.example";
-      // The user's id, from another host's answer (as a string, or a number under an id key) or sent as a query value.
-      for (const [me, sent] of [[{ user: { id: "42" } }, ""], [{ userId: 42 }, ""], [{}, "?owner=42"]] as const) {
-        const r = new CaptureRecorder({ origin: site, allowWrite: true });
-        r.record(r.plan(req({ url: `https://accounts.shop.example/api/me${sent}` }))!, { response: { ...answered.response, body: json(me) } });
-        for (const url of [`${site}/42/orders`, `${site}/42/profile`]) r.record(r.plan(req({ url }))!, answered);
-        r.noteGesture(TAB);
-        const write = r.plan(req({ url: `${site}/42/orders`, method: "POST", postData: json({}), headers: { "content-type": "application/json" } }))!;
-        expect(r.shouldAbort(write)).toBe(false);
-        r.record(write, answered);
-        const ops = r.operations();
-        expect(ops.map((s) => s.operation)).toEqual(["GET /api/me", "GET /:id/orders", "GET /:id/profile", "POST /:id/orders"]);
-        expect(ops.map((s) => (s.kind === "rest" ? s.path : ""))).toEqual(["/api/me", "/:id/orders", "/:id/profile", "/:id/orders"]);
-        expect(r.wrote).toBe("POST /:id/orders");
-        expect(JSON.stringify(ops)).not.toMatch(/\/42\b/);
-      }
+      const r = new CaptureRecorder({ origin: site, allowWrite: true });
+      for (const url of [`${site}/42/orders`, `${site}/42/profile`]) r.record(r.plan(req({ url }))!, answered);
+      r.noteGesture(TAB);
+      const write = r.plan(req({ url: `${site}/42/orders`, method: "POST", postData: json({}), headers: { "content-type": "application/json" } }))!;
+      expect(r.shouldAbort(write)).toBe(false);
+      r.record(write, answered);
+      const ops = r.operations();
+      expect(ops.map((s) => s.operation)).toEqual(["GET /:id/orders", "GET /:id/profile", "POST /:id/orders"]);
+      expect(ops.map((s) => (s.kind === "rest" ? s.path : ""))).toEqual(["/:id/orders", "/:id/profile", "/:id/orders"]);
+      expect(r.wrote).toBe("POST /:id/orders");
+      expect(JSON.stringify(ops)).not.toMatch(/\/42\b/);
+      expect(names(api, [`${api}/10/x`, `${api}/10/y`])).toEqual(["GET /:id/x", "GET /:id/y"]);
     });
 
-    test("a number in an answer that is no id (a count, a time) leaves the version alone", () => {
+    test("a 1 the Capture sent or received elsewhere (?page=1, an objectID, an id) leaves the version alone (review)", () => {
       const r = new CaptureRecorder({ origin: api });
-      r.record(r.plan(req({ url: `${api}/1/indexes/events/query` }))!, { response: { ...answered.response, body: json({ hits: [], nbPages: 1, processingTimeMS: 1 }) } });
-      expect(r.operations().map((s) => s.operation)).toEqual(["GET /1/indexes/events/query"]);
+      const answer = (body: unknown) => ({ response: { ...answered.response, body: json(body) } });
+      r.record(r.plan(req({ url: `${api}/1/indexes/events/query?page=1` }))!, answer({ hits: [{ objectID: "1" }] }));
+      r.record(r.plan(req({ url: `${api}/1/indexes/events/settings` }))!, answer({ id: 1 }));
+      expect(r.operations().map((s) => s.operation)).toEqual(["GET /1/indexes/events/query", "GET /1/indexes/events/settings"]);
+      expect(r.operations().map((s) => (s.kind === "rest" ? s.path : ""))).toEqual(["/1/indexes/events/query", "/1/indexes/events/settings"]);
     });
 
     test("--write-op takes the write by the name the Capture writes for it", () => {
