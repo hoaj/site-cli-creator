@@ -12,9 +12,9 @@ import type { z } from "zod";
 import { copyExpected, fillTokens, OPERATION_NAMES } from "../fixtures/expected/copy";
 import { findChrome } from "../starter/skill/cli/src/runtime/chrome";
 import { extractHtml } from "../starter/skill/cli/src/runtime/html";
-import { ACCOUNT, EVENTS, INVOICES, NOTICES, SEARCH_KEY, USER } from "../fixtures/site/data";
+import { ACCOUNT, CALENDAR_EVENTS, EVENTS, INVOICES, NOTICES, SEARCH_KEY, USER } from "../fixtures/site/data";
 import { loginOriginFor } from "../fixtures/site/hosts";
-import { noticesPage } from "../fixtures/site/pages";
+import { calendarPage, noticesPage } from "../fixtures/site/pages";
 import { DRIFTS, startFixtureSite, whileDrifted, type Drift, type FixtureSite } from "../fixtures/site/server";
 import { Client } from "../starter/skill/cli/src/runtime/call";
 import type { Site } from "../starter/skill/cli/src/runtime/site";
@@ -227,6 +227,10 @@ describe("fixture site, auth none", () => {
     expect(preflight.status).toBe(204);
     expect(preflight.headers.get("access-control-allow-origin")).toBe(site.url);
     expect(preflight.headers.get("access-control-allow-headers")).toContain("x-search-key");
+  });
+
+  test("the calendar page assigns its events to a variable in an inline script, among other code (#112)", () => {
+    expect(extractHtml(calendarPage(CALENDAR_EVENTS), { events: { css: "script", jsVar: "calendarEvents" } })).toEqual({ ok: true, value: { events: CALENDAR_EVENTS } });
   });
 
   test("there is no login in public mode, on either host", async () => {
@@ -602,11 +606,28 @@ describe("drift switches", () => {
     expect(((await one.json()) as any).errors).toEqual({ id: "This value is not accepted." });
   });
 
+  for (const auth of ["none", "login"] as const) {
+    test(`GET /calendar is public (auth ${auth}); js-var-renamed assigns its events to another variable (#112)`, async () => {
+      const site = startFixtureSite({ auth });
+      sites.push(site);
+      const read = async (jsVar: string) => {
+        const res = await fetch(`${site.url}/calendar`, { redirect: "manual" });
+        expect(res.status).toBe(200);
+        return extractHtml(await res.text(), { events: { css: "script", jsVar } });
+      };
+      expect(await read("calendarEvents")).toEqual({ ok: true, value: { events: CALENDAR_EVENTS } });
+      await whileDrifted(site, "js-var-renamed", async () => {
+        expect(await read("calendarEvents")).toEqual({ ok: true, value: { events: null } });
+        expect(await read("events")).toEqual({ ok: true, value: { events: CALENDAR_EVENTS } });
+      });
+    });
+  }
+
   test("unknown switches are refused", () => {
     const site = startFixtureSite({ auth: "none" });
     sites.push(site);
     expect(() => site.setDrift("nope" as Drift)).toThrow(/unknown drift/);
-    expect(DRIFTS.length).toBe(15);
+    expect(DRIFTS.length).toBe(16);
   });
 });
 

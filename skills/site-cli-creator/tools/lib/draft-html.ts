@@ -6,6 +6,7 @@ import { selectOne } from "css-select";
 import type { AnyNode, Element } from "domhandler";
 import { parseHtml } from "../../starter/skill/cli/src/runtime/html";
 import { isChromeElement, type HtmlNode } from "./html-outline";
+import { mergeOptional, type Shape } from "./shape";
 import { camelCase, IDENT, zodSource } from "./zod-source";
 
 /** Attributes a field reads instead of text: where a link goes, a machine-readable date, an image. */
@@ -52,7 +53,8 @@ function leaves(root: HtmlNode): { node: HtmlNode; path: HtmlNode[] }[] {
     for (const c of n.children ?? []) {
       // A repeated element with values inside it is a nested list of its own; a repeated leaf (tags) is one field of all its matches.
       if (c.many && c !== root && leaves(c).length > 0) continue;
-      if (c.text || (c.attrs ?? []).some(isValueAttr) || c.json) out.push({ node: c, path: [...path, c] });
+      // A script is a value only as inline JSON: its attributes (data-cfasync) are none, its jsVars are drafted apart.
+      if ((c.text || (c.attrs ?? []).some(isValueAttr) || c.json) && (c.tag !== "script" || c.json)) out.push({ node: c, path: [...path, c] });
       walk(c, [...path, c]);
     }
   };
@@ -215,6 +217,46 @@ function fieldsOf(root: HtmlNode, used: Set<string>, ownAttrs: boolean, sk: Skel
   return fields.slice(0, MAX_FIELDS);
 }
 
+/** Whether a Shape holds an array with items, at any depth: a variable worth drafting rather than config. */
+function holdsList(shape: Shape): boolean {
+  switch (shape.type) {
+    case "array":
+      return shape.items !== undefined;
+    case "object":
+      return Object.values(shape.fields).some(holdsList);
+    case "record":
+      return shape.values !== undefined && holdsList(shape.values);
+    case "union":
+      return shape.anyOf.some(holdsList);
+    default:
+      return false;
+  }
+}
+
+/**
+ * The outline's script variables (`jsVars`): each that holds a list is a top-level `{ css: "script", jsVar }` field
+ * under its own name (never camel-cased, so the Fingerprint names the variable); the rest are only named (`others`).
+ */
+function jsVarFields(outline: HtmlNode[], used: Set<string>): { fields: Field[]; others: string[] } {
+  const shapes = new Map<string, Shape>();
+  const repeated = new Set<string>();
+  for (const n of descendants(outline)) {
+    for (const [name, shape] of Object.entries(n.jsVars ?? {})) shapes.set(name, mergeOptional(shapes.get(name), shape)!);
+    for (const name of n.jsVarsRepeated ?? []) repeated.add(name);
+  }
+  const fields: Field[] = [];
+  const others: string[] = [];
+  for (const [name, shape] of shapes) {
+    if (!holdsList(shape)) {
+      others.push(name);
+      continue;
+    }
+    const todo = repeated.has(name) ? ` /* TODO: more than one script assigns ${name}: make css match only the one that holds the data, and cut the Zod to its value */` : "";
+    fields.push({ name: uniqueName(name, used), source: `{ css: "script"${todo}, jsVar: ${JSON.stringify(name)} }`, zod: zodSource(shape, 2) });
+  }
+  return { fields, others };
+}
+
 function objectLines(fields: Field[], level: number, key: "source" | "zod"): string {
   const pad = "  ".repeat(level);
   return fields.map((f) => `${pad}${f.name}: ${f[key]},`).join("\n");
@@ -228,6 +270,8 @@ export function draftHtml(outline: HtmlNode[], from?: string): string[] {
   const lines: string[] = [];
   const list = findList(outline);
   const used = new Set<string>();
+  // Before any other field, so each variable keeps its own name.
+  const vars = jsVarFields(outline, used);
   const sk = new Skeleton(outline);
   let fieldsSource: string;
   let responseSource: string;
@@ -248,18 +292,33 @@ export function draftHtml(outline: HtmlNode[], from?: string): string[] {
       objectLines(itemFields, 5, "source"),
       "        },",
       "      },",
+      ...(vars.fields.length ? [objectLines(vars.fields, 3, "source")] : []),
     ].join("\n");
-    responseSource = [`  response: z.object({`, `    ${name}: z.array(`, "      z.object({", objectLines(itemFields, 4, "zod"), "      }),", "    ),", "  }),"].join("\n");
+    responseSource = [
+      `  response: z.object({`,
+      `    ${name}: z.array(`,
+      "      z.object({",
+      objectLines(itemFields, 4, "zod"),
+      "      }),",
+      "    ),",
+      ...(vars.fields.length ? [objectLines(vars.fields, 2, "zod")] : []),
+      "  }),",
+    ].join("\n");
     lines.push(`  // The page answers HTML: html.fields picks the values with CSS selectors (the outline is in the shape`);
     lines.push(`  // file). Drafted: the repeated ${selectorOf(list.item)} as the list${container ? `, in its container ${container.css}, which must be on` : "; give it a container (`in`) that is on"}`);
     lines.push(`  // the page even when the list is empty, so a changed layout is Drift instead of an empty list.`);
   } else {
-    const fields = fieldsOf({ tag: "#root", children: outline }, used, false, sk, null);
+    const fields = [...fieldsOf({ tag: "#root", children: outline }, used, false, sk, null), ...vars.fields];
     fieldsSource = objectLines(fields, 3, "source");
     responseSource = [`  response: z.object({`, objectLines(fields, 2, "zod"), "  }),"].join("\n");
     lines.push(`  // The page answers HTML: html.fields picks the values with CSS selectors (the outline is in the shape`);
     lines.push("  // file). No repeated element was seen, so each element with text (or a link, a date) is a field.");
   }
+  if (vars.fields.length) {
+    lines.push(`  // Each inline script variable whose JSON literal holds a list is a field read with jsVar (${vars.fields.map((f) => f.name).join(", ")}):`);
+    lines.push("  // keep the one that holds the data. A variable that is gone reads null: keep its Zod non-nullable, so that is Drift.");
+  }
+  if (vars.others.length) lines.push(`  // Other script variables, readable with { css: "script", jsVar: "<name>" }: ${vars.others.join(", ")}.`);
   lines.push("  // Keep the fields the command reads and name them. A field it cannot do without is z.string().min(1),");
   lines.push("  // so an element that moved or emptied is Drift; one another page may lack stays .nullable(). A lines list");
   lines.push("  // is null when its element moved, as text is, and [] when it is empty: one the command cannot do without");

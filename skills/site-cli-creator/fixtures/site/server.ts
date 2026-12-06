@@ -16,9 +16,9 @@
 // change keeps its users' sessions): curl -X POST "http://127.0.0.1:<port>/__drift?name=type-change"
 
 import { checkVariables, execute, GraphQLFailure, parse, validate, type GraphQLError } from "./graphql";
-import { ACCOUNT, buildSchema, EVENTS, INVOICES, newStore, NOTICES, SEARCH_KEY, SUBSCRIPTIONS, USER, type Note } from "./data";
+import { ACCOUNT, buildSchema, CALENDAR_EVENTS, EVENTS, INVOICES, newStore, NOTICES, SEARCH_KEY, SUBSCRIPTIONS, USER, type Note } from "./data";
 import { loginOriginFor } from "./hosts";
-import { accountPage, eventsPage, loginPage, NOTE_FORM, noticesPage, OAUTH_CLIENT_ID, type Auth, type NoteForm } from "./pages";
+import { accountPage, calendarPage, eventsPage, loginPage, NOTE_FORM, noticesPage, OAUTH_CLIENT_ID, type Auth, type NoteForm } from "./pages";
 
 export const DRIFTS = [
   "rename-field", // listSubscriptions[].status is returned as `state`
@@ -36,6 +36,7 @@ export const DRIFTS = [
   "ua-wall", // data APIs answer 403 with an HTML challenge page to a request whose user-agent is not a Chrome one (`Mozilla/5.0 … Chrome/<version>`): Bun/…, missing, or any other; #111
   "html-layout", // GET /notices renders the same notices in a new layout, with no ul.notices (#102)
   "page-wall", // the site's pages (GET /, GET /notices) answer 403 with the HTML challenge page to headless Chrome (a `HeadlessChrome` user-agent); data APIs are untouched (#119)
+  "js-var-renamed", // GET /calendar assigns its events to another variable (events), so a jsVar field reads null (#112)
 ] as const;
 
 export type Drift = (typeof DRIFTS)[number];
@@ -389,6 +390,8 @@ export function startFixtureSite(opts: { port?: number; auth: Auth; control?: bo
     if (req.method === "GET" && /^\/api\/invoices(\/[^/]+)?$/.test(url.pathname)) return invoices(req, url);
     if (route === "GET /notices") return notices(req, url);
     if (auth === "none" && route === "GET /events") return html(200, eventsPage(loginUrl));
+    // The public calendar (#112): in both auth modes, with no session and no outage switches.
+    if (route === "GET /calendar") return html(200, calendarPage(CALENDAR_EVENTS, drift === "js-var-renamed" ? "events" : "calendarEvents"));
 
     if (auth === "login") {
       // Who is signed in, as a frontend asks on load: 401 without a session, also under serveAnonymous.

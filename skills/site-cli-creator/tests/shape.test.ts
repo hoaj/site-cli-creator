@@ -6,7 +6,8 @@ import { shapeFileNames } from "../tools/lib/operation-shape";
 import { bearerClaims, blockedBy, CaptureRecorder, setCookieNames, type RequestInfo } from "../tools/lib/recorder";
 import { LinkedSlugs, slugHint } from "../tools/lib/linked-slugs";
 import { isSignInStep } from "../tools/lib/sign-in-steps";
-import { htmlInJson, htmlOutline } from "../tools/lib/html-outline";
+import { htmlInJson, htmlOutline, mergeOutlines, outlineHasData, type HtmlNode } from "../tools/lib/html-outline";
+import { accountPage } from "../fixtures/site/pages";
 import { isIdLike, isValueLikeKey, mergeShapes, redactPath, shapeOf } from "../tools/lib/shape";
 
 // Values that must never show up in anything the Capture produces.
@@ -1000,6 +1001,61 @@ describe("HTML outlines (#102)", () => {
     ]);
     // The HTML strings are still listed, for an agent that needs them.
     expect(ops[1]!.responses[0]!.htmlInJson?.map((e) => e.path)).toEqual(["items[].descriptionHtml"]);
+  });
+
+  const flat = (nodes: HtmlNode[]): HtmlNode[] => nodes.flatMap((n) => [n, ...flat(n.children ?? [])]);
+  const scripts = (html: string) => flat(htmlOutline(html).outline).filter((n) => n.tag === "script");
+
+  test("an inline script's JSON literals assigned to variables are Shapes by name, never values (#112)", () => {
+    const page = `<!doctype html><html><head><script src="/app.js"></script><script>var t="${SECRETS.token}"</script></head><body><h1>x</h1>
+<script>var cfg = {"key":"${SECRETS.token}"}; let recurringEvents = [{"title":"${SECRETS.name}","start":"2026-01-01"}]; var notJson = {a: "${SECRETS.email}"}; var dataLayer = []; var x_12345678 = {"a":1}; var __proto__ = {"a":1}; window.__STATE__ = {"n":${SECRETS.amount}}</script>
+<script type="text/template"><p>${SECRETS.street}</p></script></body></html>`;
+    const { outline } = htmlOutline(page);
+    assertNoSecrets(JSON.stringify(outline));
+    const found = scripts(page);
+    // The src script and the one holding only a string get no node; the text/template one has no literal either.
+    expect(found).toHaveLength(1);
+    const jsVars = found[0]!.jsVars!;
+    expect(Object.getPrototypeOf(jsVars)).toBe(Object.prototype);
+    expect(Object.keys(jsVars)).toEqual(["cfg", "recurringEvents", "dataLayer", "__STATE__"]);
+    expect(jsVars).toEqual({
+      cfg: { type: "object", fields: { key: { type: "string" } } },
+      recurringEvents: { type: "array", items: { type: "object", fields: { title: { type: "string" }, start: { type: "string", format: "date" } } } },
+      dataLayer: { type: "array" },
+      __STATE__: { type: "object", fields: { n: { type: "number" } } },
+    });
+    expect(found[0]!.jsVarsRepeated).toBeUndefined();
+  });
+
+  test("a name the page assigns a JSON literal to more than once is marked jsVarsRepeated (#112)", () => {
+    const found = scripts('<p>x</p><script>function a(){ const data = {"x":1} }</script><script>var data = {"y":[1]}; var once = [1]</script>');
+    // The two sibling scripts collapse into one node, as any repeated sibling does: only the count tells them apart.
+    expect(found.map((n) => [Object.keys(n.jsVars ?? {}), n.jsVarsRepeated])).toEqual([[["data", "once"], ["data"]]]);
+    expect(scripts('<script>function a(){ const data = {"x":1} } function b(){ const data = {"y":2} }</script><div><script>var once = [1]</script></div>').map((n) => n.jsVarsRepeated)).toEqual([["data"], undefined]);
+    // Two scripts with one signature collapse; the merged node keeps both names and the marker.
+    const merged = mergeOutlines([{ tag: "script", jsVars: { a: { type: "array" } }, jsVarsRepeated: ["a"] }], [{ tag: "script", jsVars: { a: { type: "array", items: { type: "number" } }, b: { type: "null" } }, jsVarsRepeated: ["b"] }]);
+    expect(merged).toEqual([{ tag: "script", jsVars: { a: { type: "array", items: { type: "number" } }, b: { type: "null" } }, jsVarsRepeated: ["a", "b"] }]);
+    // A name that Object.prototype also has is merged as the variable it is.
+    expect(mergeOutlines([{ tag: "script", jsVars: { toString: { type: "array" as const } } }], [{ tag: "script", jsVars: { a: { type: "null" } } }])[0]!.jsVars).toEqual({ toString: { type: "array" as const }, a: { type: "null" as const } });
+  });
+
+  test("a SPA shell whose only script holds a variable's literal is still no data (#112 leaves outlineHasData alone)", () => {
+    expect(outlineHasData(htmlOutline('<div id="root"></div><script>window.__STATE__ = {"events":[1]}</script>').outline)).toBe(false);
+  });
+
+  test("the fixture's front page outlines its QUERIES literal only: the rest of its script is not JSON (#112)", () => {
+    const found = scripts(accountPage("none"));
+    expect(found.map((n) => Object.keys(n.jsVars ?? {}))).toEqual([["QUERIES"]]);
+  });
+
+  test("the first assignment of a name in a script decides, as at runtime: one that is no JSON leaves no Shape, and every one counts (#112)", () => {
+    // One script: init code's literal comes first, so a jsVar field could never read the later JSON one.
+    expect(scripts('<h1>K</h1><script>function init(){ const data = {el: "#cal"}; } var data = [{"title":"a"}];</script>')).toEqual([]);
+    // Two scripts: the later one's Shape stays, marked repeated, so the draft says to narrow css to it.
+    const found = scripts('<h1>K</h1><script>function init(){ const events = {el: "#cal"}; }</script><script id="cal-js-extra">var events = [{"title":"a","start":"2026-01-01"}];</script>');
+    expect(found.map((n) => [n.id, Object.keys(n.jsVars ?? {}), n.jsVarsRepeated])).toEqual([["cal-js-extra", ["events"], ["events"]]]);
+    // A JSON literal first and another literal after it: the first is what a jsVar field reads.
+    expect(scripts('<script>var data = [1]; function f(){ const data = {a: 1}; }</script>').map((n) => [n.jsVars, n.jsVarsRepeated])).toEqual([[{ data: { type: "array", items: { type: "number" } } }, ["data"]]]);
   });
 });
 

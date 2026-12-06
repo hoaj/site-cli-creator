@@ -449,6 +449,73 @@ describe("draftOperation", () => {
     expect(Object.values(picked.value)).toEqual(expect.arrayContaining([{ name: "n", price: 1 }, "x", "y"]));
   });
 
+  // A CMS plugin's data in an inline script, among other code (#112).
+  const scriptsPage = (body: string, ...scripts: string[]) => `<!doctype html><html><body>${body}${scripts.map((s) => `<script>${s}</script>`).join("")}</body></html>`;
+  const LIST = '<ul class="l"><li class="e"><h3 class="t">A</h3></li><li class="e"><h3 class="t">B</h3></li></ul>';
+  const EVENTS_JSON = [{ title: "Koncert", start: "2026-12-01" }, { title: "Foredrag", start: "2026-12-02" }];
+
+  test("a variable whose JSON literal holds a list drafts as a jsVar field under its own name, beside the page's list (#112)", async () => {
+    const page = scriptsPage(LIST, `const locale = "da"; let recurringEvents = ${JSON.stringify(EVENTS_JSON)}; render(recurringEvents);`);
+    const { source } = draftOperation(htmlCapture(`${ORIGIN}/calendar`, page, "text/html"));
+    expect(source).toContain('recurringEvents: { css: "script", jsVar: "recurringEvents" },');
+    expect(source).toContain('each: "li.e"');
+    const op = await importDraft("listCalendar.ts", source);
+    const picked = extractHtml(page, op.html!.fields) as { ok: true; value: Record<string, unknown> };
+    expect(picked.ok).toBe(true);
+    expect(op.response.safeParse(picked.value).success).toBe(true);
+    expect(picked.value.recurringEvents).toEqual(EVENTS_JSON);
+  });
+
+  test("with no list on the page, a list-holding variable is still drafted, never camel-cased (#112)", async () => {
+    const page = scriptsPage('<article><h1 class="name">x</h1></article>', 'window.__STATE__ = {"events":[{"t":"x"}]};');
+    const { source } = draftOperation(htmlCapture(`${ORIGIN}/state`, page, "text/html"));
+    expect(source).toContain('__STATE__: { css: "script", jsVar: "__STATE__" },');
+    const op = await importDraft("getState.ts", source);
+    const picked = extractHtml(page, op.html!.fields) as { ok: true; value: Record<string, unknown> };
+    expect(op.response.safeParse(picked.value).success).toBe(true);
+    expect(picked.value.__STATE__).toEqual({ events: [{ t: "x" }] });
+  });
+
+  test("a variable that holds no list is named in a comment, not drafted; a script's own attributes are no field (#112)", async () => {
+    const page = `<!doctype html><html><body><h1 class="name">x</h1><script>var wpcf7 = {"api":{"root":"/"}}; var dataLayer = [];</script><script data-cfasync="false">var x = [1]</script></body></html>`;
+    const { source } = draftOperation(htmlCapture(`${ORIGIN}/config`, page, "text/html"));
+    expect(source).not.toContain('jsVar: "wpcf7"');
+    expect(source).not.toContain('jsVar: "dataLayer"');
+    expect(source).toMatch(/\/\/ .*wpcf7, dataLayer/);
+    expect(source).toContain('x: { css: "script", jsVar: "x" },');
+    expect(source).not.toMatch(/cfasync|scriptCfasync/i);
+    const op = await importDraft("getConfig.ts", source);
+    const picked = extractHtml(page, op.html!.fields) as { ok: true; value: Record<string, unknown> };
+    expect(op.response.safeParse(picked.value).success).toBe(true);
+  });
+
+  test("a name more than one script assigns drafts a TODO to narrow css to the one that holds the data (#112)", async () => {
+    const page = scriptsPage(LIST, 'var data = {"a":[1]};', 'var data = {"b":[2]};');
+    const { source } = draftOperation(htmlCapture(`${ORIGIN}/twice`, page, "text/html"));
+    expect(source).toContain('data: { css: "script" /* TODO: more than one script assigns data');
+    await importDraft("listTwice.ts", source);
+  });
+
+  test("a variable whose first assignment in a script is no JSON is never drafted as one the runtime can read (#112)", async () => {
+    // Init code assigns the name a JavaScript literal before the CMS plugin's JSON one, in the same script.
+    const one = scriptsPage(LIST, 'function init(){ const data = {el: "#cal"}; } var data = [{"title":"a"}];');
+    const { source: oneSource } = draftOperation(htmlCapture(`${ORIGIN}/one`, one, "text/html"));
+    expect(oneSource).not.toContain('jsVar: "data"');
+    const oneOp = await importDraft("listOne.ts", oneSource);
+    const onePicked = extractHtml(one, oneOp.html!.fields) as { ok: true; value: Record<string, unknown> };
+    expect(onePicked.ok).toBe(true);
+    expect(oneOp.response.safeParse(onePicked.value).success).toBe(true);
+    // In an earlier script: drafted with the TODO to narrow css, and narrowed it reads the data.
+    const two = `<!doctype html><html><body>${LIST}<script>function init(){ const events = {el: "#cal"}; }</script><script id="cal-js-extra">var events = ${JSON.stringify(EVENTS_JSON)};</script></body></html>`;
+    const { source: twoSource } = draftOperation(htmlCapture(`${ORIGIN}/two`, two, "text/html"));
+    expect(twoSource).toContain('events: { css: "script" /* TODO: more than one script assigns events');
+    const twoOp = await importDraft("listTwo.ts", twoSource.replace('css: "script" /* TODO', 'css: "script#cal-js-extra" /* TODO'));
+    const twoPicked = extractHtml(two, twoOp.html!.fields) as { ok: true; value: Record<string, unknown> };
+    expect(twoPicked.ok).toBe(true);
+    expect(twoOp.response.safeParse(twoPicked.value).success).toBe(true);
+    expect(twoPicked.value.events).toEqual(EVENTS_JSON);
+  });
+
   test("a JSON answer that carries HTML drafts html.from for that place, which finds it (#102)", async () => {
     const commands = [{ command: "settings", settings: {} }, { command: "insert", data: EVENTS.replace(/^[\s\S]*<main/, "<main").replace(/<\/body>[\s\S]*$/, "") }];
     const { source } = draftOperation(htmlCapture(`${ORIGIN}/views/ajax`, JSON.stringify(commands), "application/json", "xhr"));
