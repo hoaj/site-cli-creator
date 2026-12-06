@@ -82,8 +82,8 @@ export class LoadLog {
    * the site that answers 200. A block page's own calls (a vendor's sensor on the site's origin) are no data
    * either (#159), also when that page load never finished (a challenge that moves on at once, never given to
    * addPage): settle waits up to UNFINISHED_MS for its answer, and a call whose page load's answer never came is data (#219).
-   * `loginHost`: sent to a login host, so it is no data call of the Task (denied, lostData). `operations`: the names of
-   * the Operations it was recorded as (several for a batch), which lostData looks up in the earlier Capture.
+   * `loginHost`: sent to a login host, so it is no data call of the Task (denied, lostData). `operations`: the calls it
+   * was recorded as (several for a batch), which lostData names as the Capture writes them and looks up in the earlier one.
    */
   addFetch(status: number, sentFrom?: Promise<PageAnswer | undefined>, loginHost = false, operations: string[] = []): void {
     this.fetches.push({ status, from: sentFrom, loginHost, operations });
@@ -124,16 +124,21 @@ export class LoadLog {
   /**
    * What a re-capture lost (#221, review): each Operation that answered with data (2xx or 304) in the earlier Capture
    * (`earlier`, its shape files) and that a data call now answered 401 or 403, when no data call now answered with
-   * data. Non-empty, the earlier Capture is kept. An Operation the earlier Capture lacks by name counts for nothing, so a
-   * renamed call never keeps it; nor does a call that was denied then too (signed out then, or a public page's call).
+   * data. Non-empty, the earlier Capture is kept. `name` gives each call's Operation name as the shape files have it
+   * (CaptureRecorder.writtenName: an API version segment restored, a seen value as `:id`). An Operation the earlier
+   * Capture lacks by name counts for nothing, so a renamed call never keeps it; nor does a call that was denied then too
+   * (signed out then, or a public page's call).
    */
-  lostData(earlier: Answered[]): { operation: string; status: number }[] {
+  lostData(earlier: Answered[], name: (call: string) => string | undefined = (call) => call): { operation: string; status: number }[] {
     if (this.calls.some((c) => withData(c.status))) return [];
     const hadData = new Set(earlier.filter((op) => op.responses.some((r) => withData(r.status))).map((op) => op.operation));
     const lost = new Map<string, number>();
     for (const c of this.calls) {
       if (!DENIALS.has(c.status)) continue;
-      for (const operation of c.operations) if (hadData.has(operation) && !lost.has(operation)) lost.set(operation, c.status);
+      for (const call of c.operations) {
+        const operation = name(call);
+        if (operation !== undefined && hadData.has(operation) && !lost.has(operation)) lost.set(operation, c.status);
+      }
     }
     return [...lost].map(([operation, status]) => ({ operation, status }));
   }

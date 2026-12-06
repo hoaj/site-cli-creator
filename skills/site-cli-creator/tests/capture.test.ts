@@ -222,6 +222,14 @@ const PUBLIC_ME_PAGE = `<!doctype html><html><body><h1>Opening hours</h1><p>Mond
 fetch("/api/public-me").then(() => (window.loaded = true));
 </script></body></html>`;
 
+// A page whose API is on another host with a version segment (/2/account), captured with --origin that host: signed in
+// it answers with data, then 401 (#221, review). The Capture names it GET /2/account, as its shape file does.
+const VERSIONED_PAGE = `<!doctype html><html><body><h1>Your account</h1><script>
+fetch("http://localhost:" + location.port + "/2/account").then(() => (window.loaded = true));
+</script></body></html>`;
+/** Whether /2/account answers 401 (signed out, or an auth Drift) instead of its data. */
+let versionedDenied = false;
+
 // A page under an auth Drift whose side call still answers with data (a feature flag) while the Task's call answers 401
 // (#221, review): written, an accepted limit of the keep rule.
 const PARTLY_DENIED_PAGE = `<!doctype html><html><body><h1>Your account</h1><script>
@@ -408,6 +416,8 @@ beforeAll(() => {
       if (url.pathname === "/api/denied/bills") return json({ error: "FORBIDDEN" }, { status: 403 });
       if (url.pathname === "/partly-denied") return new Response(PARTLY_DENIED_PAGE, { headers: { "content-type": "text/html" } });
       if (url.pathname === "/api/partly/flags") return json({ beta: true });
+      if (url.pathname === "/versioned") return new Response(VERSIONED_PAGE, { headers: { "content-type": "text/html" } });
+      if (url.pathname === "/2/account") return versionedDenied ? json({ error: "UNAUTHENTICATED" }, { status: 401 }) : json({ id: "a-1", plan: "basic" });
       if (url.pathname === "/public-me") return new Response(PUBLIC_ME_PAGE, { headers: { "content-type": "text/html" } });
       if (url.pathname === "/api/public-me") return json({ error: "Not signed in" }, { status: 401 });
       if (url.pathname === "/shell") return new Response(SHELL_PAGE, { headers: { "content-type": "text/html" } });
@@ -1085,6 +1095,25 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
       const r = await capture(skill, ["--script", join(work, "loaded.ts")], "/public-me");
       expect(r.code, run + JSON.stringify(r.out) + r.stderr).toBe(0);
       expect((r.out.hints ?? []).join("\n"), run).toContain("the data is in the HTML");
+    }
+  }, 120_000);
+
+  test("#221: an API on its own host with a version segment (/2/account, --origin) that had data and now answers 401: exit 1, the earlier Capture kept byte for byte (review)", async () => {
+    const skill = join(work, "versioned-skill");
+    const api = ["--script", join(work, "loaded.ts"), "--origin", `http://localhost:${server.port}`];
+    versionedDenied = false;
+    try {
+      const first = await capture(skill, api, "/versioned");
+      expect(first.code, JSON.stringify(first.out) + first.stderr).toBe(0);
+      expect(first.out.operations.map((o: { operation: string }) => o.operation)).toContain("GET /2/account");
+      const before = Object.fromEntries(first.files.map((f) => [f, readFileSync(join(first.dir, f), "utf8")]));
+      versionedDenied = true;
+      const again = await capture(skill, api, "/versioned");
+      expect(again.code, JSON.stringify(again.out) + again.stderr).toBe(1);
+      expect(Object.fromEntries(again.files.map((f) => [f, readFileSync(join(again.dir, f), "utf8")]))).toEqual(before);
+      expect(again.out.error.message).toContain("GET /2/account answered with data in it and now answers 401");
+    } finally {
+      versionedDenied = false;
     }
   }, 120_000);
 

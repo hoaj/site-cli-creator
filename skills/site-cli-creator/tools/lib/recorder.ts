@@ -632,6 +632,13 @@ export class CaptureRecorder {
     return this.redactValues(path, shape.navigation);
   }
 
+  /** The name operations() gives the Operation a planned call (`key`) was recorded as; undefined when none was. */
+  writtenName(key: string): string | undefined {
+    const shape = this.ops.get(key)?.shape;
+    if (!shape) return undefined;
+    return shape.kind === "rest" ? `${shape.method} ${this.restPath(shape)}` : shape.operation;
+  }
+
   /** The write that went through with --write, named as its Operation is. */
   get wrote(): string | undefined {
     const names = this.written.map((s) => (s.kind === "rest" ? `${s.method} ${this.restPath(s)}` : s.operation));

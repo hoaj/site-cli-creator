@@ -569,7 +569,7 @@ async function attachRecorder(context: BrowserContext, recorder: CaptureRecorder
       const response = await req.response();
       const headers = await req.allHeaders().catch(() => req.headers());
       if (!response) return recorder.record(plan, { headers });
-      if (!plan.loginFlow && req.resourceType() !== "document") loadLog.addFetch(response.status(), sentFrom.get(req), onLoginHost(req), plan.calls.map((c) => c.shape.operation));
+      if (!plan.loginFlow && req.resourceType() !== "document") loadLog.addFetch(response.status(), sentFrom.get(req), onLoginHost(req), plan.calls.map((c) => c.key));
       const body = await response.body().catch(() => null);
       const responseHeaders = await response.allHeaders().catch(() => response.headers());
       recorder.record(plan, { headers, response: { status: response.status(), headers: responseHeaders, body } });
@@ -671,7 +671,7 @@ await runTool(async () => {
   // No data call answered with data and some 401 or 403 (#221): a hint on every Capture, with no comparison.
   const denials = refusal ? undefined : recording.loadLog.denied();
   // What the earlier Capture had data for that now answers 401 or 403, with no data call answering data (#221, review).
-  const lost = refusal ? [] : recording.loadLog.lostData(earlierOperations(dir));
+  const lost = refusal ? [] : recording.loadLog.lostData(earlierOperations(dir), (key) => recorder.writtenName(key));
   // A refused, data-losing or failed Capture never replaces an earlier Capture of the Task: it keeps it and fails. Refused
   // (#158), also when earlier page loads or calls had data (#160): the Task's data may have been on the refused page.
   // Lost data (#221): Operations that had data in the earlier Capture now answer 401 or 403 and nothing has data, so the
