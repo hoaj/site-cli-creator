@@ -52,7 +52,21 @@ export const BLOCKED_HINT =
 export function captureHints(c: CaptureFacts): string[] {
   const hints: string[] = [];
   if (c.refused) hints.push(c.refused);
-  if (c.denied) hints.push(c.denied);
+  // A site whose data arrives in no JSON call (#102): say where it is instead of leaving only page loads to drop.
+  // Only a call that answered JSON with data (2xx) means the data is elsewhere: a call's JSON error (a 401 in an auth Drift,
+  // a public page's who-is-signed-in call) does not. A denied Capture gets no HTML hint of its own: its denied hint ends
+  // with one sentence instead, when a page load answered 2xx with text (#221, review).
+  const data = c.operations.filter((op) => !op.loginFlow && !op.serverAction && !op.rsc);
+  const plainJson = data.some((op) => !op.html && op.responses.some((r) => r.status >= 200 && r.status < 300 && r.body.kind === "json"));
+  if (c.denied) {
+    const pageText = data.some((op) => op.navigation && op.html);
+    hints.push(
+      c.denied +
+        (pageText
+          ? " If the Task's data is in the page's HTML (a public page whose script only asks who is signed in), ignore this hint and keep the page load as an HTML Operation."
+          : ""),
+    );
+  }
   if (c.write && !c.wrote) {
     hints.push(
       "No write went through: none came after a click, key press or submit" +
@@ -68,12 +82,7 @@ export function captureHints(c: CaptureFacts): string[] {
       "Next.js: serverAction (a POST with a next-action header) and rsc (a text/x-component stream) are never Operations. If an aborted server action broke the page, capture again with --allow-read <its path>. Look for the JSON /api route the page also calls (reference/add-task.md, Next.js sites).",
     );
   }
-  // A site whose data arrives in no JSON call (#102): say where it is instead of leaving only page loads to drop.
-  // Only a call that answered JSON with data (2xx) means the data is elsewhere: a call's JSON error (a 401 in an auth Drift,
-  // a public page's who-is-signed-in call) does not, so a denied Capture still gets this hint (#221, review).
-  const data = c.operations.filter((op) => !op.loginFlow && !op.serverAction && !op.rsc);
-  const plainJson = data.some((op) => !op.html && op.responses.some((r) => r.status >= 200 && r.status < 300 && r.body.kind === "json"));
-  if (!plainJson && data.some((op) => op.html)) {
+  if (!c.denied && !plainJson && data.some((op) => op.html)) {
     hints.push(
       "No call answered plain JSON, and some answered HTML (html: true): the data is in the HTML. Keep the page load or fragment that holds it as an HTML Operation, whose Contract picks values with CSS selectors from the shape file's outline (reference/contracts.md, HTML Operations).",
     );

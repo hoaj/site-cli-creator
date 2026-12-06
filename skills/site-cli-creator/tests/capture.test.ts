@@ -1089,12 +1089,16 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
     }
   }, 120_000);
 
-  test("#221: a public page with its data in the page load and a who-is-signed-in call that answers 401: written, first and as a re-capture, with the HTML hint", async () => {
+  test("#221: a public page with its data in the page load and a who-is-signed-in call that answers 401: written, first and as a re-capture, with the denied hint that ends with the HTML sentence and no HTML hint", async () => {
     const skill = join(work, "public-me-skill");
     for (const run of ["first", "again"]) {
       const r = await capture(skill, ["--script", join(work, "loaded.ts")], "/public-me");
       expect(r.code, run + JSON.stringify(r.out) + r.stderr).toBe(0);
-      expect((r.out.hints ?? []).join("\n"), run).toContain("the data is in the HTML");
+      const hints: string[] = r.out.hints ?? [];
+      expect(hints.join("\n"), run).not.toContain("the data is in the HTML");
+      expect(hints.filter((h) => h.startsWith(DENIED_HINT)), run).toEqual([
+        expect.stringMatching(/ If the Task's data is in the page's HTML \(a public page whose script only asks who is signed in\), ignore this hint and keep the page load as an HTML Operation\.$/),
+      ]);
     }
   }, 120_000);
 

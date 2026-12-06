@@ -1251,9 +1251,42 @@ describe("the data-is-in-the-HTML hint (#102, #221)", () => {
     return r.operations();
   }
 
-  test("only a call that answered JSON with data (2xx) means no hint; a denied Capture still gets it, since a public page's data may be in its HTML (#221, review)", () => {
+  /** The sentence the denied hint ends with when a page load answered 2xx with text (#221, review). */
+  const HTML_ESCAPE = "If the Task's data is in the page's HTML (a public page whose script only asks who is signed in), ignore this hint and keep the page load as an HTML Operation.";
+  const DENIED = "The site answered every data call of this Capture with 401 (sign-in steps aside).";
+
+  test("only a call that answered JSON with data (2xx) means no hint; a denied Capture gets no HTML hint, its denied hint ends with the sentence that the data may be in the page's HTML (#221, review)", () => {
     expect(captureHints({ ...facts, operations: page(200) }).join("\n")).not.toContain(HTML_HINT);
-    for (const status of [401, 403]) expect(captureHints({ ...facts, denied: "The site answered every data call", operations: page(status) }).join("\n"), String(status)).toContain(HTML_HINT);
+    for (const status of [401, 403]) {
+      const hints = captureHints({ ...facts, denied: DENIED, operations: page(status) });
+      expect(hints.join("\n"), String(status)).not.toContain(HTML_HINT);
+      expect(hints.filter((h) => h.startsWith(DENIED)), String(status)).toEqual([`${DENIED} ${HTML_ESCAPE}`]);
+    }
+  });
+
+  test("a denied Capture whose page loads hold no text: the denied hint alone, without the sentence (#221, review)", () => {
+    const r = new CaptureRecorder({ origin });
+    r.record(r.plan(req({ url: `${origin}/account`, resourceType: "document" }))!, {
+      response: { status: 200, headers: { "content-type": "text/html" }, body: Buffer.from('<html><body><div id="root"></div></body></html>') },
+    });
+    r.record(r.plan(req({ url: `${origin}/api/profile` }))!, { response: { status: 401, headers: { "content-type": "application/json" }, body: json({ error: "UNAUTHENTICATED" }) } });
+    const hints = captureHints({ ...facts, denied: DENIED, operations: r.operations() });
+    expect(hints.filter((h) => h.startsWith(DENIED))).toEqual([DENIED]);
+    expect(hints.join("\n")).not.toContain(HTML_HINT);
+  });
+
+  test("the fixture site under --drift auth with no earlier Capture: its SPA shell and every data call (REST and GraphQL) answering 401 give the denied hint and no HTML hint (#221, review)", () => {
+    const r = new CaptureRecorder({ origin });
+    r.record(r.plan(req({ url: `${origin}/account`, resourceType: "document" }))!, {
+      response: { status: 200, headers: { "content-type": "text/html" }, body: Buffer.from(accountPage("login")) },
+    });
+    const denied = { status: 401, headers: { "content-type": "application/json" }, body: json({ errors: [{ message: "Authentication required.", extensions: { code: "UNAUTHENTICATED" } }] }) };
+    r.record(r.plan(req({ url: `${origin}/api/invoices` }))!, { response: denied });
+    const gql = { operationName: "account", query: "query account { account { id } }" };
+    r.record(r.plan(req({ url: `${origin}/graphql`, method: "POST", headers: { "content-type": "application/json" }, postData: Buffer.from(JSON.stringify(gql)) }))!, { response: denied });
+    const hints = captureHints({ ...facts, denied: DENIED, operations: r.operations() });
+    expect(hints.filter((h) => h.startsWith(DENIED))).toHaveLength(1);
+    expect(hints.join("\n")).not.toContain(HTML_HINT);
   });
 
   test("a side call's JSON error (a 404 feature flag, a 500, a 401 among other answers) in a Capture that is not denied: the hint still comes (#221, review)", () => {
