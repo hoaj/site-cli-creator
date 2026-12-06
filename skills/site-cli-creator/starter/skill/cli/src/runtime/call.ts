@@ -326,6 +326,15 @@ export class Client {
   }
 
   /**
+   * Refuses a request site.never forbids, before or instead of sending it: counted as every refusal, then thrown. The caller
+   * builds `e`, so its stack, and a bug's Fingerprint with it, names the caller's frame.
+   */
+  private refuse(e: NeverSent): never {
+    this.noteRefusal(e);
+    throw e;
+  }
+
+  /**
    * Runs a site hook or a command's run: a request site.never refused while it ran fails it, even
    * when the code caught that refusal (a fallback must never hide what the user has to do). So does
    * a write not sent again while it ran, when it returns: it ends with what refuseResend threw (#194, #200),
@@ -648,18 +657,10 @@ export class Client {
     }
     const href = new URL(url, this.origin).href;
     const rule = forbiddenRequest(this.site, { method: "GET", url: href });
-    if (rule) {
-      const e = new NeverSent(rule);
-      this.noteRefusal(e);
-      throw e;
-    }
+    if (rule) this.refuse(new NeverSent(rule));
     const seen = await this.deps.pageRequest!(href, match);
-    if ("never" in seen) {
-      // A request the page sent (a redirect hop included) that site.never forbids: aborted in Chrome, refused as any other.
-      const e = new NeverSent(seen.never);
-      this.noteRefusal(e);
-      throw e;
-    }
+    // A request the page sent (a redirect hop included) that site.never forbids: aborted in Chrome, refused as any other.
+    if ("never" in seen) this.refuse(new NeverSent(seen.never));
     if ("request" in seen) return seen.request;
     if ("blocked" in seen) throw this.blockedFailure("site.ts", seen.blocked, true);
     throw new ContractError(`ctx.pageRequest: ${href} sent no request matching ${String(match)} within ${PAGE_REQUEST_TIMEOUT_MS / 1000} s`);
@@ -758,11 +759,7 @@ export class Client {
     // Before the dry run too: a request the CLI never sends is no dry run to confirm.
     const built = this.prebuild(op, v.data);
     const never = forbiddenOperation(this.site, op) ?? built?.rule;
-    if (never) {
-      const refused = new NeverSent(never, op.name);
-      this.noteRefusal(refused);
-      throw refused;
-    }
+    if (never) this.refuse(new NeverSent(never, op.name));
     if (op.effect === "write" && !this.confirm) throw new DryRun(op.name, v.data);
     await this.ensureSession();
     await this.probeSession();
