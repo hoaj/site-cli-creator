@@ -592,11 +592,11 @@ describe("Capture safety", () => {
     ];
     for (const c of never) expect({ c: `${c.method} ${c.url}`, plan: r.plan(c) }).toEqual({ c: `${c.method} ${c.url}`, plan: null });
     expect(r.plan(req({ url: `${site}/apiary` }))).not.toBeNull();
-    expect(r.blocks({ method: "POST", url: "https://cdn.other.net/api/collect" })).toBe(true);
-    expect(r.blocks({ method: "GET", url: `${site}/apiary` })).toBe(false);
+    expect(r.blocks({ method: "POST", url: "https://cdn.other.net/api/collect" })).toBe("POST cdn.other.net/api/collect");
+    expect(r.blocks({ method: "GET", url: `${site}/apiary` })).toBeUndefined();
     expect(r.blockedRedirect({ method: "GET", url: `${site}/api/after` })).toBe(true);
     expect(r.blockedRedirects).toEqual(["GET www.example.dk/api/after"]);
-    expect(r.blocks({ method: "GET", url: `${site}/api/customers/12345678?email=a@b.dk` })).toBe(true);
+    expect(r.blocks({ method: "GET", url: `${site}/api/customers/12345678?email=a@b.dk` })).toBe("GET www.example.dk/api/customers/:id");
     expect(r.blockedRequests).toEqual(["GET www.example.dk/api/customers/:id", "POST cdn.other.net/api/collect"]);
     expect(JSON.stringify([r.blockedRequests, r.blockedRedirects])).not.toMatch(/12345678|a@b\.dk/);
 

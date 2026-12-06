@@ -489,8 +489,7 @@ async function attachRecorder(context: BrowserContext, recorder: CaptureRecorder
     const elsewhere = { method: req.method(), url: req.url(), resourceType: req.resourceType(), headers: req.headers(), postData: req.postDataBuffer() };
     const blocked = recorder.blocks(elsewhere);
     if (blocked) {
-      const u = new URL(req.url());
-      once(`aborted --block request: ${req.method()} ${u.hostname}${recorder.redactValues(redactPath(u.pathname))} (not recorded)`);
+      once(`aborted --block request: ${blocked} (not recorded)`);
       abort = true;
     } else if (!plan && !recorder.allowElsewhere(elsewhere)) {
       once(`aborted write outside the recorded hosts: ${req.method()} ${new URL(req.url()).hostname} (not recorded)`);

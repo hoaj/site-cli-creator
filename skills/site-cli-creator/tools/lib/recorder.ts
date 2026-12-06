@@ -435,21 +435,25 @@ export class CaptureRecorder {
     return false;
   }
 
-  /** Whether --block names the request; capture.ts aborts it before any other rule. Listed in blockedRequests. */
-  blocks(req: Pick<RequestInfo, "method" | "url">): boolean {
+  /**
+   * When --block names the request, its label as blockedRequests lists it (`METHOD host/path`, path redacted); capture.ts
+   * aborts it before any other rule. Else undefined.
+   */
+  blocks(req: Pick<RequestInfo, "method" | "url">): string | undefined {
     return this.noteBlock(this.blockHits, req);
   }
 
   /** Whether a redirect hop, which Chrome follows before any route sees it, reached a --block URL. Listed in blockedRedirects. */
   blockedRedirect(req: Pick<RequestInfo, "method" | "url">): boolean {
-    return this.noteBlock(this.redirectHits, req);
+    return this.noteBlock(this.redirectHits, req) !== undefined;
   }
 
-  private noteBlock(hits: [string, string, string][], req: Pick<RequestInfo, "method" | "url">): boolean {
-    if (!blockedBy(req.url, this.block)) return false;
+  private noteBlock(hits: [string, string, string][], req: Pick<RequestInfo, "method" | "url">): string | undefined {
+    if (!blockedBy(req.url, this.block)) return undefined;
     const u = new URL(req.url);
-    hits.push([req.method.toUpperCase(), u.hostname, redactPath(u.pathname)]);
-    return true;
+    const hit: [string, string, string] = [req.method.toUpperCase(), u.hostname, redactPath(u.pathname)];
+    hits.push(hit);
+    return this.label(hit);
   }
 
   /**
@@ -663,7 +667,12 @@ export class CaptureRecorder {
   }
 
   private listed(hits: [string, string, string][]): string[] {
-    return [...new Set(hits.map(([method, host, path]) => `${method} ${host}${this.redactValues(path)}`))].sort();
+    return [...new Set(hits.map((hit) => this.label(hit)))].sort();
+  }
+
+  /** `METHOD host/path`, the path redacted with the values seen so far. */
+  private label([method, host, path]: [string, string, string]): string {
+    return `${method} ${host}${this.redactValues(path)}`;
   }
 
   /** The WebSockets the pages opened, in the order first opened, paths and pages redacted like operations(); merged when they then match. */
