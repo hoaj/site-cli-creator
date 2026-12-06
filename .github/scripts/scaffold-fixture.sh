@@ -3,11 +3,13 @@
 # fills in the fixture's agent-written files, installs each CLI and regenerates its SKILL.md.
 # It adds two CLI skills: `fixture` (auth none, site on port 4310) and `fixture-login` (auth login,
 # transport "browser", site on port 4311, sign-in host localhost:4311).
-# The smoke and docker jobs of site-cli-creator.yml both build on this; docker builds only skills/fixture.
-# Usage: scaffold-fixture.sh <plugin-dir>   (needs SKILL_DIR, relative to the repo root, in the env)
+# The smoke and docker jobs of site-cli-creator.yml both build on this; docker builds only skills/fixture,
+# so it passes `fixture` to add that CLI skill alone.
+# Usage: scaffold-fixture.sh <plugin-dir> [fixture]   (needs SKILL_DIR, relative to the repo root, in the env)
 set -euo pipefail
 
-plugin="${1:?usage: scaffold-fixture.sh <plugin-dir>}"
+plugin="${1:?usage: scaffold-fixture.sh <plugin-dir> [fixture]}"
+only="${2:-}"
 skill_dir="${SKILL_DIR:?SKILL_DIR must name the generator skill folder}"
 workspace="${GITHUB_WORKSPACE:-$PWD}"
 
@@ -32,6 +34,7 @@ add_fixture() {
 }
 
 add_fixture fixture none http://127.0.0.1:4310
+if [[ "$only" == fixture ]]; then exit 0; fi
 add_fixture fixture-login login http://127.0.0.1:4311
 # fixture-login sends its requests from Chrome (transport "browser"), so smoke runs browserTransport
 # on every target (#129). No second regen: regen reads transport only for needsChrome, which auth
