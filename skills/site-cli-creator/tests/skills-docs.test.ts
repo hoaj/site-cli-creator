@@ -403,18 +403,19 @@ describe.skipIf(!IN_REPO)(`generator CI workflow${REPO_REASON}`, () => {
 
   test("smoke and docker scaffold the fixture with the one shared script", () => {
     const script = read(join(REPO, ".github/scripts/scaffold-fixture.sh"));
-    for (const s of ["tools/new.ts", "tools/add-skill.ts", "--origin http://127.0.0.1:4310", "copyExpected", "bun install", "tools/regen.ts"]) expect(script).toContain(s);
+    for (const s of ["tools/new.ts", "tools/add-skill.ts", '--origin "$origin"', "copyExpected", "bun install", "tools/regen.ts"]) expect(script).toContain(s);
     expect(wf.match(/bash \.github\/scripts\/scaffold-fixture\.sh/g)?.length).toBe(2);
     expect(wf).not.toContain("tools/new.ts");
   });
 
-  test("smoke builds and runs each target on its own runner, with all five targets off a pull request and linux-x64 on one", () => {
+  test("smoke builds and runs each target on its own runner, all five on every run (#129)", () => {
     const smoke = wf.slice(wf.indexOf("  smoke:"), wf.indexOf("  docker:"));
     expect(wf).not.toContain("run-smoke");
     expect(smoke).toContain("runs-on: ${{ matrix.os }}");
-    expect(smoke).toContain("github.event_name == 'pull_request' && '[{\"os\":\"ubuntu-latest\",\"target\":\"linux-x64\"}]'");
-    for (const t of ["darwin-x64", "darwin-arm64", "linux-x64", "linux-arm64", "windows-x64"]) expect(smoke).toContain(`"target":"${t}"`);
-    for (const os of ["macos-15-intel", "macos-latest", "ubuntu-24.04-arm", "windows-latest"]) expect(smoke).toContain(`"os":"${os}"`);
+    expect(smoke).not.toContain("github.event_name");
+    expect(smoke).not.toContain("fromJSON");
+    for (const t of ["darwin-x64", "darwin-arm64", "linux-x64", "linux-arm64", "windows-x64"]) expect(smoke).toContain(`target: ${t}`);
+    for (const os of ["macos-15-intel", "macos-latest", "ubuntu-24.04-arm", "windows-latest"]) expect(smoke).toContain(`os: ${os}`);
     expect(smoke).toContain('bun build.ts "bun-$TARGET"');
   });
 
@@ -427,12 +428,23 @@ describe.skipIf(!IN_REPO)(`generator CI workflow${REPO_REASON}`, () => {
     expect(smoke).toContain('"$RUNNER_TEMP/smoke-bin/fixture-$TARGET$ext"');
   });
 
-  test("smoke covers help, version, fetch, Chrome launch and route.abort (SPEC §9)", () => {
+  test("smoke covers help, version, fetch, Chrome launch, route.abort, a headless sign-in and transport browser (SPEC §9, #129)", () => {
     const run = wf.slice(wf.indexOf("  smoke:"), wf.indexOf("  docker:"));
-    for (const s of ["run help.json help", "run version.json version", `fixtures/site/server.ts" --auth none --port 4310`, "run selftest.json selftest --url", "run show.json subscription show", "run check.json check --writes", "codesign --force --sign -", "Unblock-File", "google-chrome-stable_current_arm64.deb", "test ! -e node_modules"]) {
+    for (const s of ["run help.json help", "run version.json version", `fixtures/site/server.ts" --auth none --port 4310`, "run selftest.json selftest --url", "run show.json subscription show", "run check.json check --writes", "codesign --force --sign -", "Unblock-File", "google-chrome-stable_current_arm64.deb", "test ! -e node_modules", `fixtures/site/server.ts" --auth login --port 4311`, "SITE_CLI_TEST=1", 'BIN="$LOGIN_BIN" run login.json login', 'BIN="$LOGIN_BIN" run show-login.json subscription show', '"$RUNNER_TEMP/smoke-bin/fixture-login-$TARGET$ext"']) {
       expect(run).toContain(s);
     }
-    expect(read(join(REPO, ".github/scripts/scaffold-fixture.sh"))).toContain("--origin http://127.0.0.1:4310");
+    const script = read(join(REPO, ".github/scripts/scaffold-fixture.sh"));
+    for (const s of ["add_fixture fixture none http://127.0.0.1:4310", "add_fixture fixture-login login http://127.0.0.1:4311", 'transport: "browser"']) expect(script).toContain(s);
+    // The transport is set in plain sight after the call, not hidden behind the auth mode.
+    const body = script.slice(script.indexOf("add_fixture() {"), script.indexOf("\n}", script.indexOf("add_fixture() {")));
+    expect(body).toContain("tools/add-skill.ts");
+    expect(body).not.toContain("transport");
+  });
+
+  test("the test job runs a generated plugin's Chrome tests on every run (#129)", () => {
+    const job = wf.slice(wf.indexOf("  test:"), wf.indexOf("  smoke:"));
+    expect(job).toContain('SITE_CLI_FULL_GENERATED: "1"');
+    expect(job).not.toContain("github.event_name");
   });
 
   test("the workflow runs on pull requests, on main and by hand, and never on a PR branch push", () => {

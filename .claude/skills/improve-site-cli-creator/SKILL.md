@@ -46,7 +46,7 @@ gh pr list --repo hoaj/site-cli-creator --state open --search "site-cli-creator 
 Leave out issues an open PR already fixes (its body says `Fixes #n`). When the maintainer named the issues, take only those, plus any that share a file or a cause with them. Otherwise fix the rest in as few PRs as you can: one branch, one version, one CI run and one review for several issues, even from different areas ([references/areas.md](references/areas.md)). Issues that share a file or a cause always go together. Two kinds of issue get a PR of their own, with those that share a file or cause with them:
 
 - **One whose files an open generator PR touches:** stack it on that PR (step 3), so the rest of the batch doesn't wait for that PR.
-- **One that stalls:** no red test, a fix that outgrows the others, or a change that alone fails the green gate, the cold read, CI or the five-platform matrix. Drop its commit (one commit per issue, step 9) and give it its own PR instead of holding the rest.
+- **One that stalls:** no red test, a fix that outgrows the others, or a change that alone fails the green gate, the cold read or CI. Drop its commit (one commit per issue, step 9) and give it its own PR instead of holding the rest.
 
 ### 3. Branch
 
@@ -89,7 +89,7 @@ Every PR that changes the plugin bumps its version: patch for fixes, minor for f
 
 Commit one issue per commit (`site-cli-creator: <summary> (#n)`), push, open a PR titled `site-cli-creator <version>: <summary>`. The body lists each issue as `Fixes #n` with one line on what changed, the cold-read result, and **Starter code reach**: a Starter code change reaches plugins created after the release, and an existing plugin only when its maintainer runs `upgrade` (SPEC §5), so list the generated plugins whose `generated.json` `generatedWith` is older (the maintainer knows their repos; `gh search code generatedWith --owner <owner> --filename generated.json` finds the ones on GitHub) and whether they should run `upgrade` for it (after updating the generator). No Starter change: write "Starter code reach: none".
 
-Watch CI: `gh run watch <id> --repo hoaj/site-cli-creator --exit-status`. All jobs must be green. A PR runs the smoke test on linux-x64 only; the five-platform matrix runs on main and on `workflow_dispatch`. Which changes need it on the branch, and when: AGENTS.md, step 3 (once, on the PR's head commit).
+Watch CI: `gh run watch <id> --repo hoaj/site-cli-creator --exit-status`. All jobs must be green. Every run, a PR's included, runs the smoke test on all five targets: there is nothing to dispatch.
 
 Review and merge it with the procedure in the repo's AGENTS.md (Pull requests): it holds the maintainer's standing yes, the review loop and the merge commands.
 
@@ -101,6 +101,6 @@ After the merge, in the one report AGENTS.md step 5 asks for, tell the maintaine
 
 - **Windows binaries:** `import.meta.main` is false in a binary built with the `Bun.build` API's `compile` option on Windows. The Starter `main.ts` guards with `isEntry()`. Keep it, and keep the smoke job on windows-latest green.
 - **No real site data in this repo.** Reports carry shapes only; tests use the fixture site's fake data or values they plant themselves.
-- **CI is the only Windows and Intel-Mac test bed.** A change that the repo's AGENTS.md lists (Pull requests, step 3) is done only when the smoke job passes on all five targets on the PR's head commit (a PR runs linux-x64 only: dispatch the full matrix on the branch with `gh workflow run site-cli-creator.yml --ref <branch>`).
+- **CI is the only Windows and Intel-Mac test bed.** Every PR's checks run the smoke job on all five targets; a red darwin-x64 or windows-x64 target is the PR's to fix.
 
 A worked round (0.2.0, issues #33–#39, PR #40): [references/worked-example.md](references/worked-example.md).

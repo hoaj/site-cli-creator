@@ -2,14 +2,10 @@ name: site-cli-creator
 
 # The generator's CI (SPEC §5, §9): its own tests, then a platform smoke test of
 # the Starter code's compiled CLI on every release target.
-# Cost: keep PR runs short; macOS minutes are the slowest to queue. A PR branch runs once
-# (pull_request; `push` is main only) and only on linux-x64; main and workflow_dispatch run all
-# five targets. Before merging a change that AGENTS.md (Pull requests, step 3) lists, run the
-# full matrix once on the final commit: gh workflow run site-cli-creator.yml --ref <branch>.
-# A manual run (workflow_dispatch) runs the tests and then all five smoke targets. Tests run with
-# --parallel=3. SITE_CLI_FULL_GENERATED=1 (a push to main, or any manual run) makes the scaffold test
-# run a generated plugin's Chrome tests too (Linux only), so the pre-merge matrix runs the full suite; PR runs skip
-# them there, since the generator's own run already covers them.
+# Every event (a pull request, a push to main, a manual workflow_dispatch) runs the same jobs: the
+# tests with --parallel=3 and SITE_CLI_FULL_GENERATED=1 (the scaffold test also runs a generated
+# plugin's Chrome tests, Linux only), then the smoke test on all five targets. A PR branch runs once
+# (pull_request; `push` is main only). macOS runners queue slowest; the repo is public, so runners are free.
 on:
   push:
     branches: [main]
@@ -95,25 +91,33 @@ jobs:
       - run: bun test --parallel=3
         working-directory: ${{ env.GENERATOR }}
         env:
-          SITE_CLI_FULL_GENERATED: ${{ (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && '1' || '' }}
+          SITE_CLI_FULL_GENERATED: "1"
 
   # Per target, on that target's own runner: scaffold a plugin with the generator's own tools
-  # (scaffold-fixture.sh), build its CLI, then run the binary with no node_modules: help,
+  # (scaffold-fixture.sh), build its CLIs, then run the binaries with no node_modules: help,
   # version, the hidden `selftest` (plain fetch, Chrome launch, route.abort), a Task command
   # against the fixture site, and `check --writes`, which launches Chrome headless and
-  # intercepts the write with route.abort (SPEC §9). Nothing is uploaded: no artifacts.
+  # intercepts the write with route.abort; and, from a second CLI skill with a login and
+  # transport "browser", a headless `login` and a Task sent from a Chrome tab (SPEC §9, #129).
+  # Nothing is uploaded: no artifacts.
   smoke:
     needs: test
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        # `strategy.matrix` can read `github`, so the event picks the matrix here. A job-level `if`
-        # cannot read `matrix`, and a step-level `if` would still start a macOS runner for every
-        # skipped target. Trade-off: on a PR only linux-x64 runs, so a darwin, windows or arm64
-        # break shows up after the merge, on main (or earlier: workflow_dispatch on the branch).
         # macos-13 was GitHub's last generic Intel image and is retired; macos-15-intel replaces it.
-        include: ${{ fromJSON(github.event_name == 'pull_request' && '[{"os":"ubuntu-latest","target":"linux-x64"}]' || '[{"os":"macos-15-intel","target":"darwin-x64"},{"os":"macos-latest","target":"darwin-arm64"},{"os":"ubuntu-latest","target":"linux-x64"},{"os":"ubuntu-24.04-arm","target":"linux-arm64"},{"os":"windows-latest","target":"windows-x64"}]') }}
+        include:
+          - os: macos-15-intel
+            target: darwin-x64
+          - os: macos-latest
+            target: darwin-arm64
+          - os: ubuntu-latest
+            target: linux-x64
+          - os: ubuntu-24.04-arm
+            target: linux-arm64
+          - os: windows-latest
+            target: windows-x64
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -132,7 +136,7 @@ jobs:
       # on another machine; building and running on one runner proves it only if nothing of the
       # build is left behind. So only the binary moves to a clean folder, then the scaffolded
       # plugin (with its CLI's node_modules) and the generator's node_modules are deleted.
-      - name: Build fixture-${{ matrix.target }}, keep only the binary
+      - name: Build fixture-${{ matrix.target }} and fixture-login-${{ matrix.target }}, keep only the binaries
         env:
           TARGET: ${{ matrix.target }}
         run: |
@@ -140,6 +144,7 @@ jobs:
           if [ "$TARGET" = windows-x64 ]; then ext=".exe"; fi
           mkdir -p "$RUNNER_TEMP/smoke-bin" "$RUNNER_TEMP/smoke-run"
           (cd "$RUNNER_TEMP/smoke-plugin/skills/fixture/cli" && bun build.ts "bun-$TARGET" "$RUNNER_TEMP/smoke-bin/fixture-$TARGET$ext")
+          (cd "$RUNNER_TEMP/smoke-plugin/skills/fixture-login/cli" && bun build.ts "bun-$TARGET" "$RUNNER_TEMP/smoke-bin/fixture-login-$TARGET$ext")
           rm -rf "$RUNNER_TEMP/smoke-plugin" "$GENERATOR/node_modules"
           test ! -e "$RUNNER_TEMP/smoke-plugin"
           ls -la "$RUNNER_TEMP/smoke-bin"
@@ -151,24 +156,28 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ./chrome.deb
           rm chrome.deb
-      - name: Prepare the binary as install.sh does
+      - name: Prepare the binaries as install.sh does
         working-directory: ${{ runner.temp }}/smoke-run
         run: |
-          bin="$RUNNER_TEMP/smoke-bin/fixture-${{ matrix.target }}"
-          if [ "$RUNNER_OS" = Windows ]; then
-            bin="$bin.exe"
-            powershell -NoProfile -Command "Unblock-File -Path '$bin'" || true
-          else
-            chmod +x "$bin"
-          fi
-          if [ "$RUNNER_OS" = macOS ]; then
-            xattr -d com.apple.quarantine "$bin" 2>/dev/null || true
-            codesign -v "$bin" 2>/dev/null || codesign --force --sign - "$bin"
-            codesign -v "$bin"
-          fi
+          prepare() {
+            local bin="$1"
+            if [ "$RUNNER_OS" = Windows ]; then
+              bin="$bin.exe"
+              powershell -NoProfile -Command "Unblock-File -Path '$bin'" || true
+            else
+              chmod +x "$bin"
+            fi
+            if [ "$RUNNER_OS" = macOS ]; then
+              xattr -d com.apple.quarantine "$bin" 2>/dev/null || true
+              codesign -v "$bin" 2>/dev/null || codesign --force --sign - "$bin"
+              codesign -v "$bin"
+            fi
+            echo "$2=$bin" >> "$GITHUB_ENV"
+          }
+          prepare "$RUNNER_TEMP/smoke-bin/fixture-${{ matrix.target }}" BIN
+          prepare "$RUNNER_TEMP/smoke-bin/fixture-login-${{ matrix.target }}" LOGIN_BIN
           test ! -e node_modules
-          echo "BIN=$bin" >> "$GITHUB_ENV"
-      - name: help, version, fetch, Chrome launch and route.abort
+      - name: help, version, fetch, Chrome launch, route.abort, sign-in and transport browser
         working-directory: ${{ runner.temp }}/smoke-run
         run: |
           is_json_object() {
@@ -191,9 +200,11 @@ jobs:
           run version.json version
           bun "$GITHUB_WORKSPACE/$SKILL_DIR/fixtures/site/server.ts" --auth none --port 4310 > server.log 2>&1 &
           server=$!
-          trap 'kill "$server" 2>/dev/null || true' EXIT
+          bun "$GITHUB_WORKSPACE/$SKILL_DIR/fixtures/site/server.ts" --auth login --port 4311 > login-server.log 2>&1 &
+          login_server=$!
+          trap 'kill "$server" "$login_server" 2>/dev/null || true' EXIT
           for _ in $(seq 1 50); do
-            curl -fs -o /dev/null http://127.0.0.1:4310/ && break
+            curl -fs -o /dev/null http://127.0.0.1:4310/ && curl -fs -o /dev/null http://127.0.0.1:4311/ && break
             sleep 0.2
           done
           # Hidden built-in: plain fetch, Chrome launched headless (temp profile, channel chrome),
@@ -209,6 +220,12 @@ jobs:
           if command -v jq > /dev/null; then
             jq -e '.ok == true and ([.operations[] | select(.effect == "write" and .status == "ok")] | length) > 0' check.json > /dev/null
           fi
+          # auth login with transport "browser" (#129): login signs in headless (SITE_CLI_TEST=1) on the
+          # fixture's sign-in host, then a Task is sent from a Chrome tab. A sign-in that never
+          # completes exits 4 within a minute.
+          export SITE_CLI_TEST=1 SITE_CLI_LOGIN_TIMEOUT_MS=60000 SITE_CLI_HOME="$RUNNER_TEMP/smoke-home"
+          BIN="$LOGIN_BIN" run login.json login
+          BIN="$LOGIN_BIN" run show-login.json subscription show
 
   # Remote mode's image, built from a scaffolded fixture plugin the way the Owner builds it on a
   # host (`docker build` in the CLI skill's folder). There is no Docker on the maintainer's Mac, so

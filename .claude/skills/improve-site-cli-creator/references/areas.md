@@ -47,6 +47,6 @@ Chrome itself is fine locally. Investigate a bug in a real browser (the Playwrig
 - `tests/capture.test.ts`
 - `starter/skill/cli/tests/transport.test.ts`
 
-The full suite runs on Linux only in CI; macOS and Windows get the smoke test, on `main` and on `workflow_dispatch`.
+The full suite runs on Linux only in CI; macOS, Windows and linux-arm64 get the smoke test, on every run (a PR's included).
 
 Installing Bun, Chrome, `actionlint` and `shellcheck`: [setup.md](setup.md).
