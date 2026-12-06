@@ -263,6 +263,33 @@ export function noticesPage(notices: Notice[], area: string | null, layout: "lis
 </html>`;
 }
 
+/**
+ * The event search (#103), as a site that uses a hosted search service: its HTML holds no event and no key. Its
+ * script builds the search key at runtime and asks the search API on another host (`apiOrigin`) for the events.
+ */
+export function eventsPage(apiOrigin: string): string {
+  return `<!doctype html>
+<html lang="da">
+<head><meta charset="utf-8"><title>Arrangementer</title><style>${STYLE}</style></head>
+<body>
+  <h1>Arrangementer</h1>
+  <ul id="events"></ul>
+  <script>
+    const key = ["fx", "search", String(6 * 7)].join("-");
+    fetch(${JSON.stringify(`${apiOrigin}/1/indexes/events/query`)}, { method: "POST", headers: { "content-type": "application/json", "x-search-key": key }, body: JSON.stringify({ query: "" }) })
+      .then((r) => r.json())
+      .then((j) => {
+        for (const e of j.hits) {
+          const li = document.createElement("li");
+          li.textContent = e.title + ", " + e.venue;
+          document.getElementById("events").append(li);
+        }
+      });
+  </script>
+</body>
+</html>`;
+}
+
 export function loginPage(error?: string): string {
   return `<!doctype html>
 <html lang="da">

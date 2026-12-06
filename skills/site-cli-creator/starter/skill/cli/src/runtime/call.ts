@@ -26,6 +26,7 @@ import { existsSync } from "node:fs";
 import type { Call } from "./command";
 import { ContractError, DryRun, Failure, ProfileUnavailable, notResentNext, signInStep, type Account, type DiffEntry, type Surface } from "./envelope";
 import { blockHost, blockSignal } from "./bot-wall";
+import { PAGE_REQUEST_TIMEOUT_MS, type PageSeen } from "./chrome-context";
 import { decodeBody, parsedBody, readBody } from "./decode-body";
 import { gqlCode, gqlErrors, gqlMessage, gqlPath, gqlServerError, hasRootData, INPUT_CODES, isValidation, unauthenticated } from "./graphql-answer";
 import { onSiteDomain, siteDomain } from "./hosts";
@@ -36,7 +37,7 @@ import { forbiddenOperation, forbiddenRequest, guardFetch, NeverSent } from "./n
 import type { Operation } from "./operation";
 import { rejectedFields } from "./rejected-fields";
 import { loadSession, saveSession, stateDir, withRenewLock, type Session } from "./session";
-import { decodeJwt, effectiveOrigin, nonInteractive, signedOutSelector, signedOutUrl, type Env, type Fetch, type NeverRule, type RefreshConfig, type Site, type SiteCtx } from "./site";
+import { decodeJwt, effectiveOrigin, nonInteractive, signedOutSelector, signedOutUrl, type BootstrapCtx, type Env, type Fetch, type NeverRule, type PageRequest, type RefreshConfig, type Site, type SiteCtx } from "./site";
 
 // Where these lived before 0.27.0: a plugin's own code or tests may import them from here.
 export { blockHost, blockSignal } from "./bot-wall";
@@ -73,6 +74,8 @@ export type Deps = {
   cookies?(cookieHeader?: string): Promise<Record<string, string>>;
   /** Opens Chrome on the login profile; null when sign-in didn't complete (headless: the profile is logged out). */
   login(headless: boolean, options?: SignInOptions): Promise<SignedIn | null>;
+  /** bootstrap's ctx.pageRequest: Chrome on a page of the site (chrome-context.ts); tests pass a fake. */
+  pageRequest?(url: string, match: string | RegExp): Promise<PageSeen>;
   /**
    * Closes the Chrome that transport "browser" sends requests from, if one is open; the next request
    * opens it again. Called before anything else opens Chrome on the CLI's profile (a sign-in,
@@ -612,12 +615,37 @@ export class Client {
     await this.deps.release?.();
     const empty: Session = { headers: {}, ids: {}, savedAt: new Date().toISOString() };
     const mark = this.log.notResent;
-    const r = await this.withRefusals(() => this.site.bootstrap!(this.siteCtx(empty, false)), true);
+    const ctx = (): BootstrapCtx => ({ ...this.siteCtx(empty, false), pageRequest: (url, match) => this.pageRequest(url, match) });
+    const r = await this.withRefusals(() => this.site.bootstrap!(ctx()), true);
     this.session = saveSession(this.dir, { headers: r.headers ?? {}, ids: r.ids ?? {} });
     this.persisted = true;
     this.fresh = true;
     this.endIfNotResent(mark);
     return this.session;
+  }
+
+  /**
+   * bootstrap's ctx.pageRequest: refused without bootstrapNeedsChrome (regen, install.sh, doctor and remote mode would not
+   * know this CLI skill needs Chrome) and for a page site.never forbids, before Chrome opens. A bot wall's page is a block,
+   * even from Chrome; a page that sends no matching request is a bug in site.ts or a changed site.
+   */
+  private async pageRequest(url: string, match: string | RegExp): Promise<PageRequest> {
+    if (!this.site.bootstrapNeedsChrome) {
+      throw new ContractError(
+        "site.ts's bootstrap calls ctx.pageRequest, which opens Chrome: set bootstrapNeedsChrome: true in site.ts and run regen, so install.sh, doctor and remote mode know this CLI skill needs Chrome",
+      );
+    }
+    const href = new URL(url, this.origin).href;
+    const rule = forbiddenRequest(this.site, { method: "GET", url: href });
+    if (rule) {
+      const e = new NeverSent(rule);
+      this.noteRefusal(e);
+      throw e;
+    }
+    const seen = await this.deps.pageRequest!(href, match);
+    if ("request" in seen) return seen.request;
+    if ("blocked" in seen) throw this.blockedFailure("site.ts", seen.blocked, true);
+    throw new ContractError(`ctx.pageRequest: ${href} sent no request matching ${String(match)} within ${PAGE_REQUEST_TIMEOUT_MS / 1000} s`);
   }
 
   /**
@@ -679,8 +707,8 @@ export class Client {
    * The site refused the request as automated traffic (SPEC §10): network, never Drift, since
    * nothing in the site changed that a Contract describes. `blocked` names the bot protection.
    */
-  private blockedFailure(what: Operation | string, blocked: string): Failure {
-    const how = this.site.transport === "browser" ? ", even from Chrome" : "";
+  private blockedFailure(what: Operation | string, blocked: string, fromChrome = this.site.transport === "browser"): Failure {
+    const how = fromChrome ? ", even from Chrome" : "";
     const name = typeof what === "string" ? what : what.name;
     return new Failure("network", `${name}: the site refused the request as automated traffic${how} (bot protection: ${blocked}).`, { blocked });
   }

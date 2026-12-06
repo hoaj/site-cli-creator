@@ -34,6 +34,20 @@ export type SiteCtx = {
   call: Call;
 };
 
+/** A request a page of the site sent, as bootstrap's ctx.pageRequest returns it: what only the page's own request carries. */
+export type PageRequest = { url: string; headers: Record<string, string>; body?: string };
+
+/** What bootstrap gets: a SiteCtx, and Chrome on a page of the site. */
+export type BootstrapCtx = SiteCtx & {
+  /**
+   * Opens `url` (a page of the site) in a headless Chrome kept in memory and closed afterwards, and returns the first
+   * request the page sends whose URL matches `match` (a substring, or a RegExp tested against the whole URL, as
+   * login.tokenRequest): a key the page's scripts put in a request to another host (a hosted search service). Nothing
+   * is clicked or typed; it gives up after 30 s. Needs `bootstrapNeedsChrome: true` in site.ts.
+   */
+  pageRequest(url: string, match: string | RegExp): Promise<PageRequest>;
+};
+
 export type LoginConfig = {
   /** Page that leads to the site's login. */
   startUrl: string;
@@ -145,7 +159,12 @@ export type SiteConfig = {
   /** auth "login" only. */
   login?: LoginConfig;
   /** auth "none" only: fetches a cookie or CSRF token a public API needs; returns headers to send. */
-  bootstrap?: (ctx: SiteCtx) => Promise<{ headers: Record<string, string>; ids?: Record<string, string> }>;
+  bootstrap?: (ctx: BootstrapCtx) => Promise<{ headers: Record<string, string>; ids?: Record<string, string> }>;
+  /**
+   * auth "none": bootstrap calls ctx.pageRequest, so this CLI skill needs Chrome. regen then sets needsChrome, install.sh
+   * and doctor look for Chrome, and remote mode needs Chrome in its image. ctx.pageRequest is refused without it.
+   */
+  bootstrapNeedsChrome?: boolean;
   /**
    * Non-GET requests the site's pages send that change no data (a token refresh, a post-login
    * call, analytics), so `check --writes` lets them through while a trigger runs. A string

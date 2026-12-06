@@ -113,8 +113,14 @@ async function runMcp(app: App, deps: Deps, f: Record<string, unknown>): Promise
   }
   if (f.port !== undefined && !f.http) throw input("--port is for remote mode; pass it with --http");
   if (!f.http) return { output: null, code: EXIT.ok, serve: "mcp" };
-  if (app.site.transport === "browser" && !findChrome(deps.env).path) {
-    throw input(`this CLI skill sends its requests from Chrome (transport "browser"), and there is no Chrome here; remote mode needs Chrome in its image`);
+  const chromeFor =
+    app.site.transport === "browser"
+      ? `sends its requests from Chrome (transport "browser")`
+      : app.site.bootstrapNeedsChrome
+        ? "reads what its bootstrap needs from the site's page in Chrome (bootstrapNeedsChrome)"
+        : undefined;
+  if (chromeFor && !findChrome(deps.env).path) {
+    throw input(`this CLI skill ${chromeFor}, and there is no Chrome here; remote mode needs Chrome in its image`);
   }
   // Remote mode: the host's settings are checked here, so a missing password is one input envelope.
   return { output: null, code: EXIT.ok, serve: "mcp-http", remote: remoteConfig(deps.env, { port: f.port as number | undefined }) };

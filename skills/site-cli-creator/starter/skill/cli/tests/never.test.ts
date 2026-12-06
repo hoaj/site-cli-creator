@@ -205,6 +205,21 @@ describe("the runtime refuses before anything leaves", () => {
     expect(f.calls).toEqual([]);
   });
 
+  test("bootstrap's ctx.pageRequest refuses a page site.never forbids before Chrome opens (#103)", async () => {
+    const f = fakeFetch(() => json({}));
+    const asked: string[] = [];
+    const s = makeSite({
+      never: NEVER,
+      bootstrapNeedsChrome: true,
+      bootstrap: async (ctx) => (await ctx.pageRequest(`${ctx.origin}/api/account/7/delete`, "/api/"), { headers: {} }),
+    });
+    const { deps } = makeDeps(f.fetch, home());
+    deps.pageRequest = async (url) => (asked.push(url), { none: true });
+    expect(await new Client(s, deps).call(getOrder, { orderId: "1" }).catch((x) => x)).toBeInstanceOf(NeverSent);
+    expect(asked).toEqual([]);
+    expect(f.calls).toEqual([]);
+  });
+
   test("login.refresh.renew cannot send a forbidden request, and the refresh record is kept (nothing left)", async () => {
     const f = fakeFetch((req) => (new URL(req.url).pathname === "/api/orders/1" ? json({}, 401) : json({})));
     const s = loginSite({

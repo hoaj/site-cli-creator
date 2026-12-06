@@ -3,8 +3,8 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { blockSignal, buildRequest, Client } from "../src/runtime/call";
-import { DryRun, errorEnvelope, Failure } from "../src/runtime/envelope";
+import { blockSignal, buildRequest, Client, type Deps } from "../src/runtime/call";
+import { ContractError, DryRun, errorEnvelope, Failure } from "../src/runtime/envelope";
 import { defineOperation } from "../src/runtime/operation";
 import { loadSession, saveSession } from "../src/runtime/session";
 import { client, failure, fakeFetch, getCustomer, getOrder, html, json, listProducts, loginSite, makeDeps, makeSite, ORIGIN, renameOrder, tempHome } from "./helpers";
@@ -839,6 +839,70 @@ describe("auth none", () => {
     await client(site, deps).call(getCustomer, { customerId: "C" });
     expect(boots).toBe(1);
     expect(calls.map((c) => c.headers.cookie)).toEqual(["c1", "c1"]);
+  });
+
+  describe("bootstrap's ctx.pageRequest (#103)", () => {
+    const API = "https://search.example.test";
+    const PAGE = "https://www.site.example.test/events";
+    const fromPage = (overrides: Parameters<typeof makeSite>[0] = {}) =>
+      makeSite({
+        origin: API,
+        bootstrap: async (ctx) => {
+          const r = await ctx.pageRequest(PAGE, "/1/indexes/");
+          return { headers: { "x-key": new URL(r.url).searchParams.get("key") ?? r.headers["x-key"] ?? "" } };
+        },
+        ...overrides,
+      });
+    const seenBy = (answers: Array<Awaited<ReturnType<NonNullable<Deps["pageRequest"]>>>>) => {
+      const asked: [string, string | RegExp][] = [];
+      const pageRequest: Deps["pageRequest"] = async (url, match) => (asked.push([url, match]), answers.shift()!);
+      return { asked, pageRequest };
+    };
+
+    test("without bootstrapNeedsChrome it is a bug naming the field, and opens no Chrome", async () => {
+      const spy = seenBy([{ request: { url: `${API}/1/indexes/events/query`, headers: { "x-key": "k1" } } }]);
+      const { fetch, calls } = fakeFetch(() => json({}));
+      const { deps } = makeDeps(fetch, home.dir);
+      deps.pageRequest = spy.pageRequest;
+      const e = await client(fromPage(), deps).call(getCustomer, { customerId: "C" }).catch((x) => x);
+      expect(e).toBeInstanceOf(ContractError);
+      expect(e.message).toContain("bootstrapNeedsChrome: true");
+      expect(spy.asked).toEqual([]);
+      expect(calls).toEqual([]);
+    });
+
+    test("with bootstrapNeedsChrome, the page's matching request feeds bootstrap's headers, and a 401 reruns it", async () => {
+      const spy = seenBy([
+        { request: { url: `${API}/1/indexes/events/query?key=k1`, headers: {} } },
+        { request: { url: `${API}/1/indexes/events/query`, headers: { "x-key": "k2" }, body: "{}" } },
+      ]);
+      const site = fromPage({ bootstrapNeedsChrome: true });
+      const { fetch, calls } = fakeFetch((r) => (r.headers["x-key"] === "k1" ? json({}, 401) : json({ data: { getCustomer: { id: "C", name: "n" } } })));
+      const { deps } = makeDeps(fetch, home.dir);
+      deps.pageRequest = spy.pageRequest;
+      // The first run's bootstrap reads the key from the request's query string.
+      await client(site, deps).call(getCustomer, { customerId: "C" }).catch(() => {});
+      expect(loadSession(home.dir)!.headers).toEqual({ "x-key": "k1" });
+      // The next run's 401 reruns it: this time the key is a header of the request.
+      const out: any = await client(site, deps).call(getCustomer, { customerId: "C" });
+      expect(out.data.getCustomer.id).toBe("C");
+      expect(calls.map((c) => c.headers["x-key"])).toEqual(["k1", "k1", "k2"]);
+      expect(spy.asked).toEqual([[PAGE, "/1/indexes/"], [PAGE, "/1/indexes/"]]);
+      expect(loadSession(home.dir)!.headers).toEqual({ "x-key": "k2" });
+    });
+
+    test("a page a bot wall answered is a block, even from Chrome; a page with no matching request is a bug naming the match", async () => {
+      const site = fromPage({ bootstrapNeedsChrome: true });
+      const { deps } = makeDeps(fakeFetch(() => json({})).fetch, home.dir);
+      deps.pageRequest = seenBy([{ blocked: "cloudflare" }]).pageRequest;
+      const blocked = await failure(client(site, deps).call(getCustomer, { customerId: "C" }));
+      expect([blocked.kind, blocked.details.blocked]).toEqual(["network", "cloudflare"]);
+      expect(blocked.message).toContain("even from Chrome");
+      deps.pageRequest = seenBy([{ none: true }]).pageRequest;
+      const none = await client(site, deps).call(getCustomer, { customerId: "C" }).catch((x) => x);
+      expect(none).toBeInstanceOf(ContractError);
+      expect(none.message).toBe(`ctx.pageRequest: ${PAGE} sent no request matching /1/indexes/ within 30 s`);
+    });
   });
 
   test("still 403 after bootstrap → drift auth, never session", async () => {

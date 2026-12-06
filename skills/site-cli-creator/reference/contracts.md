@@ -229,12 +229,13 @@ export const toDeal = (d: { id: string; name: string }) => ({ id: d.id, name: d.
 | `login.refresh.renew(ctx)` | the session expired (a 401/403, a login redirect, the `sessionProbe`), before Chrome is tried | `{ headers, refresh? }`, or `null` when the refresh token no longer works |
 | `login.postLogin(ctx)` | after each login and refresh | the chain-root ids that `needs` reads with `from: "session"` |
 | `bootstrap(ctx)` | `auth: "none"`, before the first call and after a 401/403 | `{ headers, ids? }`: what every call must send (a cookie, a CSRF token) |
+| `bootstrapNeedsChrome` | `auth: "none"`, `bootstrap` calls `ctx.pageRequest` (below) | `true`; `regen` then sets `needsChrome` |
 | `accounts(ctx)` | one login holds several accounts | `[{ id, label }]`; with more than one, commands need `--account` |
 | `readOnlyRequests` | the pages send non-GET requests that change no data (token refresh, post-login, analytics the page waits for) | a list of URL path substrings or RegExps (a RegExp is tested against the whole URL) |
 | `headers` | the site refuses plain fetch for want of headers its own pages send (`origin`, `referer`, `sec-fetch-*`, `x-requested-with`, client hints; [fix.md](fix.md#2c-a-bot-block)) | a map of header names to values, sent with every request to the origin under the session's and the Operation's own; never `cookie` or `authorization` |
 | `never` | always: what the maintainer decided the plugin must never do (place an order, pay, delete the account) | a list of `{ method?, path, why }` or `{ graphql, why }` |
 
-`ctx` is `{ fetch, cookies, origin, headers, ids, refresh, decodeJwt, call }`: `headers` holds the captured `authorization` and `cookie`, `ids` what `postLogin` returned, `cookies()` the cookies the site set (below), `refresh` what `login.refresh.keep` kept, and `call` performs an Operation like a command does.
+`ctx` is `{ fetch, cookies, origin, headers, ids, refresh, decodeJwt, call }`: `headers` holds the captured `authorization` and `cookie`, `ids` what `postLogin` returned, `cookies()` the cookies the site set (below), `refresh` what `login.refresh.keep` kept, and `call` performs an Operation like a command does. `bootstrap`'s `ctx` also has `pageRequest(url, match)` (below).
 
 - `startUrl`: the page that leads into the site's login. `hosts`: every host the login flow passes through (host names, no port); a redirect to one means logged out. A write redirected to one is not sent again: it exits 4 (`session`) at once, with the same `next` as a write that gets the site's own sign-in page (`paths` below; in remote mode its second half names the Owner's new Session instead of `login`). Such a write (on a login host or the site's own sign-in page) still makes the CLI renew the sign-in, without sending the write again: with `refresh` when this run has not renewed yet, else (no `refresh`, or the renewal does not succeed) with the headless refresh from the profile, never a Chrome window (remote mode has no Chrome, so only `refresh` there). Once that succeeds `next` says to run the write again, only if it did not take effect, and to run `login` first only if it ends this way again. When this run already signed in, or neither succeeds, `next` names `login` (in remote mode, the Owner's new Session). When renewing itself fails as a bug (its request is one `site.never` forbids), the run ends as that bug, still saying the write may have taken effect.
 - `tokenRequest`: a substring or RegExp of a request with an `authorization` header that **every** load of the start page sends, even when already signed in: frontends often cache their token, so a token or post-login call seen in the first Capture may never come again. Compare two Captures of the same page and pick one that is in both (usually the API or GraphQL endpoint). For cookie-only sites, a path that only answers 2xx when logged in.
@@ -278,6 +279,7 @@ export const toDeal = (d: { id: string; name: string }) => ({ id: d.id, name: d.
   ```
 - `postLogin` returns ids and nothing else. Which JWT claims it needs is in the Capture: `request.bearerClaims` in a shape file lists the bearer's claim names and types (never values; a claim whose name is itself a value, such as an email, shows as `:id`). A post-login response often carries names, national ids, addresses, emails and phone numbers: parse the one field you need with Zod and drop the rest.
 - `bootstrap` calls the site with `ctx.fetch` and reads the cookie it needs with `ctx.cookies()` (the example below), which works with either transport. Which cookie it needs is in the Capture: `responses[].setCookies` names the cookies a response set (the front page, usually), and the API shapes list the request headers that carry it back (`cookie`, `x-csrf-token`). A site that needs a real browser or a solved challenge to answer is behind a bot wall: see `transport` below.
+  - **From the site's page in Chrome:** when what the calls need appears only in a request the page's own scripts send (not in the page's source or a script it serves, not in a cookie), call `ctx.pageRequest(<the page's URL>, <a substring or RegExp of that request's URL>)` and set `bootstrapNeedsChrome: true`. It opens the page in a headless Chrome kept in memory and returns the first matching request's `{ url, headers, body? }`. Nothing is clicked or typed, and it gives up after 30 s, so a page that sends the request only after a click or typing is out of its reach. Without `bootstrapNeedsChrome` it is refused (exit 1, `bug`), so that `regen`, `install.sh`, `doctor` and remote mode know the skill needs Chrome. `transport: "browser"` does not help here: its tab opens on the origin. The usual case: [API on another host](#api-on-another-host).
 - `transport: "browser"`: leave it out unless the site refuses plain `fetch` where Chrome gets through. It sends every request from a Chrome tab open on the origin, with Chrome's own TLS, headers and cookies (also the ones its scripts set). Contracts, `check` and Drift work as before. The cost is that Chrome starts on every run (seconds), and remote mode then needs Chrome in its image.
   - **Before this:** plain fetch already sends your Chrome's user-agent and an `accept-language`, and `headers` in `site.ts` adds the rest of what the page's requests carry (`origin`, `referer`, `sec-fetch-*`, `x-requested-with`, client hints) to every request to the origin; a Contract's or session's own header wins. Try those first ([fix.md](fix.md#2c-a-bot-block)). Never put `cookie` or `authorization` there: the session holds them. Under `transport: "browser"` Chrome sets `user-agent`, `origin`, `referer` and `sec-*` itself, so those entries do nothing there.
   - **When:** a call answers in the Capture but, sent by the CLI, is refused as automated traffic. The CLI names a wall it recognises: exit 5 with `blocked` in the envelope (`"cloudflare"`, `"datadome"` …). A wall it does not recognise still shows as a 403 (exit 3, `auth` Fingerprint) or an HTML page where the Contract expects JSON (exit 3, `zod` Fingerprint with an empty path). The same `curl` as in [add-skill.md](add-skill.md#4-fill-in-sitets) step 4 shows either: a 403, or an HTML challenge page ("checking your browser", "just a moment").
@@ -315,5 +317,27 @@ bootstrap: async (ctx) => {
   const token = (await ctx.cookies()).csrf_token; // also under transport "browser", whose tab may have taken it
   if (!token) throw new Error("front page set no csrf_token cookie");
   return { headers: { cookie: `csrf_token=${token}`, "x-csrf-token": decodeURIComponent(token) } };
+},
+```
+
+## API on another host
+
+Some sites' pages hold no data: their frontend asks a hosted search or data service on another host, with a public client key the page's script holds. Plain fetch of the site's pages may even be refused while the service answers.
+
+- **`origin`:** the service's host (`add-skill --origin https://<service host>`). The site itself appears only in `bootstrap`.
+- **Capture:** `--url <the site's page that asks the service>`. A search sent as a POST is aborted in a read Task: add `--allow-read <its path>`. A version number the service puts first in every path (`/1/indexes/…`) stays in the Operation's path.
+- **`auth`:** `none`.
+- **`bootstrap`:** gets the key. When the page's source, or a script it serves, holds it as it is sent, `ctx.fetch` that and read it. Otherwise `ctx.pageRequest` the page, with `bootstrapNeedsChrome: true`, and read the key where its request carries it: the query string or a header. Return it as the headers the service accepts (many take a key as a header as well as a query parameter).
+- **A key that only works from the site's pages** (the service checks `origin` or `referer`): put those fixed values in `site.ts`'s `headers`, which go to the origin (the service) only.
+- **Remote mode** then needs Chrome in its image; the Deploy skill says so.
+
+```ts
+// The events page asks the search service (the origin) with a key its script builds: no page text holds it.
+bootstrapNeedsChrome: true,
+bootstrap: async (ctx) => {
+  const r = await ctx.pageRequest("https://www.site.example/events", "/1/indexes/");
+  const key = new URL(r.url).searchParams.get("x-search-key") ?? r.headers["x-search-key"];
+  if (!key) throw new Error("the events page's search request carries no x-search-key");
+  return { headers: { "x-search-key": key } };
 },
 ```

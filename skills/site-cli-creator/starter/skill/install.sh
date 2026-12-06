@@ -14,7 +14,8 @@
 #
 # The version comes from the `<!-- version: X.Y.Z -->` comment in SKILL.md, so the binary
 # always matches the SKILL.md next to it. The skill needs Chrome when cli/src/site.ts has the
-# line `needsChrome: true` (regen sets it for auth login or any write Operation).
+# line `needsChrome: true` (regen sets it for auth login, transport "browser", bootstrapNeedsChrome
+# or any write Operation).
 #
 # Environment:
 #   SITE_CLI_CHROME          Chrome executable to check instead of the fixed per-OS path

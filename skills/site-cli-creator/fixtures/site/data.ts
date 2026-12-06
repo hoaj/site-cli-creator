@@ -112,6 +112,18 @@ export const NOTICES: Notice[] = [
   { id: "N-4502", title: "Opgradering af mobilmaster", area: "Aarhus C", streets: ["Åboulevarden", "Mejlgade 2-48", "Skolegade"], startsAt: "2026-12-09T01:30", startsText: "9. december kl. 1.30" },
 ];
 
+/** An event the hosted search API on the second host name finds (#103). */
+export type Listing = { id: string; title: string; venue: string; startsAt: string };
+
+export const EVENTS: Listing[] = [
+  { id: "E-101", title: "Koncert i Musikhuset", venue: "Musikhuset Aarhus", startsAt: "2026-12-12T20:00" },
+  { id: "E-102", title: "Julemarked på havnen", venue: "Aarhus Ø", startsAt: "2026-12-13T11:00" },
+  { id: "E-103", title: "Stand-up aften", venue: "Train", startsAt: "2026-12-18T19:30" },
+];
+
+/** The search key the events page's script builds at runtime, so it is in no text the site serves (#103). */
+export const SEARCH_KEY = "fx-search-42";
+
 export type Store = { notes: Note[] };
 
 export function newStore(): Store {

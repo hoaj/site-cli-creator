@@ -102,7 +102,7 @@ export async function doctor(site: Site, options: DoctorOptions = {}) {
   const saved = loadSession(dir);
 
   let chrome: string;
-  if (!site.needsChrome && site.auth !== "login" && site.transport !== "browser") chrome = "not needed";
+  if (!site.needsChrome && site.auth !== "login" && site.transport !== "browser" && !site.bootstrapNeedsChrome) chrome = "not needed";
   else {
     const c = findChrome(env, platform, exists);
     chrome = c.path ?? `not found (looked at ${c.checked.join(", ") || "no known path"}). ${installHint(platform)}`;

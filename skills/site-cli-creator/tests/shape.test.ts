@@ -482,6 +482,63 @@ describe("Capture safety", () => {
     expect(gql.shouldAbort(gql.plan(post(`${origin}/graphql`, { operationName: "addNote", query: "mutation addNote { a }" }))!)).toBe(false);
   });
 
+  describe("an API version segment (#103)", () => {
+    const api = "https://abc-dsn.search.example";
+    const answered = { response: { status: 200, headers: { "content-type": "application/json" }, body: json({ hits: [] }) } };
+    /** The Operations a read Capture writes after these GETs. */
+    const names = (o: string, urls: string[]) => {
+      const r = new CaptureRecorder({ origin: o });
+      for (const url of urls) r.record(r.plan(req({ url }))!, answered);
+      return r.operations().map((s) => s.operation);
+    };
+
+    test("a number of one or two digits that every REST call to a host starts with is kept (an API version), not :id", () => {
+      const r = new CaptureRecorder({ origin: api, allowRead: ["/indexes/events/query"] });
+      const search = req({ url: `${api}/1/indexes/events/query`, method: "POST", postData: json({ query: "" }), headers: { "content-type": "application/json" } });
+      for (const call of [req({ url: `${api}/1/indexes/events/settings` }), search]) {
+        const planned = r.plan(call)!;
+        expect(r.shouldAbort(planned)).toBe(false);
+        r.record(planned, answered);
+      }
+      const ops = r.operations();
+      expect(ops.map((s) => s.operation)).toEqual(["GET /1/indexes/events/settings", "POST /1/indexes/events/query"]);
+      expect(ops.map((s) => (s.kind === "rest" ? s.path : ""))).toEqual(["/1/indexes/events/settings", "/1/indexes/events/query"]);
+    });
+
+    test("but not when the calls to a host differ in it, a call lacks it, nothing follows it or it is longer", () => {
+      expect(names(api, [`${api}/1/items/a`, `${api}/2/items/b`])).toEqual(["GET /:id/items/a", "GET /:id/items/b"]);
+      expect(names(api, [`${api}/1/a`, `${api}/b`])).toEqual(["GET /:id/a", "GET /b"]);
+      expect(names(api, [`${api}/7`])).toEqual(["GET /:id"]);
+      expect(names(api, [`${api}/1234/x`])).toEqual(["GET /:id/x"]);
+      // Per host: each host's calls decide for that host.
+      expect(names("https://www.shop.example", ["https://api.shop.example/1/x", "https://cdn.shop.example/2/y"])).toEqual(["GET /1/x", "GET /2/y"]);
+    });
+
+    test("the documented limit (SPEC §3): a constant small tenant index in that place is kept too", () => {
+      expect(names(api, [`${api}/12/products`, `${api}/12/cart`])).toEqual(["GET /12/products", "GET /12/cart"]);
+    });
+
+    test("--write-op takes the write by the name the Capture writes for it", () => {
+      const r = new CaptureRecorder({ origin: api, allowWrite: true, writeOp: "POST /1/indexes/events/query" });
+      const planned = r.plan(req({ url: `${api}/1/indexes/events/query`, method: "POST", postData: json({}), headers: { "content-type": "application/json" } }))!;
+      expect(r.shouldAbort(planned)).toBe(false);
+      r.record(planned, answered);
+      expect(r.wrote).toBe("POST /1/indexes/events/query");
+    });
+
+    test("--write-op takes back the name `wrote` gave a write with an API version and an id (review)", () => {
+      const put = (id: string) => req({ url: `${api}/1/indexes/events/${id}`, method: "PUT", postData: json({}), headers: { "content-type": "application/json" } });
+      const first = new CaptureRecorder({ origin: api, allowWrite: true });
+      first.noteGesture();
+      const planned = first.plan(put("12345"))!;
+      expect(first.shouldAbort(planned)).toBe(false);
+      first.record(planned, answered);
+      expect(first.wrote).toBe("PUT /1/indexes/events/:id");
+      const again = new CaptureRecorder({ origin: api, allowWrite: true, writeOp: first.wrote });
+      expect(again.shouldAbort(again.plan(put("67890"))!)).toBe(false);
+    });
+  });
+
   test("writes outside the recorded scope are aborted too, except sign-in steps and --allow-read", () => {
     const r = new CaptureRecorder({ origin: "https://api.shop-backend.net", allowRead: ["search.example.net/1/indexes"] });
     const cart = { method: "POST", url: "https://www.shop.dk/api/cart", resourceType: "fetch" };

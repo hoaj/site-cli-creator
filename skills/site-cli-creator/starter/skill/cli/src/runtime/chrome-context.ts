@@ -1,11 +1,13 @@
 // Chrome contexts on the tool-owned profile or in memory, for everything that opens Chrome: sign-in
-// (login.ts), write checks (write-check.ts) and transport "browser" (transport.ts).
+// (login.ts), write checks (write-check.ts), transport "browser" (transport.ts) and bootstrap's ctx.pageRequest.
 import { existsSync } from "node:fs";
-import type { BrowserContext, Cookie } from "playwright-core";
+import type { BrowserContext, Cookie, Request } from "playwright-core";
+import { blockSignal } from "./bot-wall";
 import { chromeLaunchOptions, chromeNotFound, findChrome } from "./chrome";
+import { parsedBody } from "./decode-body";
 import { Failure, ProfileUnavailable } from "./envelope";
 import { loginHostName, onSiteDomain, siteDomain } from "./hosts";
-import { effectiveOrigin, isLoginHost, isTest, type Env, type Site } from "./site";
+import { effectiveOrigin, isLoginHost, isTest, tokenMatches, type Env, type PageRequest, type Site } from "./site";
 
 /**
  * Whether a cookie, by its domain, belongs to the site: what `login --from-profile` carries over.
@@ -119,4 +121,42 @@ export async function launchInMemory(site: Site, headless: boolean, env: Env = p
 export async function closeContext(context: BrowserContext): Promise<void> {
   await context.close().catch(() => {});
   await context.browser()?.close().catch(() => {});
+}
+
+/** How long bootstrap's ctx.pageRequest waits for the page to load, and then for the request it asks for. */
+export const PAGE_REQUEST_TIMEOUT_MS = 30_000;
+
+/** What ctx.pageRequest saw: the request, the bot protection whose page answered instead, or no matching request. */
+export type PageSeen = { request: PageRequest } | { blocked: string } | { none: true };
+
+/**
+ * bootstrap's ctx.pageRequest: opens `url` in a headless Chrome kept in memory (service workers blocked, so the page's
+ * requests reach the network where Playwright sees them) and returns the first request whose URL matches `match`.
+ * Nothing is clicked or typed, and the page's requests are not aborted. With no Chrome, chromeMissing's Failure; a page
+ * that does not load, network. A page a bot wall answered that sends no matching request (it may pass its challenge
+ * and reload first) is `blocked`.
+ */
+export async function pageRequest(site: Site, env: Env, url: string, match: string | RegExp, timeoutMs = PAGE_REQUEST_TIMEOUT_MS): Promise<PageSeen> {
+  const context = await launchInMemory(site, true, env, undefined, { blockServiceWorkers: true });
+  try {
+    const page = await context.newPage();
+    const seen = page.waitForRequest((r) => tokenMatches(match, r.url()), { timeout: timeoutMs }).catch(() => null);
+    const answer = await page.goto(url, { waitUntil: "domcontentloaded", timeout: timeoutMs }).catch((e: Error) => e);
+    if (answer instanceof Error) {
+      const early = await Promise.race([seen, Promise.resolve(null)]);
+      if (early) return { request: await asPageRequest(early) };
+      throw new Failure("network", `Chrome could not load ${url} for site.ts's bootstrap (${String(answer.message).split("\n")[0]}).`);
+    }
+    const blocked = answer ? blockSignal(answer.status(), new Headers(await answer.allHeaders()), parsedBody(await answer.text().catch(() => ""))) : undefined;
+    const r = await seen;
+    if (r) return { request: await asPageRequest(r) };
+    return blocked ? { blocked } : { none: true };
+  } finally {
+    await closeContext(context);
+  }
+}
+
+async function asPageRequest(r: Request): Promise<PageRequest> {
+  const body = r.postData();
+  return { url: r.url(), headers: await r.allHeaders(), ...(body !== null && { body }) };
 }

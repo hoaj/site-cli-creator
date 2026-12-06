@@ -144,7 +144,7 @@ await runTool(async () => {
     );
   }
   for (const w of warnings) progress(`warning: ${w}`);
-  const needsChrome = site.auth === "login" || site.transport === "browser" || operations.some((o) => o.effect === "write");
+  const needsChrome = site.auth === "login" || site.transport === "browser" || site.bootstrapNeedsChrome === true || operations.some((o) => o.effect === "write");
   writeFileSync(paths.site, setNeedsChrome(readFileSync(paths.site, "utf8"), needsChrome));
 
   const commands = helpCommands(runHelp(paths.cli, paths.main));

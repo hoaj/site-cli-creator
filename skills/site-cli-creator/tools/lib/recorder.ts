@@ -192,6 +192,11 @@ export class CaptureRecorder {
   /** WebSockets the pages opened, by host and redacted path, in the order first opened. */
   private readonly socketsSeen = new Map<string, SocketEntry>();
   /**
+   * Per host: the number of one or two digits that every REST call to it starts its path with, followed by another
+   * segment (an API version, `/1/indexes/…`); null once a call had another or none (SPEC §3).
+   */
+  private readonly versions = new Map<string, string | null>();
+  /**
    * Hosts other than the origin's that sign-in steps went to (host names only): what site.ts
    * `login.hosts` must list. A sign-in step there, or a page on a host named like a sign-in host.
    */
@@ -363,6 +368,8 @@ export class CaptureRecorder {
     parsed: ReturnType<typeof parseJson> | undefined,
   ): Planned {
     const effect: Effect = READ_METHODS.has(method) ? "read" : "write";
+    const version = /^\/(\d{1,2})\/[^/]/.exec(url.pathname)?.[1] ?? null;
+    this.versions.set(host, !this.versions.has(host) || this.versions.get(host) === version ? version : null);
     // Next.js: a server action POSTs to the page itself with a `next-action` header; nothing shows
     // whether it writes. An RSC stream is the page's render, not data.
     const serverAction = effect === "write" && header(headers, "next-action") !== undefined;
@@ -497,7 +504,9 @@ export class CaptureRecorder {
 
   private matchesWriteOp(planned: Planned): boolean {
     const op = this.writeOp!;
-    return planned.calls.some((c) => c.shape.effect === "write" && c.shape.operation === op) || planned.where.some((w) => w.includes(op));
+    // Also by the name the Capture writes for it (restPath: its host's API version kept, which the plan still names `:id`).
+    const written = (s: OperationShape) => s.kind === "rest" && `${s.method} ${this.restPath(s)}` === op;
+    return planned.calls.some((c) => c.shape.effect === "write" && (c.shape.operation === op || written(c.shape))) || planned.where.some((w) => w.includes(op));
   }
 
   record(planned: Planned, outcome: { response?: ResponseInfo; aborted?: boolean; headers?: Record<string, string> }) {
@@ -600,9 +609,16 @@ export class CaptureRecorder {
     return this.linked.has(segment);
   }
 
+  /** A REST Operation's path as written: its host's API version kept (`versions`), value-like segments redacted. */
+  private restPath(shape: { host: string; path: string; navigation?: true }): string {
+    const version = this.versions.get(shape.host);
+    const path = version && shape.path.startsWith("/:id/") ? `/${version}${shape.path.slice(4)}` : shape.path;
+    return this.redactValues(path, shape.navigation);
+  }
+
   /** The write that went through with --write, named as its Operation is. */
   get wrote(): string | undefined {
-    const names = this.written.map((s) => (s.kind === "rest" ? `${s.method} ${this.redactValues(s.path)}` : s.operation));
+    const names = this.written.map((s) => (s.kind === "rest" ? `${s.method} ${this.restPath(s)}` : s.operation));
     return names.join(", ") || undefined;
   }
 
@@ -654,7 +670,7 @@ export class CaptureRecorder {
       let s = shape;
       if (shape.pages) s = { ...s, pages: [...new Set(shape.pages.map((p) => this.redactValues(p, true)))] };
       if (shape.kind === "rest") {
-        const path = this.redactValues(shape.path, shape.navigation);
+        const path = this.restPath(shape);
         if (path !== shape.path) {
           s = { ...s, path, operation: `${shape.method} ${path}` };
           k = `rest ${shape.host} ${shape.method} ${path}`;

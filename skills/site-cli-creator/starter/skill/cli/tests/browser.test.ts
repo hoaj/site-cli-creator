@@ -7,6 +7,7 @@ import { z } from "zod";
 import { chromeWriteChecker } from "../src/runtime/check";
 import type { DriftEntry } from "../src/runtime/envelope";
 import { chromeLaunchOptions, findChrome } from "../src/runtime/chrome";
+import { pageRequest } from "../src/runtime/chrome-context";
 import { chromeLogin } from "../src/runtime/login";
 import { defineOperation } from "../src/runtime/operation";
 import { selftest } from "../src/runtime/selftest";
@@ -25,6 +26,15 @@ const page = (script: string) =>
   });
 
 const loginHost = Bun.serve({ port: 0, fetch: () => new Response("<form>sign in</form>", { headers: { "content-type": "text/html" } }) });
+/** A hosted search API on another host, which the site's /events page asks with a key its script holds (#103). */
+const apiHost = Bun.serve({
+  port: 0,
+  fetch(req) {
+    const cors = { "access-control-allow-origin": "*", "access-control-allow-headers": "content-type, x-key", "access-control-allow-methods": "POST" };
+    if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
+    return Response.json({ hits: [] }, { headers: cors });
+  },
+});
 const server = Bun.serve({
   port: 0,
   async fetch(req) {
@@ -130,6 +140,9 @@ const server = Bun.serve({
     if (url.pathname === "/form-expired") return new Response(`<!doctype html><html><body><form id="signin"></form></body></html>`, { headers: { "content-type": "text/html" } });
     // A valid session that only passes through the sign-in page: it is on it a moment, then goes on to the account.
     if (url.pathname === "/passthrough") return new Response(`<!doctype html><html><body><form id="signin"></form><script>setTimeout(() => (location.href = "/account"), 1200)</script></body></html>`, { headers: { "content-type": "text/html" } });
+    if (url.pathname === "/events")
+      return page(`fetch("${apiHost.url.origin}/1/indexes/events/query", { method: "POST", headers: { "x-key": "k-1", "content-type": "application/json" }, body: JSON.stringify({ query: "" }) });`);
+    if (url.pathname === "/walled") return new Response("<!doctype html><title>Just a moment...</title>", { status: 403, headers: { "content-type": "text/html", "cf-mitigated": "challenge" } });
     if (url.pathname === "/graphql") {
       if (req.method === "POST") graphqlReceived.push((await req.clone().json().catch(() => ({}))).operationName ?? "?");
       return Response.json({ data: { ok: true } });
@@ -141,6 +154,7 @@ const server = Bun.serve({
 afterAll(() => {
   server.stop(true);
   loginHost.stop(true);
+  apiHost.stop(true);
   home.cleanup();
 });
 
@@ -474,4 +488,26 @@ describe.skipIf(skip)("Chrome", () => {
     expect(received).toContain("GET /sw.js");
     expect(received.filter((r) => r.startsWith("PATCH"))).toEqual([]);
   }, 90_000);
+
+  describe("bootstrap's ctx.pageRequest (#103)", () => {
+    const env = { SITE_CLI_HOME: home.dir };
+    const s = () => makeSite({ origin: apiHost.url.origin, bootstrapNeedsChrome: true });
+
+    test("pageRequest returns the first request a page's script sends to another host, the headers its script set included", async () => {
+      const seen = await pageRequest(s(), env, `${server.url.origin}/events`, "/1/indexes/");
+      expect("request" in seen).toBe(true);
+      const r = (seen as { request: { url: string; headers: Record<string, string>; body?: string } }).request;
+      expect(r.url).toBe(`${apiHost.url.origin}/1/indexes/events/query`);
+      expect(r.headers["x-key"]).toBe("k-1");
+      expect(r.body).toBe(JSON.stringify({ query: "" }));
+    }, 60_000);
+
+    test("pageRequest on a page that sends no matching request: none", async () => {
+      expect(await pageRequest(s(), env, `${server.url.origin}/contains`, "/1/indexes/", 1_000)).toEqual({ none: true });
+    }, 60_000);
+
+    test("pageRequest on a page a bot wall answered, with no matching request: blocked", async () => {
+      expect(await pageRequest(s(), env, `${server.url.origin}/walled`, "/1/indexes/", 1_000)).toEqual({ blocked: "cloudflare" });
+    }, 60_000);
+  });
 });

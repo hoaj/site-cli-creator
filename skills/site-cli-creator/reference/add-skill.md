@@ -9,7 +9,7 @@ Done when the skill's Tasks pass `check --writes`, and (outside `new`) the PR, w
 | Value | Rule | Example |
 |---|---|---|
 | skill name | kebab-case; the plugin name for the plugin's first skill | `yousee` |
-| origin | scheme + host the frontend calls, no path | `https://www.yousee.dk` |
+| origin | scheme + host the frontend calls, no path (a hosted search or data service on another host: that host, [contracts.md](contracts.md#api-on-another-host)) | `https://www.yousee.dk` |
 | auth | `login` when the Tasks need the user signed in, else `none` | `login` |
 | Tasks | plain words, one per line; or "explore first" when the user can't name them yet ([explore.md](explore.md)) | "see my subscription and price" |
 | never | what the skill must never do on this site, whatever a later Task needs; or "nothing" | "place an order or pay; delete the account" |
