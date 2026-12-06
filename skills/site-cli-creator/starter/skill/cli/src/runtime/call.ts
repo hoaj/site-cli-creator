@@ -25,7 +25,7 @@
 // the table holds as it is.
 import { existsSync } from "node:fs";
 import type { Call } from "./command";
-import { ContractError, DryRun, Failure, ProfileUnavailable, notResentNext, signInStep, type Account, type DiffEntry, type Surface } from "./envelope";
+import { ContractError, DryRun, Failure, NeverConflict, ProfileUnavailable, notResentNext, signInStep, type Account, type DiffEntry, type Surface } from "./envelope";
 import { blockHost, blockSignal } from "./bot-wall";
 import { PAGE_REQUEST_TIMEOUT_MS, type PageSeen } from "./chrome-context";
 import { decodeBody, parsedBody, readBody } from "./decode-body";
@@ -578,20 +578,28 @@ export class Client {
     return dir && existsSync(dir) ? dir : undefined;
   }
 
-  /** The silent sign-in: headless, from the profile login --from-profile used, else the CLI's own. Null when neither completes. */
+  /**
+   * The silent sign-in: headless, from the profile login --from-profile used, else the CLI's own. Null when neither
+   * completes. A site.never conflict with the sign-in (#222) is only a warning here: the run ends signed out, as before.
+   */
   private async signInHeadless(): Promise<Session | null> {
+    const warnConflict = (e: unknown) => {
+      if (!(e instanceof NeverConflict)) throw e;
+      this.deps.note(e.message);
+      return null;
+    };
     const from = this.fromProfile();
     if (from) {
       // login --from-profile left the CLI's own profile signed out: refresh from the profile it used.
       this.deps.note(`signing in again from ${from}, the profile login --from-profile used (headless, in memory)`);
       const seeded = await this.signIn(true, { fromProfile: from, keepRefresh: true }).catch((e) => {
         if (e instanceof ProfileUnavailable) return null; // that profile is busy (a Capture runs on it)
-        throw e;
+        return warnConflict(e);
       });
       if (seeded) return seeded;
     }
     this.deps.note("signing in again from the Chrome profile (headless)");
-    return this.signIn(true, { keepRefresh: true });
+    return this.signIn(true, { keepRefresh: true }).catch(warnConflict);
   }
 
   private async signInOrFail(): Promise<Session> {

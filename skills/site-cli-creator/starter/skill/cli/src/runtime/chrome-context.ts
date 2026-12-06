@@ -7,7 +7,7 @@ import { chromeLaunchOptions, chromeNotFound, findChrome } from "./chrome";
 import { parsedBody } from "./decode-body";
 import { Failure, ProfileUnavailable } from "./envelope";
 import { loginHostName, onSiteDomain, siteDomain } from "./hosts";
-import { forbiddenRequest } from "./never";
+import { forbiddenRequest, neverList } from "./never";
 import { effectiveOrigin, isLoginHost, isSignInWall, isTest, signInWallSelector, tokenMatches, type Env, type NeverRule, type PageRequest, type Site } from "./site";
 
 /**
@@ -151,6 +151,35 @@ export async function refuseRedirects(context: BrowserContext, page: Page, refus
     } else void cdp.send("Fetch.continueRequest", { requestId }).catch(() => {});
   });
   await cdp.send("Fetch.enable", { patterns: [{ urlPattern: "*", requestStage: "Request" }] });
+}
+
+/** The site.never rule the sign-in window aborts `req` for (refuseNever): any host but a login host. */
+export function signInRefuses(site: Site, req: { method: string; url: string; body?: string }): NeverRule | undefined {
+  if (!URL.canParse(req.url) || isLoginHost(site, req.url)) return undefined;
+  return forbiddenRequest(site, req);
+}
+
+/**
+ * The sign-in window's site.never guard (#222): aborts every request of `context`'s pages that site.never forbids, on
+ * every host but a login host (isLoginHost), a redirect hop included (refuseRedirects on each page open now, and on each
+ * page opened later from when it opens), and tells `onRefuse` of each. A login host's request goes through: a sign-in
+ * provider's own `POST /u/login/password` must not stall the sign-in. Every other host is checked, so a site whose origin
+ * is an API host still has its www pages guarded. `onRefuse` decides what the refusal means for the sign-in (login.ts).
+ * Call it once the first page exists and before it loads anything. With no site.never it adds no route.
+ */
+export async function refuseNever(site: Site, context: BrowserContext, onRefuse: (req: { method: string; url: string; body?: string }, rule: NeverRule) => void): Promise<void> {
+  if (neverList(site).length === 0) return;
+  const refuse: Refuse = (req) => {
+    const rule = signInRefuses(site, req);
+    if (rule) onRefuse(req, rule);
+    return rule !== undefined;
+  };
+  await context.route("**/*", (route) => {
+    const r = route.request();
+    return refuse({ method: r.method(), url: r.url(), body: r.postData() ?? undefined }) ? route.abort() : route.continue();
+  });
+  context.on("page", (page) => void refuseRedirects(context, page, refuse).catch(() => {}));
+  await Promise.all(context.pages().map((page) => refuseRedirects(context, page, refuse)));
 }
 
 /**

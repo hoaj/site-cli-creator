@@ -18,6 +18,12 @@ const UNFINISHED_MS = 2_000;
 /** An answer with data: 2xx, or a 304 the profile's cache revalidated. */
 const withData = (status: number) => (status >= 200 && status < 300) || status === 304;
 
+/** The statuses of a call the site refused to this session (#221). */
+const DENIALS = new Set([401, 403]);
+
+/** A redirect hop: no answer of its own, the request it leads to is one. */
+const isRedirect = (status: number) => status >= 300 && status < 400 && status !== 304;
+
 /**
  * A main-frame page load's answer: its status, the bot wall whose block page it is, `noData` when its HTML
  * holds nothing to read (a SPA's empty shell; the recorder's rule for an HTML Operation, outlineHasData; or a
@@ -56,9 +62,11 @@ export function pageAnswer(status: number, headerLines: { name: string; value: s
 export class LoadLog {
   /** In the order the page loads finished. */
   private readonly pages: Promise<PageAnswer | undefined>[] = [];
-  /** Each fetch with data, and the answer of the page load it was sent from. */
-  private readonly fetches: (Promise<PageAnswer | undefined> | undefined)[] = [];
+  /** Each fetch's status, the answer of the page load it was sent from, whether it went to a login host, and its Operations. */
+  private readonly fetches: { status: number; from?: Promise<PageAnswer | undefined>; loginHost: boolean; operations: string[] }[] = [];
   private loads: PageAnswer[] = [];
+  /** The Task's data calls (settle): the one set denied() and lostData() read (#221). */
+  private calls: DataCall[] = [];
   /** A call with data sent from the last page load, and one sent from any other (or from none the rule read). */
   private fetchedOnLast = false;
   private fetchedElsewhere = false;
@@ -74,9 +82,11 @@ export class LoadLog {
    * the site that answers 200. A block page's own calls (a vendor's sensor on the site's origin) are no data
    * either (#159), also when that page load never finished (a challenge that moves on at once, never given to
    * addPage): settle waits up to UNFINISHED_MS for its answer, and a call whose page load's answer never came is data (#219).
+   * `loginHost`: sent to a login host, so it is no data call of the Task (denied, lostData). `operations`: the calls it
+   * was recorded as (several for a batch), which lostData names as the Capture writes them and looks up in the earlier one.
    */
-  addFetch(status: number, sentFrom?: Promise<PageAnswer | undefined>): void {
-    if (withData(status)) this.fetches.push(sentFrom);
+  addFetch(status: number, sentFrom?: Promise<PageAnswer | undefined>, loginHost = false, operations: string[] = []): void {
+    this.fetches.push({ status, from: sentFrom, loginHost, operations });
   }
 
   /** Waits for every page load's answer; call it before the browser closes. */
@@ -85,15 +95,52 @@ export class LoadLog {
     const read = [...answers].filter((e): e is [Promise<PageAnswer | undefined>, PageAnswer] => e[1] !== undefined);
     this.loads = read.map(([, a]) => a);
     const last = read.at(-1)?.[0];
-    const unfinished = [...new Set(this.fetches)].filter((from): from is Promise<PageAnswer | undefined> => from !== undefined && !answers.has(from));
+    const unfinished = [...new Set(this.fetches.map((f) => f.from))].filter((from): from is Promise<PageAnswer | undefined> => from !== undefined && !answers.has(from));
     if (unfinished.length) {
       const timeout = Bun.sleep(UNFINISHED_MS).then(() => undefined);
       const late = await Promise.all(unfinished.map(async (p) => [p, await Promise.race([p.catch(() => undefined), timeout])] as const));
       for (const [p, answer] of late) answers.set(p, answer);
     }
-    const data = this.fetches.filter((from) => !(from && answers.get(from)?.blocked));
+    const own = this.fetches.filter(({ from }) => !(from && answers.get(from)?.blocked));
+    const data = own.filter((f) => withData(f.status)).map((f) => f.from);
     this.fetchedOnLast = data.some((from) => from !== undefined && from === last);
     this.fetchedElsewhere = data.some((from) => from === undefined || from !== last);
+    // The Task's data calls (#221): its fetches, XHRs and event streams on the site's hosts. Page loads are none.
+    this.calls = own.filter((f) => !f.loginHost && !isRedirect(f.status)).map(({ status, operations }) => ({ status, operations }));
+  }
+
+  /**
+   * The statuses of every data call, when none answered with data (2xx or 304) and one or more answered 401 or 403
+   * (#221): the site refused this session, or fails for its own page too. Data calls are the Task's fetches, XHRs and
+   * event streams; sign-in steps, calls on a login host, a block page's own calls, redirect hops and page loads aside.
+   * Read on every Capture, with no earlier one to compare.
+   */
+  denied(): number[] | undefined {
+    const statuses = this.calls.map((c) => c.status);
+    if (statuses.some(withData) || !statuses.some((s) => DENIALS.has(s))) return undefined;
+    return [...new Set(statuses)].sort((a, b) => a - b);
+  }
+
+  /**
+   * What a re-capture lost (#221, review): each Operation that answered with data (2xx or 304) in the earlier Capture
+   * (`earlier`, its shape files) and that a data call now answered 401 or 403, when no data call now answered with
+   * data. Non-empty, the earlier Capture is kept. `name` gives each call's Operation name as the shape files have it
+   * (CaptureRecorder.writtenName: an API version segment restored, a seen value as `:id`). An Operation the earlier
+   * Capture lacks by name counts for nothing, so a renamed call never keeps it; nor does a call that was denied then too
+   * (signed out then, or a public page's call).
+   */
+  lostData(earlier: Answered[], name: (call: string) => string | undefined = (call) => call): { operation: string; status: number }[] {
+    if (this.calls.some((c) => withData(c.status))) return [];
+    const hadData = new Set(earlier.filter((op) => op.responses.some((r) => withData(r.status))).map((op) => op.operation));
+    const lost = new Map<string, number>();
+    for (const c of this.calls) {
+      if (!DENIALS.has(c.status)) continue;
+      for (const call of c.operations) {
+        const operation = name(call);
+        if (operation !== undefined && hadData.has(operation) && !lost.has(operation)) lost.set(operation, c.status);
+      }
+    }
+    return [...lost].map(([operation, status]) => ({ operation, status }));
   }
 
   /**
@@ -137,5 +184,28 @@ export function refusedPage({ status, blocked, earlierData }: Refusal, headless:
     `${what}, so the Task's data never loaded${kept ? "" : " and the shapes hold only the refusal"}. ` +
     retry +
     `${blocked ? "The CLI will likely meet the same wall" : "If it is a bot wall, the CLI will likely meet it too"}: reference/fix.md#2c-a-bot-block.`
+  );
+}
+
+/** What lostData reads of an earlier Capture's Operation: its shape file's name and statuses. */
+export type Answered = { operation: string; responses: { status: number }[] };
+
+/** A data call of the Task (#221): its status, and the Operations it was recorded as. */
+type DataCall = { status: number; operations: string[] };
+
+/**
+ * What a Capture says when no data call answered with data and some answered 401 or 403 (#221, LoadLog.denied), with
+ * the statuses of every data call. `capture`: `written`, this Capture's shapes were written; `kept`, an earlier Capture of
+ * the Task was kept for another reason (a failed --script), so the statuses are still said; `named`, it was kept because
+ * of them (LoadLog.lostData) and the error has already named them, so only the next steps follow.
+ */
+export function deniedCalls(statuses: number[], headless: boolean, capture: "written" | "kept" | "named"): string {
+  const s = statuses.join(" or ");
+  const answered = `The site answered every data call of this Capture with ${s} (sign-in steps aside)`;
+  return (
+    (capture === "written" ? `${answered}, so the shapes hold only its error answers, not the Task's data. ` : capture === "kept" ? `${answered}. ` : "") +
+    `If this Chrome was signed out, sign in ${headless ? "in a window (capture again without --headless)" : "in its window"} and capture again. ` +
+    `If it was signed in and the CLI gets the same ${s} (an auth Drift), the site fails for its own page too: nothing in the plugin is wrong, so check again later (reference/fix.md#2a-drift).` +
+    (capture === "written" ? ` Either way, build nothing on these shapes: remove what this Capture wrote (a Task with no earlier Capture: delete its captures folder; over a committed one: git checkout -- <folder> && git clean -fd -- <folder>) and capture again once the site answers with data.` : "")
   );
 }

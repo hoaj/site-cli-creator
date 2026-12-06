@@ -78,6 +78,16 @@ export class ProfileUnavailable extends Failure {
 }
 
 /**
+ * site.never forbids a request the sign-in window waited for, and the sign-in ended without a session (#222): a bug for
+ * `login` (with `--from-profile` too); the headless sign-in that renews a session only warns of it and ends signed out.
+ */
+export class NeverConflict extends Failure {
+  constructor(message: string) {
+    super("bug", message);
+  }
+}
+
+/**
  * A mistake in the plugin's own code or config (site.ts, a Contract, the registry), found by the
  * runtime. It is a bug, and its message is written by the runtime, so it may go into the envelope.
  */

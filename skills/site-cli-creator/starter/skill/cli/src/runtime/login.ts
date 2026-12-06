@@ -2,11 +2,12 @@
 // headless for the silent refresh. Under SITE_CLI_TEST=1 the headed sign-in runs headless too.
 import type { Request } from "playwright-core";
 import type { SignedIn } from "./call";
-import { closeContext, launch, launchInMemory, profileState } from "./chrome-context";
-import { ContractError } from "./envelope";
+import { closeContext, launch, launchInMemory, profileState, refuseNever, signInRefuses } from "./chrome-context";
+import { ContractError, NeverConflict, note } from "./envelope";
+import { neverRuleLabel } from "./never";
 import { ensureProfileDir } from "./session";
 import { htmlMatches } from "./html";
-import { effectiveOrigin, isTest, rebase, refreshGrant, signedOutUrl, tokenMatches, type Env, type Site } from "./site";
+import { effectiveOrigin, isTest, rebase, refreshGrant, signedOutUrl, tokenMatches, type Env, type NeverRule, type Site } from "./site";
 
 // Where these lived before 0.27.0: a plugin's own code or tests may import them from here.
 export { chromeMissing, closeContext, launch, launchInMemory, profileState, siteCookie, type LaunchOptions, type ProfileState } from "./chrome-context";
@@ -101,6 +102,8 @@ export async function chromeLogin(site: Site, options: LoginOptions): Promise<Si
       });
       context.on("request", (req) => {
         if (!refreshGrant(site, req.method(), req.url(), requestBody(req))) return;
+        // A grant site.never aborted never reached the site: it spent nothing (#222).
+        if (signInRefuses(site, { method: req.method(), url: req.url(), body: req.postData() ?? undefined })) return;
         exchanged = true; // sent: whatever comes back, the old record may be spent or its family revoked
         unanswered++;
         const answered = req.response().then((res) => {
@@ -109,6 +112,14 @@ export async function chromeLogin(site: Site, options: LoginOptions): Promise<Si
         keeping = keeping.then(() => answered);
       });
     }
+    // site.never holds in the sign-in window too, on every host but a login host: a forbidden request is aborted and named
+    // once on stderr, and the sign-in goes on. One that would have ended the wait (login.tokenRequest's request with an
+    // authorization header) or that is login.refresh.from's refresh grant is remembered: when the sign-in then ends without
+    // a session, that conflict is why (#222).
+    const warned = new Set<string>();
+    let conflict: NeverConflict | undefined;
+    const needed = (method: string, url: string, rule: NeverRule, needs: string) =>
+      (conflict ??= new NeverConflict(`site.never forbids ${requestLabel(method, url)} (${neverRuleLabel(rule)}: ${rule.why}), which ${needs} needs: narrow the never rule.`));
     const done = new Promise<Request | null>((resolve) => {
       const timer = setTimeout(() => resolve(null), timeoutMs);
       let grace: ReturnType<typeof setTimeout> | undefined;
@@ -121,7 +132,11 @@ export async function chromeLogin(site: Site, options: LoginOptions): Promise<Si
       context.on("request", async (req) => {
         if (!tokenMatches(login.tokenRequest, req.url())) return;
         const headers = await req.allHeaders().catch(() => req.headers());
-        if (headers.authorization) finish(req);
+        if (!headers.authorization) return;
+        // A request site.never aborted never reached the site: it signs nothing in, but the sign-in waited for it (#222).
+        const rule = signInRefuses(site, { method: req.method(), url: req.url(), body: req.postData() ?? undefined });
+        if (rule) needed(req.method(), req.url(), rule, "login.tokenRequest");
+        else finish(req);
       });
       context.on("response", async (res) => {
         if (!tokenMatches(login.tokenRequest, res.url()) || res.status() < 200 || res.status() >= 300) return;
@@ -156,9 +171,20 @@ export async function chromeLogin(site: Site, options: LoginOptions): Promise<Si
       }
     });
     const page = context.pages()[0] ?? (await context.newPage());
+    await refuseNever(site, context, (req, rule) => {
+      const request = requestLabel(req.method, req.url);
+      if (refreshGrant(site, req.method, req.url, bodyValue(req.body))) needed(req.method, req.url, rule, "login.refresh.from's refresh grant");
+      if (warned.has(request)) return;
+      warned.add(request);
+      (options.note ?? note)(
+        `the sign-in window sent a request site.never forbids (${request}, ${neverRuleLabel(rule)}: ${rule.why}); it was aborted and the sign-in goes on. ` +
+          "If the sign-in stalls, the host may be a sign-in provider: add it to login.hosts.",
+      );
+    });
     page.goto(rebase(login.startUrl, site, env)).catch(() => {});
     if (!options.headless) options.note?.(`waiting for sign-in at ${login.startUrl} (up to ${Math.round(timeoutMs / 60_000)} min)`);
     const req = await done;
+    if (!req && conflict) throw conflict;
     if (!req) return null;
     const sent = await req.allHeaders().catch(() => req.headers());
     const headers: Record<string, string> = {};
@@ -179,9 +205,19 @@ export async function chromeLogin(site: Site, options: LoginOptions): Promise<Si
   }
 }
 
+/** `<METHOD> <host><path>`, no query: how the sign-in window names a request site.never aborted. */
+function requestLabel(method: string, url: string): string {
+  const u = URL.canParse(url) ? new URL(url) : undefined;
+  return `${method} ${u ? `${u.host}${u.pathname}` : "?"}`;
+}
+
 /** A request's body as keep sees it: parsed JSON, a form as an object, else undefined. Kept in memory only. */
 function requestBody(req: Request): unknown {
-  const raw = req.postData();
+  return bodyValue(req.postData() ?? undefined);
+}
+
+/** A request body's text as keep and refreshGrant see it: parsed JSON, a form as an object, else undefined. */
+function bodyValue(raw: string | undefined): unknown {
   if (!raw) return undefined;
   try {
     return JSON.parse(raw);

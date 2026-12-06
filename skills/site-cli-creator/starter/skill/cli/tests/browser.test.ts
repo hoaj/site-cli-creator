@@ -36,6 +36,25 @@ const apiHost = Bun.serve({
     return Response.json({ hits: [] }, { headers: cors });
   },
 });
+/**
+ * A sign-in provider on its own host (a login host): its sign-in page posts the password to itself and to the same server
+ * by another host name (127.0.0.1, which is no login host), then goes to the site's /account whatever that answered (#222, review).
+ */
+const providerReceived: string[] = [];
+const provider = Bun.serve({
+  port: 0,
+  fetch(req) {
+    const url = new URL(req.url);
+    const cors = { "access-control-allow-origin": "*", "access-control-allow-methods": "POST" };
+    if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
+    providerReceived.push(`${req.method} ${url.host}${url.pathname}`);
+    if (url.pathname === "/u/login")
+      return page(`fetch("/u/login/password", { method: "POST", body: "{}" })
+        .then((r) => r.ok && fetch("http://127.0.0.1:" + location.port + "/u/login/password", { method: "POST", body: "{}" }).catch(() => null))
+        .then(() => (location.href = new URLSearchParams(location.search).get("to")));`);
+    return Response.json({ ok: true }, { headers: cors });
+  },
+});
 const server = Bun.serve({
   port: 0,
   async fetch(req) {
@@ -64,9 +83,10 @@ const server = Bun.serve({
           fetch("/oauth/token?slow=1", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ grant_type: "refresh_token", refresh_token: "rt-1" }) }).catch(() => {});
           return fetch("/graphql", { method: "POST", headers: { authorization: "Bearer " + t.access_token, "content-type": "application/json" }, body: JSON.stringify({ operationName: "me", query: "query me { me { id } }" }) });
         });`);
-    // A refresh grant the site refuses, then the API call with a token the page already held (#100).
+    // A refresh grant the site refuses (or site.never aborts), then the API call with a token the page already held (#100, #222).
     if (url.pathname === "/account-refused-exchange")
       return page(`fetch("/oauth/token?refuse=1", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ grant_type: "refresh_token", refresh_token: "rt-0" }) })
+        .catch(() => {})
         .then(() => fetch("/graphql", { method: "POST", headers: { authorization: "Bearer tok-1", "content-type": "application/json" }, body: JSON.stringify({ operationName: "me", query: "query me { me { id } }" }) }));`);
     if (url.pathname === "/oauth/token" && url.searchParams.has("refuse")) return Response.json({ error: "invalid_grant" }, { status: 400 });
     if (url.pathname === "/oauth/token" && url.searchParams.has("slow")) await Bun.sleep(8_000);
@@ -179,6 +199,29 @@ const server = Bun.serve({
       return page(url.searchParams.get("do") === "hop"
         ? `fetch("/hop-place").catch(() => {});`
         : `fetch("/api/order/place", { method: "POST", body: "{}" }).catch(() => {}); setTimeout(() => fetch("${apiHost.url.origin}/1/indexes/events/query", { method: "POST", body: "{}" }), 300);`);
+    // A sign-in page that sends a request site.never forbids twice, opens a window whose fetch is redirected to one, sends
+    // one through a redirect of its own fetch, then signs in (#222).
+    if (url.pathname === "/never-account")
+      return page(`const place = () => fetch("/api/order/place", { method: "POST", body: "{}" }).catch(() => {});
+        const popup = window.open("/never-popup");
+        const hopped = () => new Promise((done) => { const t = setInterval(() => popup.hopped && (clearInterval(t), done()), 50); });
+        place().then(place).then(hopped).then(() => fetch("/hop-place").catch(() => {}))
+          .then(() => fetch("/graphql", { method: "POST", headers: { authorization: "Bearer tok-1", "content-type": "application/json" }, body: JSON.stringify({ operationName: "me", query: "query me { me { id } }" }) }));`);
+    // A sign-in page that first sends a request site.never forbids which only shares login.tokenRequest's text (a GraphQL
+    // mutation by name, or a REST path under the same prefix), then the request that signs in (#222, review).
+    if (url.pathname === "/shared-token-account")
+      return page(url.searchParams.get("kind") === "rest"
+        ? `fetch("/api/order/place", { method: "POST", body: "{}" }).catch(() => {})
+            .then(() => fetch("/api/me", { headers: { authorization: "Bearer tok-1" } }));`
+        : `fetch("/graphql", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ operationName: "MarkSeen", query: "mutation MarkSeen { markSeen }" }) }).catch(() => {})
+            .then(() => fetch("/graphql", { method: "POST", headers: { authorization: "Bearer tok-1", "content-type": "application/json" }, body: JSON.stringify({ operationName: "me", query: "query me { me { id } }" }) }));`);
+    // A sign-in page that only sends a request site.never forbids which shares login.tokenRequest's text but carries no
+    // authorization header, so it could never have signed in, and then stops: the sign-in ends without a session (#222, review).
+    if (url.pathname === "/shared-token-only")
+      return page(url.searchParams.get("kind") === "rest"
+        ? `fetch("/api/order/place", { method: "POST", body: "{}" }).catch(() => {});`
+        : `fetch("/graphql", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ operationName: "MarkSeen", query: "mutation MarkSeen { markSeen }" }) }).catch(() => {});`);
+    if (url.pathname === "/never-popup") return page(`setTimeout(() => fetch("/hop-place").catch(() => {}).then(() => (window.hopped = true)), 300);`);
     // A Save that first reads through a GET that redirects to a request site.never forbids (review).
     if (url.pathname === "/hop-orders")
       return page(`
@@ -213,6 +256,7 @@ afterAll(() => {
   server.stop(true);
   loginHost.stop(true);
   apiHost.stop(true);
+  provider.stop(true);
   home.cleanup();
 });
 
@@ -319,6 +363,122 @@ describe.skipIf(skip)("Chrome", () => {
       source.cleanup();
       fresh.cleanup();
     }
+  }, 60_000);
+
+  test("a sign-in, with --from-profile too, aborts every request site.never forbids, a redirect hop and a window it opens included, warns once per request and still signs in (#222)", async () => {
+    const source = tempHome();
+    try {
+      const { chromium } = await import("playwright-core");
+      const seeded = await chromium.launchPersistentContext(source.dir, { ...chromeLaunchOptions(findChrome()), headless: true });
+      await seeded.addCookies([{ name: "seeded_sid", value: "seeded-value", url: server.url.origin, expires: Math.floor(Date.now() / 1000) + 3600 }]);
+      await seeded.close();
+      const s = makeSite({ ...site(), never: [{ path: "/api/order/place*", why: "Placing an order" }] });
+      s.login!.startUrl = `${server.url.origin}/never-account`;
+      for (const fromProfile of [undefined, source.dir]) {
+        received.length = 0;
+        const notes: string[] = [];
+        const signedIn = await chromeLogin(s, { headless: true, fromProfile, note: (m) => notes.push(m), env: { SITE_CLI_HOME: home.dir } });
+        expect(signedIn?.headers.authorization).toBe("Bearer tok-1");
+        expect(received.filter((r) => r === "GET /hop-place")).toHaveLength(2);
+        expect(received.filter((r) => r.endsWith("/api/order/place"))).toEqual([]);
+        const host = server.url.host;
+        expect(notes.filter((m) => m.includes("site.never"))).toEqual([
+          `the sign-in window sent a request site.never forbids (POST ${host}/api/order/place, /api/order/place*: Placing an order); it was aborted and the sign-in goes on. If the sign-in stalls, the host may be a sign-in provider: add it to login.hosts.`,
+          `the sign-in window sent a request site.never forbids (GET ${host}/api/order/place, /api/order/place*: Placing an order); it was aborted and the sign-in goes on. If the sign-in stalls, the host may be a sign-in provider: add it to login.hosts.`,
+        ]);
+      }
+    } finally {
+      source.cleanup();
+    }
+  }, 90_000);
+
+  test("a sign-in applies site.never on every host but a login host: the login host's request goes through, another host's is aborted and named, and it signs in (#222, review)", async () => {
+    const s = makeSite({ ...site(), never: [{ method: "POST", path: "/*/password*", why: "Changing the password" }] });
+    s.login!.hosts = [provider.url.host];
+    s.login!.startUrl = `${provider.url.origin}/u/login?to=${encodeURIComponent(`${server.url.origin}/account`)}`;
+    s.login!.timeoutMs = 15_000;
+    providerReceived.length = 0;
+    received.length = 0;
+    const notes: string[] = [];
+    const signedIn = await chromeLogin(s, { headless: true, note: (m) => notes.push(m), env: { SITE_CLI_HOME: home.dir } });
+    expect(providerReceived.filter((r) => r.startsWith("POST"))).toEqual([`POST ${provider.url.host}/u/login/password`]);
+    expect(signedIn?.headers.authorization).toBe("Bearer tok-1");
+    expect(notes.filter((m) => m.includes("site.never"))).toEqual([
+      `the sign-in window sent a request site.never forbids (POST 127.0.0.1:${provider.port}/u/login/password, POST /*/password*: Changing the password); it was aborted and the sign-in goes on. If the sign-in stalls, the host may be a sign-in provider: add it to login.hosts.`,
+    ]);
+  }, 60_000);
+
+  test("a site whose origin is an API host: site.never still holds on the host of its sign-in page, and it signs in (#222, review)", async () => {
+    const s = makeSite({ ...site(), origin: `http://127.0.0.1:${apiHost.port}`, never: [{ path: "/api/order/place*", why: "Placing an order" }] });
+    s.login!.startUrl = `${server.url.origin}/never-account`;
+    received.length = 0;
+    const notes: string[] = [];
+    const signedIn = await chromeLogin(s, { headless: true, note: (m) => notes.push(m), env: { SITE_CLI_HOME: home.dir } });
+    expect(signedIn?.headers.authorization).toBe("Bearer tok-1");
+    expect(received.filter((r) => r.endsWith("/api/order/place"))).toEqual([]);
+    expect(notes.filter((m) => m.includes("site.never")).length).toBeGreaterThan(0);
+  }, 60_000);
+
+  test("a site.never rule that only shares login.tokenRequest's text aborts that request, warns, and the sign-in goes on (#222, review)", async () => {
+    const cases = [
+      { kind: "graphql", tokenRequest: "/graphql", never: { graphql: "MarkSeen", why: "Marking a message seen" }, aborted: `POST ${server.url.host}/graphql, GraphQL MarkSeen` },
+      { kind: "rest", tokenRequest: "/api/", never: { path: "/api/order/place*", why: "Placing an order" }, aborted: `POST ${server.url.host}/api/order/place, /api/order/place*` },
+    ];
+    for (const c of cases) {
+      const s = makeSite({ ...site(), never: [c.never] });
+      s.login!.startUrl = `${server.url.origin}/shared-token-account?kind=${c.kind}`;
+      s.login!.tokenRequest = c.tokenRequest;
+      graphqlReceived.length = 0;
+      received.length = 0;
+      const notes: string[] = [];
+      const signedIn = await chromeLogin(s, { headless: true, note: (m) => notes.push(m), env: { SITE_CLI_HOME: home.dir } });
+      expect(signedIn?.headers.authorization).toBe("Bearer tok-1");
+      expect(graphqlReceived).not.toContain("MarkSeen");
+      expect(received).not.toContain("POST /api/order/place");
+      expect(notes.filter((m) => m.includes("site.never"))).toEqual([
+        `the sign-in window sent a request site.never forbids (${c.aborted}: ${c.never.why}); it was aborted and the sign-in goes on. If the sign-in stalls, the host may be a sign-in provider: add it to login.hosts.`,
+      ]);
+    }
+  }, 60_000);
+
+  test("a site.never rule that forbids the request login.tokenRequest names: the sign-in that ends without a session fails with a Failure naming the conflict (#222, review)", async () => {
+    const s = makeSite({ ...site(), never: [{ method: "POST", path: "/graphql", why: "Every GraphQL call" }] });
+    const notes: string[] = [];
+    const error = await chromeLogin(s, { headless: true, note: (m) => notes.push(m), env: { SITE_CLI_HOME: home.dir, SITE_CLI_TEST: "1", SITE_CLI_LOGIN_TIMEOUT_MS: "3000" } }).then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    expect(notes.filter((m) => m.includes("site.never")).length).toBe(1);
+    expect(error).toBeInstanceOf(Failure);
+    expect((error as Failure).message).toBe(
+      `site.never forbids POST ${server.url.host}/graphql (POST /graphql: Every GraphQL call), which login.tokenRequest needs: narrow the never rule.`,
+    );
+  }, 60_000);
+
+  test("a site.never rule that forbids a request which only shares login.tokenRequest's text and carries no authorization header: a sign-in that ends without a session returns null, not the conflict (#222, review)", async () => {
+    const cases = [
+      { kind: "graphql", tokenRequest: "/graphql", never: { graphql: "MarkSeen", why: "Marking a message seen" } },
+      { kind: "rest", tokenRequest: "/api/", never: { path: "/api/order/place*", why: "Placing an order" } },
+    ];
+    for (const c of cases) {
+      const s = makeSite({ ...site(), never: [c.never] });
+      s.login!.startUrl = `${server.url.origin}/shared-token-only?kind=${c.kind}`;
+      s.login!.tokenRequest = c.tokenRequest;
+      const notes: string[] = [];
+      const signedIn = await chromeLogin(s, { headless: true, note: (m) => notes.push(m), env: { SITE_CLI_HOME: home.dir, SITE_CLI_TEST: "1", SITE_CLI_LOGIN_TIMEOUT_MS: "3000" } });
+      expect([c.kind, signedIn]).toEqual([c.kind, null]);
+      expect(notes.filter((m) => m.includes("site.never"))).toHaveLength(1);
+    }
+  }, 60_000);
+
+  test("a refresh grant site.never aborts in the sign-in window is no exchange: the sign-in returns no exchanged flag (#222, review)", async () => {
+    const s = makeSite({ ...site(), never: [{ method: "POST", path: "/oauth/token", why: "Renewing the token" }] });
+    s.login!.startUrl = `${server.url.origin}/account-refused-exchange`;
+    s.login!.refresh = keepToken;
+    received.length = 0;
+    const signedIn = await chromeLogin(s, { headless: true, note: () => {}, env: { SITE_CLI_HOME: home.dir } });
+    expect(received).not.toContain("POST /oauth/token");
+    expect(signedIn).toEqual({ headers: { authorization: "Bearer tok-1", cookie: "sid=abc" } });
   }, 60_000);
 
   test("headless refresh that lands on a login host returns null (logged out)", async () => {

@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { isEntry, parseFlags, run, splitGlobals } from "../src/main";
 import { defineCommand } from "../src/runtime/command";
-import { EXIT, Failure, ProfileUnavailable } from "../src/runtime/envelope";
+import { EXIT, Failure, NeverConflict, ProfileUnavailable } from "../src/runtime/envelope";
 import { flagSpecs } from "../src/runtime/help";
 import { loadSession, saveSession } from "../src/runtime/session";
 import { errorOf, fakeFetch, happySite, json, loginSite, makeApp, makeDeps, makeSite, tempHome } from "./helpers";
@@ -457,6 +457,29 @@ describe("login", () => {
       saveSession(home.dir, { headers: { authorization: "Bearer t1" }, ids: { customerId: "C-1" }, fromProfile: source.dir });
       seeded = new Failure("input", "postLogin: no customer id");
       expect((await run(["products", "show"], makeApp(loginSite(), deps))).code).toBe(EXIT.input);
+    } finally {
+      source.cleanup();
+    }
+  });
+
+  test("site.never conflicting with the sign-in (#222): the headless renewal warns on stderr and ends as session (exit 4); login and login --from-profile fail with it (exit 1)", async () => {
+    const source = tempHome();
+    try {
+      const conflict = "site.never forbids POST www.example.test/graphql (POST /graphql: Every GraphQL call), which login.tokenRequest needs: narrow the never rule.";
+      const { fetch } = fakeFetch((req) => (req.headers.authorization === "Bearer t1" ? json({}, 401) : happySite(req)));
+      const { deps, notes } = makeDeps(fetch, home.dir);
+      deps.env = { ...deps.env, SITE_CLI_NONINTERACTIVE: "1" };
+      deps.login = async () => {
+        throw new NeverConflict(conflict);
+      };
+      for (const fromProfile of [undefined, source.dir]) {
+        saveSession(home.dir, { headers: { authorization: "Bearer t1" }, ids: { customerId: "C-1" }, ...(fromProfile && { fromProfile }) });
+        notes.length = 0;
+        expect([fromProfile, (await run(["products", "show"], makeApp(loginSite(), deps))).code]).toEqual([fromProfile, EXIT.session]);
+        expect(notes).toContain(conflict);
+      }
+      expect((await run(["login"], makeApp(loginSite(), deps))).code).toBe(EXIT.bug);
+      expect((await run(["login", "--from-profile", source.dir], makeApp(loginSite(), deps))).code).toBe(EXIT.bug);
     } finally {
       source.cleanup();
     }
