@@ -360,6 +360,29 @@ describe.skipIf(skip)("Chrome", () => {
     }, 60_000);
   });
 
+  test("check --writes on auth none: a trigger that lands on a signInWall path or shows its selector is blocked sign-in-wall, not trigger Drift; a pass-through is Drift (#217)", async () => {
+    const env = { SITE_CLI_HOME: home.dir };
+    const wall = (signInWall?: { paths?: string[]; selector?: string }) => makeSite({ origin: server.url.origin, ...(signInWall && { signInWall }) });
+    const at = (path: string) =>
+      rename(async (p) => {
+        await p.goto(path);
+        await p.click("#save", { timeout: 500 });
+      });
+    for (const [signInWall, path] of [[{ paths: ["/login"] }, "/expired"], [{ selector: "form#signin" }, "/form-expired"]] as const) {
+      const err = await chromeWriteChecker(wall(signInWall as { paths?: string[]; selector?: string }), env)([at(path)], []).catch((e) => e);
+      expect([path, err instanceof Failure, err?.kind, err?.details?.blocked]).toEqual([path, true, "network", SIGN_IN_WALL]);
+      expect(err.message).toContain("even from Chrome");
+    }
+    // Without signInWall the same page is trigger Drift, and so is a page that only passes through the wall.
+    expect(((await chromeWriteChecker(wall(), env)([at("/expired")], [])).get("PATCH /api/orders/:orderId") as DriftEntry).diff[0]!.code).toBe("TimeoutError");
+    const through = rename(async (p) => {
+      await p.goto("/login?forward=1");
+      await p.waitForURL("**/orders");
+      await p.click("#gone", { timeout: 500 });
+    });
+    expect(((await chromeWriteChecker(wall({ paths: ["/login"] }), env)([through], [])).get("PATCH /api/orders/:orderId") as DriftEntry).fingerprint).toContain(":trigger:");
+  }, 90_000);
+
   test("check --writes intercepts the write, compares its shape and aborts every write", async () => {
     received.length = 0;
     const s = makeSite({ origin: server.url.origin });

@@ -14,7 +14,7 @@ import { mountsForm } from "./login";
 import { escapeRegExp, forbiddenRequest, neverRuleLabel } from "./never";
 import type { Operation } from "./operation";
 import { ensureProfileDir } from "./session";
-import { effectiveOrigin, isLoginHost, refreshGrant, signedOutSelector, signedOutUrl, tokenMatches, type NeverRule, type Site } from "./site";
+import { effectiveOrigin, isLoginHost, isSignInWall, refreshGrant, SIGN_IN_WALL, signedOutSelector, signedOutUrl, signInWallSelector, tokenMatches, type NeverRule, type Site } from "./site";
 
 /**
  * Checks write Operations; returns one entry per Operation, null when its request still matches.
@@ -288,7 +288,8 @@ const ACTION_TIMEOUT_MS = 15_000;
  * holding that profile's cookies and the origin's localStorage, as the CLI's own profile would hold
  * them, so a sign-in carried over from a Capture needs no second sign-in and nothing is written.
  * On the CLI's own profile a page's refresh grant to login.refresh.from is aborted (SPEC §7, #100):
- * its refresh token is the one the CLI renews with.
+ * its refresh token is the one the CLI renews with. A trigger whose page ends on site.signInWall (auth
+ * "none") without sending the write is network with `blocked: "sign-in-wall"` (SPEC §10, #217), not Drift.
  */
 export function chromeWriteChecker(site: Site, env = process.env, fromProfile?: string): WriteChecker {
   return async (writes, reads, declaredWrites = writes, warn = () => {}) => {
@@ -329,6 +330,8 @@ async function checkOne(
   let refreshRefused = false;
   /** Whether the top frame is on a login.paths page now: a later navigation off it clears this (a pass-through is not signed out). */
   let onLoginPath = false;
+  /** Whether the top frame is on a site.signInWall path now (auth "none"); as onLoginPath, a later navigation off it clears this. */
+  let onWallPath = false;
   /** Labels of the site.never rules this trigger's requests broke, each reported once. */
   const forbidden = new Map<string, string>();
   const handler = async (route: Route) => {
@@ -353,6 +356,7 @@ async function checkOne(
     const at = signedOutUrl(site, frame.url(), origin);
     if (at === "host") signedOut = true;
     onLoginPath = at === "path";
+    onWallPath = isSignInWall(site, frame.url(), origin);
   });
   let triggerError: unknown;
   try {
@@ -366,6 +370,9 @@ async function checkOne(
   if (!captured && !signedOut && !onLoginPath && selector) {
     signedOut = await mountsForm(() => page.content(), selector);
   }
+  // site.signInWall.selector: the wall served in place, as a read's 2xx HTML answer shows it (Client.shows).
+  const wallSelector = signInWallSelector(site);
+  const walled = !captured && (onWallPath || (wallSelector !== undefined && (await mountsForm(() => page.content(), wallSelector))));
   await page.close().catch(() => {});
   await context.unroute("**/*", handler);
   for (const [label, why] of forbidden) {
@@ -380,6 +387,10 @@ async function checkOne(
   }
   if (!captured && (signedOut || onLoginPath)) {
     throw new Failure("session", `${signIn[0]!.toUpperCase()}${signIn.slice(1)} is signed out of ${site.origin}, so ${op.name} could not be checked.`);
+  }
+  // The write was never sent, so unlike a write call this wall is a block too (SPEC §10): it passes with time.
+  if (walled) {
+    throw new Failure("network", `${op.name}: the site showed its sign-in page instead, even from Chrome, as it does to a signed-out visitor whose address has asked much lately (signInWall).`, { blocked: SIGN_IN_WALL });
   }
   return compareWrite(site, op, captured, triggerError, [...forbidden.keys()]);
 }
