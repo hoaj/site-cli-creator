@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { bodyShape } from "../tools/lib/body-shape";
+import { captureHints } from "../tools/lib/capture-hints";
 import { describeQuery, graphqlFromBody, graphqlFromSearch, isGraphqlPath, NUMBERS_REDACTED, redactQuery } from "../tools/lib/graphql";
 import { shapeFileNames } from "../tools/lib/operation-shape";
 import { bearerClaims, blockedBy, CaptureRecorder, setCookieNames, type RequestInfo } from "../tools/lib/recorder";
@@ -942,5 +943,64 @@ describe("HTML outlines (#102)", () => {
     ]);
     // The HTML strings are still listed, for an agent that needs them.
     expect(ops[1]!.responses[0]!.htmlInJson?.map((e) => e.path)).toEqual(["items[].descriptionHtml"]);
+  });
+});
+
+describe("WebSockets (#90)", () => {
+  const origin = "https://www.shop.example";
+
+  test("every socket a page opens, on any host, is listed: path redacted like a REST path, query dropped, frames counted, merged once redacted", () => {
+    const r = new CaptureRecorder({ origin });
+    r.plan(req({ url: `${origin}/api/search?query=Fjordkaffe&near=Kaffegrisen` }));
+    const live = r.noteSocket("wss://www.shop.example/live/99812345/stream?token=tok_live_abcdef", `${origin}/app`);
+    r.noteFrame(live, "sent");
+    r.noteFrame(live, "received");
+    r.noteFrame(live, "received");
+    const again = r.noteSocket("wss://www.shop.example/live/12345678/stream", `${origin}/other`);
+    r.noteFrame(again, "received");
+    r.noteFrame(again, "dropped");
+    r.noteSocket("wss://www.shop.example/rooms/Fjordkaffe", `${origin}/app`);
+    r.noteSocket("wss://www.shop.example/rooms/Kaffegrisen", `${origin}/app`);
+    // A chat widget's socket on another host, opened from a page off the site, outside the page's scripts (a Web Worker).
+    r.noteUnrouted(r.noteSocket("wss://widget.chat.example/socket", "https://elsewhere.example/x"));
+    expect(r.sockets()).toEqual([
+      { host: "www.shop.example", path: "/live/:id/stream", pages: ["/app", "/other"], sent: 1, received: 3, dropped: 1 },
+      { host: "www.shop.example", path: "/rooms/:id", pages: ["/app"], sent: 0, received: 0, dropped: 0 },
+      { host: "widget.chat.example", path: "/socket", pages: [], sent: 0, received: 0, dropped: 0, unstopped: true },
+    ]);
+    expect(JSON.stringify(r.sockets())).not.toMatch(/tok_live|99812345|12345678|Fjordkaffe|Kaffegrisen/);
+    // With --write nothing is dropped, so a socket the Capture cannot reach is no exception.
+    const write = new CaptureRecorder({ origin, allowWrite: true });
+    write.noteUnrouted(write.noteSocket("wss://widget.chat.example/socket"));
+    expect(write.sockets()).toEqual([{ host: "widget.chat.example", path: "/socket", pages: [], sent: 0, received: 0, dropped: 0 }]);
+  });
+
+  test("a read Capture drops what a page sends over a WebSocket after a click, key press or submit, until the next page load; not on a login host, not with --write", () => {
+    const r = new CaptureRecorder({ origin, loginHosts: ["auth.partner.net"] });
+    const url = "wss://www.shop.example/live";
+    expect(r.dropsFrame(url)).toBe(false);
+    r.noteGesture();
+    expect(r.dropsFrame(url)).toBe(true);
+    expect(r.dropsFrame("wss://chat.other.net/ws")).toBe(true);
+    expect(r.dropsFrame("wss://auth.partner.net/ws")).toBe(false);
+    expect(r.dropsFrame("wss://acme.okta.com/ws")).toBe(false);
+    r.noteNavigation();
+    expect(r.dropsFrame(url)).toBe(false);
+    const write = new CaptureRecorder({ origin, allowWrite: true });
+    write.noteGesture();
+    expect(write.dropsFrame(url)).toBe(false);
+  });
+
+  test("a hint when a socket carried frames to the page, and when one was beyond the Capture's reach; none for a socket that carried nothing", () => {
+    const facts = { write: false, operations: [], loginHosts: [], signInHosts: [], suspects: [], blockedElsewhere: [], blockedRedirects: [], explore: false };
+    const socket = { host: "www.shop.example", path: "/_stcore/stream", pages: ["/"], sent: 1, received: 3, dropped: 0 };
+    const hints = captureHints({ ...facts, sockets: [socket] }).filter((h) => h.includes("WebSocket"));
+    expect(hints).toHaveLength(1);
+    expect(hints[0]).toContain("www.shop.example/_stcore/stream");
+    expect(hints[0]).toContain("cannot build Contracts");
+    for (const sockets of [[], [{ ...socket, received: 0 }]]) expect(captureHints({ ...facts, sockets }).join("\n")).not.toContain("WebSocket");
+    const unstopped = captureHints({ ...facts, sockets: [{ ...socket, received: 0, unstopped: true as const }] }).filter((h) => h.includes("WebSocket"));
+    expect(unstopped).toHaveLength(1);
+    expect(unstopped[0]).toContain("unstopped");
   });
 });

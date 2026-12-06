@@ -18,6 +18,8 @@ let work: string;
 let writesReceived: string[] = [];
 /** Requests to /api/ and *.json paths that reached the site: a --block Capture must send none (#126). */
 let blockedReceived: string[] = [];
+/** WebSocket frames that reached the site, in memory only: a read Capture drops those sent after a click (#90). */
+let framesReceived: string[] = [];
 
 const PAGE = `<!doctype html><html><body>
 <button id="rest-write">save</button><button id="gql-write">note</button>
@@ -208,6 +210,7 @@ async function load() {
     fetch("/api/token", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: "grant_type=password" }),
     fetch("/guarded.json"),
     fetch("/hop"),
+    fetch("/hop"),
   ]);
   await fetch("/data/profile").then((r) => r.json());
   await new Promise((r) => setTimeout(r, 1000)); // time for Chrome to preload
@@ -215,6 +218,35 @@ async function load() {
 }
 load();
 </script></body></html>`;
+
+// A page whose data comes over a WebSocket (#90), as a Streamlit app's does: it sends two frames when the
+// socket opens, then fires the same write to another host five times. A click sends one more frame and
+// starts a Web Worker, whose own socket the page's routing cannot reach. A SharedWorker, whose socket nothing
+// in Playwright sees, would send a frame too: the Capture's Chrome has none.
+const SOCKET_PAGE = `<!doctype html><html><body><button id="more">more</button><script>
+if (window.SharedWorker) new SharedWorker("/shared-worker.js").port.start();
+const ws = new WebSocket("ws://" + location.host + "/live/${CUSTOMER_ID}/stream?token=tok_live_abcdef");
+ws.binaryType = "arraybuffer";
+let received = 0;
+ws.onopen = () => {
+  ws.send(new TextEncoder().encode("Jens Hansen"));
+  ws.send(JSON.stringify({ email: "jens.hansen@example.dk" }));
+};
+ws.onmessage = async () => {
+  if (++received !== 2) return;
+  await Promise.all([1, 2, 3, 4, 5].map(() => fetch("http://localhost:" + location.port + "/api/cart", { method: "POST", body: "{}" }).catch(() => {})));
+  window.loaded = true;
+};
+document.getElementById("more").onclick = () => {
+  ws.send(JSON.stringify({ rerun: "Vestergade 12" }));
+  new Worker("/socket-worker.js").onmessage = () => (window.clicked = true);
+};
+</script></body></html>`;
+const SOCKET_WORKER = `const ws = new WebSocket("ws://" + location.host + "/live/worker");
+ws.onopen = () => ws.send("010190-1234");
+ws.onmessage = () => postMessage("done");`;
+const SHARED_WORKER = `const ws = new WebSocket("ws://" + location.host + "/live/shared");
+ws.onopen = () => ws.send("from a SharedWorker");`;
 
 function json(body: unknown, init: ResponseInit = {}) {
   return new Response(JSON.stringify(body), {
@@ -251,6 +283,7 @@ beforeAll(() => {
   writeFileSync(join(work, "noop.ts"), "export default async () => {};\n");
   writeFileSync(join(work, "wall-back.ts"), "export default async (page) => {\n  await page.click('#back');\n  await page.waitForLoadState();\n};\n");
   writeFileSync(join(work, "to-walled.ts"), "export default async (page) => {\n  await page.goto(new URL('/walled', page.url()).href);\n};\n");
+  writeFileSync(join(work, "socket.ts"), "export default async (page) => {\n  await page.waitForFunction(() => window.loaded === true);\n  await page.click('#more');\n  await page.waitForFunction(() => window.clicked === true);\n};\n");
   writeFileSync(join(work, "loaded.ts"), "export default async (page) => {\n  await page.waitForFunction(() => window.loaded === true);\n};\n");
   writeFileSync(join(work, "side-effect.ts"), "export default async (page) => {\n  await page.waitForFunction(() => window.loaded === true);\n  await page.click('#save');\n  await page.waitForFunction(() => !!window.saved);\n};\n");
   writeFileSync(join(work, "explore.ts"), "export default async (page) => {\n  await page.waitForFunction(() => window.loaded === true);\n  await page.click('#bills');\n  await page.waitForFunction(() => window.bills === true);\n  await page.click('#street');\n  await page.waitForFunction(() => window.street === true);\n};\n");
@@ -260,8 +293,12 @@ beforeAll(() => {
   server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
-    async fetch(req) {
+    async fetch(req, srv) {
       const url = new URL(req.url);
+      if (url.pathname.startsWith("/live/") && srv.upgrade(req, { data: undefined })) return undefined;
+      if (url.pathname === "/socket") return new Response(SOCKET_PAGE, { headers: { "content-type": "text/html" } });
+      if (url.pathname === "/socket-worker.js") return new Response(SOCKET_WORKER, { headers: { "content-type": "text/javascript" } });
+      if (url.pathname === "/shared-worker.js") return new Response(SHARED_WORKER, { headers: { "content-type": "text/javascript" } });
       if (url.pathname.startsWith("/api/") || url.pathname.endsWith(".json")) blockedReceived.push(`${req.method} ${url.pathname}`);
       if (url.pathname === "/") return new Response(PAGE, { headers: { "content-type": "text/html" } });
       if (url.pathname === "/guarded") return new Response(GUARDED_PAGE, { headers: { "content-type": "text/html" } });
@@ -358,6 +395,12 @@ beforeAll(() => {
         return json({ data: { getCustomer: { id: CUSTOMER_ID, email: "jens.hansen@example.dk", cpr: "010190-1234", balance: 349.75 } } });
       }
       return json({ elsewhere: "jens.hansen@example.dk" });
+    },
+    websocket: {
+      message(ws, message) {
+        framesReceived.push(typeof message === "string" ? message : `binary ${message.length}`);
+        ws.send(typeof message === "string" ? JSON.stringify({ name: "Jens Hansen" }) : new TextEncoder().encode("349.75"));
+      },
     },
   });
 });
@@ -856,12 +899,12 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
     expect(wallHint(r)).toBeUndefined();
   }, 120_000);
 
-  test("--block: requests the page makes while its first load runs never reach the site, over sign-in steps, --allow-read and Speculation Rules, and are listed in blockedRequests; a redirect into one is named (#126)", async () => {
+  test("--block: requests the page makes while its first load runs never reach the site, over sign-in steps, --allow-read and Speculation Rules, and are listed in blockedRequests; a redirect into one is named, on stderr once (#126)", async () => {
     blockedReceived = [];
     const r = await capture(join(work, "guard-skill"), ["--script", join(work, "loaded.ts"), "--block", "/api/", "--block", ".json", "--allow-read", "/api/track"], "/guarded");
     expect(r.code).toBe(0);
     // Only the redirect hop, which Chrome follows before any route sees it, reached the site.
-    expect(blockedReceived).toEqual(["GET /api/after-redirect"]);
+    expect(blockedReceived).toEqual(["GET /api/after-redirect", "GET /api/after-redirect"]);
     expect(r.out.blockedRequests).toEqual(["GET 127.0.0.1/api/data", "GET 127.0.0.1/guarded.json", "POST 127.0.0.1/api/token", "POST 127.0.0.1/api/track"]);
     const ops: { operation: string; loginFlow?: boolean }[] = r.out.operations;
     expect(ops.filter((o) => /\/api\/|\.json/.test(o.operation) || o.loginFlow)).toEqual([]);
@@ -869,7 +912,37 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
     expect(r.out.hints).toEqual(expect.arrayContaining([expect.stringMatching(/a redirect reached a --block URL.*GET 127\.0\.0\.1\/api\/after-redirect/i)]));
     expect(JSON.parse(readFileSync(join(r.dir, "index.json"), "utf8"))).not.toHaveProperty("block");
     expect(r.stderr).toContain("aborted --block request");
-    expect(r.stderr).toContain("a redirect reached a --block URL");
+    // Each redirect hop's line is printed once, then counted (#90).
+    const redirects = r.stderr.split("\n").filter((l) => l.includes("a redirect reached a --block URL"));
+    expect(redirects).toEqual([expect.not.stringContaining("times in all"), expect.stringMatching(/, 2 times in all$/)]);
+  }, 120_000);
+
+  test("a WebSocket: listed in sockets with no values and a hint, frames after a click dropped, a Worker's socket named unstopped, no SharedWorker; a write repeated outside the recorded hosts prints one line, then a count (#90)", async () => {
+    framesReceived = [];
+    writesReceived = [];
+    const r = await capture(join(work, "socket-skill"), ["--script", join(work, "socket.ts")], "/socket");
+    expect(r.code, r.stderr).toBe(0);
+    const sockets = [
+      { host: "127.0.0.1", path: "/live/:id/stream", pages: ["/socket"], sent: 2, received: 2, dropped: 1 },
+      { host: "127.0.0.1", path: "/live/worker", pages: ["/socket"], sent: 1, received: 1, dropped: 0, unstopped: true },
+    ];
+    expect(r.out.sockets).toEqual(sockets);
+    expect(JSON.parse(readFileSync(join(r.dir, "index.json"), "utf8")).sockets).toEqual(sockets);
+    // The frame sent after the click never reached the site; the Worker's did; no SharedWorker ran.
+    expect(framesReceived).toHaveLength(3);
+    expect(framesReceived).not.toContain("from a SharedWorker");
+    expect(framesReceived.join("\n")).not.toContain("rerun");
+    const hints: string[] = r.out.hints;
+    expect(hints.filter((h) => h.includes("cannot build Contracts"))).toHaveLength(1);
+    expect(hints.filter((h) => h.includes("unstopped"))).toHaveLength(1);
+    const lines = r.stderr.split("\n");
+    const count = (end: string) => lines.filter((l) => l.endsWith(end)).length;
+    expect(count("aborted write outside the recorded hosts: POST localhost (not recorded)")).toBe(1);
+    expect(count("aborted write outside the recorded hosts: POST localhost (not recorded), 5 times in all")).toBe(1);
+    expect(lines.filter((l) => l.includes("dropped WebSocket frame"))).toHaveLength(1);
+    expect(lines.filter((l) => l.includes("WebSocket") && l.includes("not stopped"))).toHaveLength(1);
+    expect(writesReceived).toEqual([]);
+    assertNoValues(r.everything + r.stderr);
   }, 120_000);
 
   test("nothing recorded: an error, and the previous Capture is left alone", async () => {

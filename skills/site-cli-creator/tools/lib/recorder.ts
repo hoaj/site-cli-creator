@@ -10,7 +10,7 @@ import { bodyShape, type BodyShape } from "./body-shape";
 import { graphqlFromBody, graphqlFromSearch, isGraphqlPath, type GraphqlCall } from "./graphql";
 import { embeddedHtml, looksLikeHtml, outlineHasData } from "./html-outline";
 import { LinkedSlugs } from "./linked-slugs";
-import { mergeOperation, type Effect, type OperationShape } from "./operation-shape";
+import { mergeOperation, type Effect, type OperationShape, type SocketEntry } from "./operation-shape";
 import { claimsShape, mediaType, parseJson, queryShape, redactPath, safeDecode, shapeOf, type Shape } from "./shape";
 import { isLoginHostName, isSignInForm, isSignInProviderHost, isSignInRequest, isSignInStep, namesChange } from "./sign-in-steps";
 
@@ -189,6 +189,8 @@ export class CaptureRecorder {
   private readonly blockHits: [method: string, host: string, path: string][] = [];
   /** Redirect hops into a --block URL, which reached the site: as blockHits. */
   private readonly redirectHits: [method: string, host: string, path: string][] = [];
+  /** WebSockets the pages opened, by host and redacted path, in the order first opened. */
+  private readonly socketsSeen = new Map<string, SocketEntry>();
   /**
    * Hosts other than the origin's that sign-in steps went to (host names only): what site.ts
    * `login.hosts` must list. A sign-in step there, or a page on a host named like a sign-in host.
@@ -436,6 +438,48 @@ export class CaptureRecorder {
   }
 
   /**
+   * A page opened a WebSocket, on any host (a read Capture's rule covers every host). Kept as its host and
+   * redacted path (the query, which often carries a token, is dropped) and the page it came from, for
+   * `sockets`. Returns the key noteFrame takes.
+   */
+  noteSocket(url: string, page?: string): string {
+    const u = new URL(url);
+    const path = redactPath(u.pathname);
+    const key = `${u.hostname} ${path}`;
+    const s = this.socketsSeen.get(key) ?? this.socketsSeen.set(key, { host: u.hostname, path, pages: [], sent: 0, received: 0, dropped: 0 }).get(key)!;
+    for (const p of this.pageOf(page)) if (!s.pages.includes(p)) s.pages.push(p);
+    return key;
+  }
+
+  /** One frame over the socket noteSocket returned `key` for: sent to the site, received from it, or dropped. */
+  noteFrame(key: string, way: "sent" | "received" | "dropped"): void {
+    const s = this.socketsSeen.get(key);
+    if (s) s[way]++;
+  }
+
+  /**
+   * The socket was opened outside the page's own scripts (a Web Worker), where dropsFrame cannot act. In a
+   * read Capture it is `unstopped`, and the result is true; with --write nothing is dropped anyway.
+   */
+  noteUnrouted(key: string): boolean {
+    const s = this.socketsSeen.get(key);
+    if (!s || this.allowWrite) return false;
+    s.unstopped = true;
+    return true;
+  }
+
+  /**
+   * Whether a frame a page sends over the WebSocket at `url` is dropped: a read Capture drops every frame
+   * sent after the user's click, key press or submit in the page, on any host but a login host, until the
+   * next page load, as a read Task's write would be aborted. Frames a page sends on its own while loading
+   * pass (they subscribe to its data). With --write every frame passes.
+   */
+  dropsFrame(url: string): boolean {
+    if (this.allowWrite || !this.gesture) return false;
+    return !this.isLoginHost(new URL(url).hostname);
+  }
+
+  /**
    * Read Tasks abort every write that is not a sign-in step or named by --allow-read. With
    * --write, one write goes through for real: the one --write-op names, or else the first that
    * comes after the user clicked, typed or submitted in the page, so writes a page fires on its
@@ -579,6 +623,27 @@ export class CaptureRecorder {
 
   private listed(hits: [string, string, string][]): string[] {
     return [...new Set(hits.map(([method, host, path]) => `${method} ${host}${this.redactValues(path)}`))].sort();
+  }
+
+  /** The WebSockets the pages opened, in the order first opened, paths and pages redacted like operations(); merged when they then match. */
+  sockets(): SocketEntry[] {
+    const merged = new Map<string, SocketEntry>();
+    for (const s of this.socketsSeen.values()) {
+      const path = this.redactValues(s.path);
+      const pages = s.pages.map((p) => this.redactValues(p, true));
+      const key = `${s.host} ${path}`;
+      const m = merged.get(key);
+      if (!m) {
+        merged.set(key, { ...s, path, pages: [...new Set(pages)] });
+        continue;
+      }
+      for (const p of pages) if (!m.pages.includes(p)) m.pages.push(p);
+      m.sent += s.sent;
+      m.received += s.received;
+      m.dropped += s.dropped;
+      if (s.unstopped) m.unstopped = true;
+    }
+    return [...merged.values()];
   }
 
   /** Operations in the order the frontend first called them, with value-like path segments redacted. */

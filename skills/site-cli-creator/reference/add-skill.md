@@ -46,6 +46,8 @@ Run the first Task's Capture (add-task.md step 2), or the explore Capture ([expl
 | requests to the site carry an `authorization` header or a session cookie set by a login host | `login` |
 | the Task's Operations answer without any login step | `none` |
 
+When the Capture's data came only over a WebSocket (add-task.md step 2, WebSockets; after an explore Capture, [explore.md](explore.md) step 1), no Task can be built: stop here, before `site.ts`, tell the user why (SPEC §11), and ask whether to remove what this mode wrote (`skills/<skill>/`; in `new`, the plugin's folder, while the GitHub repo and labels `new` made stay unless the user says otherwise).
+
 When the Capture contradicts the answer from step 1, tell the user and scaffold again with the right `--auth`. `add-skill.ts` refuses an existing folder, so keep the Capture aside:
 
 ```sh

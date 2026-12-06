@@ -1,5 +1,5 @@
 // What a finished Capture tells the agent to look at next (`hints` in its output).
-import type { OperationShape } from "./operation-shape";
+import type { OperationShape, SocketEntry } from "./operation-shape";
 
 export type CaptureFacts = {
   /** refusedPage()'s sentence, when the site refused this Chrome. */
@@ -20,6 +20,8 @@ export type CaptureFacts = {
   blockedElsewhere: string[];
   /** Redirect hops that reached a --block URL (Chrome follows them before a route can abort). */
   blockedRedirects: string[];
+  /** The WebSockets the pages opened. */
+  sockets: SocketEntry[];
   explore: boolean;
 };
 
@@ -47,6 +49,19 @@ export function captureHints(c: CaptureFacts): string[] {
   if (!plainJson && data.some((op) => op.html)) {
     hints.push(
       "No call answered plain JSON, and some answered HTML (html: true): the data is in the HTML. Keep the page load or fragment that holds it as an HTML Operation, whose Contract picks values with CSS selectors from the shape file's outline (reference/contracts.md, HTML Operations).",
+    );
+  }
+  // A site whose data arrives over a WebSocket (#90): no Operation, so no Contract or Drift check, can cover it.
+  const live = c.sockets.filter((s) => s.received > 0);
+  if (live.length > 0) {
+    hints.push(
+      `This site sends data over a WebSocket (sockets: ${live.map((s) => `${s.host}${s.path}`).join(", ")}); site-cli-creator cannot build Contracts for it. Check that the data the user saw is in a recorded Operation's shape file: a Task whose data came only over the socket cannot be built (reference/add-task.md, WebSockets).`,
+    );
+  }
+  const unstopped = c.sockets.filter((s) => s.unstopped);
+  if (unstopped.length > 0) {
+    hints.push(
+      `A WebSocket opened outside the page's own scripts, by a Web Worker (unstopped: ${unstopped.map((s) => `${s.host}${s.path}`).join(", ")}): the Capture could not drop its frames, so what the page sent over it after a click reached the site.`,
     );
   }
   if (c.slugs) hints.push(c.slugs);

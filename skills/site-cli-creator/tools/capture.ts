@@ -4,7 +4,8 @@
 // The Capture tool (SPEC §3 step 2): drives Chrome while the user performs one
 // Task and writes shapes only to <skill>/captures/<task>/. Raw traffic stays in
 // memory and is never written anywhere. A read Task aborts every write on every
-// host except sign-in steps; --write lets the Task's one write through. --explore
+// host except sign-in steps, and drops what a page sends over a WebSocket after a
+// click, key press or submit; --write lets the Task's one write through. --explore
 // records a read-only walk through the site before the Tasks are known, into
 // <skill>/captures/explore/, with the Operations each page called.
 
@@ -104,6 +105,8 @@ async function launch(profile: string, headless: boolean): Promise<BrowserContex
       headless,
       viewport: headless ? undefined : null,
       serviceWorkers: "block",
+      // No SharedWorkers (#90): neither routeWebSocket nor page.on("websocket") sees a socket one opens.
+      args: ["--disable-shared-workers"],
       // SIGINT and SIGTERM stop the Capture cleanly (watchStop): the browser closes after the shapes are written.
       handleSIGINT: false,
       handleSIGTERM: false,
@@ -344,6 +347,8 @@ type Recording = {
   loadLog: LoadLog;
   /** Hosts a write was aborted on that may be sign-in hosts (recorder.signInSuspect), each named on stderr once. */
   suspects: ReadonlySet<string>;
+  /** Prints `<line>, N times in all` for each line `once` printed that came again (#90). */
+  repeats(): void;
   /** Waits for the requests still under way, up to SETTLE_MS, and records nothing more after that. */
   settle(): Promise<void>;
 };
@@ -366,6 +371,13 @@ async function attachRecorder(context: BrowserContext, recorder: CaptureRecorder
   const tabAnswers = new WeakMap<Page, Promise<PageAnswer | undefined>>();
   /** The answer of the page load each call was sent from (#159). */
   const sentFrom = new WeakMap<Request, Promise<PageAnswer | undefined>>();
+  /** How often each line `once` printed came: one a page sends again and again (an analytics POST) is printed once, then counted (#90). */
+  const said = new Map<string, number>();
+  const once = (line: string) => {
+    const n = (said.get(line) ?? 0) + 1;
+    said.set(line, n);
+    if (n === 1) progress(line);
+  };
   const planOf = (req: Request): Planned | null => {
     if (!plans.has(req)) {
       plans.set(
@@ -407,7 +419,7 @@ async function attachRecorder(context: BrowserContext, recorder: CaptureRecorder
   });
   context.on("request", (req) => {
     if (req.redirectedFrom() && recorder.blockedRedirect({ method: req.method(), url: req.url() })) {
-      progress(`a redirect reached a --block URL, which Chrome follows before the tool can abort it: ${req.method()} ${new URL(req.url()).hostname}`);
+      once(`a redirect reached a --block URL, which Chrome follows before the tool can abort it: ${req.method()} ${new URL(req.url()).hostname}`);
     }
     // Here, not in the route handler: a page load that follows a redirect (a site handing sign-in to its
     // login host) never reaches the route handler, and a write aborted there later is a sign-in suspect.
@@ -438,15 +450,15 @@ async function attachRecorder(context: BrowserContext, recorder: CaptureRecorder
     const elsewhere = { method: req.method(), url: req.url(), resourceType: req.resourceType(), headers: req.headers(), postData: req.postDataBuffer() };
     const blocked = recorder.blocks(elsewhere);
     if (blocked) {
-      progress(`aborted --block request: ${req.method()} ${new URL(req.url()).hostname} (not recorded)`);
+      once(`aborted --block request: ${req.method()} ${new URL(req.url()).hostname} (not recorded)`);
       abort = true;
     } else if (!plan && !recorder.allowElsewhere(elsewhere)) {
-      progress(`aborted write outside the recorded hosts: ${req.method()} ${new URL(req.url()).hostname} (not recorded)`);
+      once(`aborted write outside the recorded hosts: ${req.method()} ${new URL(req.url()).hostname} (not recorded)`);
       abort = true;
     } else if (plan && recorder.shouldAbort(plan)) {
       aborted.add(req);
       const names = plan.calls.map((c) => c.shape.operation).join(", ");
-      progress(`aborted write: ${names}`);
+      once(`aborted write: ${names}`);
       // A read Task aborts Next.js server actions too, and the page may show an error: say why at once.
       const path = plan.calls[0]?.shape.path;
       if (plan.serverAction && path && !hintedActions.has(path)) {
@@ -471,6 +483,39 @@ async function attachRecorder(context: BrowserContext, recorder: CaptureRecorder
     if (abort) await route.abort("blockedbyclient").catch(() => {});
     else await route.continue().catch(() => {});
   });
+  // WebSockets (#90): every socket a page's scripts open is routed through here, so a read Capture can drop
+  // the frames sent after a click, key press or submit. The routing runs inside the page, so a Web Worker's
+  // socket escapes it: page.on("websocket") sees every socket of a page and its Web Workers (Chrome runs no
+  // Service or SharedWorker here, launch()), counts the frames on the wire and names the sockets no route
+  // saw. A route always comes first: the socket it opens is the one page.on sees.
+  const routed = new Map<string, number>();
+  await context.routeWebSocket(
+    () => true,
+    (ws) => {
+      const url = ws.url();
+      const key = recorder.noteSocket(url);
+      const host = new URL(url).hostname;
+      routed.set(url, (routed.get(url) ?? 0) + 1);
+      const server = ws.connectToServer();
+      ws.onMessage((message) => {
+        if (!recorder.dropsFrame(url)) return server.send(message);
+        recorder.noteFrame(key, "dropped");
+        once(`dropped WebSocket frame on ${host}: sent after a click, key press or submit (not recorded); every frame the page sends is dropped until the next page load, so a socket that needs keepalives may close`);
+      });
+    },
+  );
+  const watchSockets = (page: Page) =>
+    page.on("websocket", (ws) => {
+      const url = ws.url();
+      const key = recorder.noteSocket(url, page.url());
+      const n = routed.get(url) ?? 0;
+      if (n > 0) routed.set(url, n - 1);
+      else if (recorder.noteUnrouted(key)) once(`WebSocket on ${new URL(url).hostname} opened outside the page's own scripts (a Web Worker): its frames are not stopped`);
+      ws.on("framesent", () => recorder.noteFrame(key, "sent"));
+      ws.on("framereceived", () => recorder.noteFrame(key, "received"));
+    });
+  for (const p of context.pages()) watchSockets(p);
+  context.on("page", watchSockets);
   context.on("requestfinished", (req) => {
     const plan = planOf(req);
     const answer = pageAnswers.get(req);
@@ -496,6 +541,9 @@ async function attachRecorder(context: BrowserContext, recorder: CaptureRecorder
   return {
     loadLog,
     suspects,
+    repeats() {
+      for (const [line, n] of said) if (n > 1) progress(`${line}, ${n} times in all`);
+    },
     async settle() {
       // fetch() resolves on headers, so a script can end before its bodies arrive.
       const deadline = Date.now() + SETTLE_MS;
@@ -562,6 +610,7 @@ await runTool(async () => {
   await recording.settle();
   await context.close().catch(() => {});
   process.stdin.pause();
+  recording.repeats();
 
   const operations = recorder.operations();
   const dir = join(skillDir, "captures", task);
@@ -602,6 +651,7 @@ await runTool(async () => {
     aborted: op.aborted,
   }));
   const pages = explore ? pageSummary(entries) : undefined;
+  const sockets = recorder.sockets();
   const index = {
     task,
     ...(explore ? { explore: true } : {}),
@@ -610,6 +660,7 @@ await runTool(async () => {
     ...(recorder.wrote ? { wrote: recorder.wrote } : {}),
     ...(signInHosts.length ? { loginHosts: signInHosts } : {}),
     ...(pages ? { pages } : {}),
+    ...(sockets.length ? { sockets } : {}),
     operations: entries,
   };
   writeJson(join(dir, "index.json"), index);
@@ -628,6 +679,7 @@ await runTool(async () => {
     suspects,
     blockedElsewhere,
     blockedRedirects: recorder.blockedRedirects,
+    sockets,
     explore,
   });
   return {
@@ -639,6 +691,7 @@ await runTool(async () => {
     ...(recorder.wrote ? { wrote: recorder.wrote } : {}),
     operations: index.operations.map(({ kind: _kind, method: _method, host: _host, path: _path, seen: _seen, pages: _pages, ...op }) => op),
     ...(pages ? { pages } : {}),
+    ...(sockets.length ? { sockets } : {}),
     ...(signInHosts.length ? { loginHosts: signInHosts } : {}),
     ...(blockedRequests.length ? { blockedRequests } : {}),
     ...(blockedElsewhere.length ? { blockedElsewhere } : {}),
