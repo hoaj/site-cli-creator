@@ -85,7 +85,7 @@ export class LoadLog {
    * `loginHost`: sent to a login host, so it is no data call of the Task (denied, lostData). `operations`: the calls it
    * was recorded as (several for a batch), which lostData names as the Capture writes them and looks up in the earlier one.
    */
-  addFetch(status: number, sentFrom?: Promise<PageAnswer | undefined>, loginHost = false, operations: string[] = []): void {
+  addFetch(status: number, sentFrom: Promise<PageAnswer | undefined> | undefined, loginHost: boolean, operations: string[]): void {
     this.fetches.push({ status, from: sentFrom, loginHost, operations });
   }
 
@@ -129,7 +129,7 @@ export class LoadLog {
    * Capture lacks by name counts for nothing, so a renamed call never keeps it; nor does a call that was denied then too
    * (signed out then, or a public page's call).
    */
-  lostData(earlier: Answered[], name: (call: string) => string | undefined = (call) => call): { operation: string; status: number }[] {
+  lostData(earlier: Answered[], name: (call: string) => string | undefined): { operation: string; status: number }[] {
     if (this.calls.some((c) => withData(c.status))) return [];
     const hadData = new Set(earlier.filter((op) => op.responses.some((r) => withData(r.status))).map((op) => op.operation));
     const lost = new Map<string, number>();
