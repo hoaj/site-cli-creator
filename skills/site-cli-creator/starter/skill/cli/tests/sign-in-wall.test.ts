@@ -5,7 +5,7 @@ import { z } from "zod";
 import { errorEnvelope } from "../src/runtime/envelope";
 import { defineOperation } from "../src/runtime/operation";
 import { siteProblems, SIGN_IN_WALL } from "../src/runtime/site";
-import { client, failure, fakeFetch, getOrder, html, json, loginSite, makeDeps, makeSite, ORIGIN, tempHome } from "./helpers";
+import { client, failure, fakeFetch, getOrder, html, json, loginSite, makeDeps, makeSite, ORIGIN, renameOrder, tempHome } from "./helpers";
 
 const home = tempHome();
 const wallSite = (signInWall = { paths: ["/login"], selector: "form#login_form" }) => makeSite({ signInWall });
@@ -22,7 +22,7 @@ const listEvents = defineOperation({
 const run = async (answer: () => Response, site = wallSite(), op: any = getOrder, vars: any = { orderId: "O-1" }) => {
   const { fetch, calls } = fakeFetch(answer);
   const { deps } = makeDeps(fetch, home.dir);
-  const e = await failure(client(site, deps).call(op, vars));
+  const e = await failure(client(site, deps, op.effect !== "read").call(op, vars));
   return { e, calls };
 };
 
@@ -42,6 +42,12 @@ describe("sign-in wall of a signed-out site: network with blocked sign-in-wall, 
     expect([e.kind, e.details.blocked]).toEqual(["network", SIGN_IN_WALL]);
     expect(e.message).toMatch(/sign-in page/);
     expect(calls).toHaveLength(1);
+  });
+
+  test("a write is never a sign-in wall: it may have run, so it is not told to try again later", async () => {
+    const { e } = await run(() => new Response(null, { status: 302, headers: { location: "/login" } }), wallSite(), renameOrder, { orderId: "O-1", name: "n" });
+    expect(e.details.blocked).toBeUndefined();
+    expect(errorEnvelope(e, wallSite()).error.next).not.toMatch(/in a few hours/);
   });
 
   test("its next says the wall passes with time: no retry now, a report only when it lasts", async () => {

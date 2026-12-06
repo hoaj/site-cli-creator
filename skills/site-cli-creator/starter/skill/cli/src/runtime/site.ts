@@ -149,7 +149,8 @@ export type SiteConfig = {
    * enough of the visitor's address (Facebook does, by how much an address has asked lately, whatever the browser).
    * `paths`: its pages, as login.paths compares them, that a read is redirected to or answered from; `selector`: an
    * element only that page has, on a 2xx HTML answer. Such an answer is a block (`blocked: "sign-in-wall"`) that
-   * passes with time: never Drift, never the user's input, and no step of the ladder in SPEC §10 gets past it.
+   * passes with time: never Drift, never the user's input, and no step of the ladder in SPEC §10 gets past it. Reads
+   * only: a write may have run, so it is never told to try again later.
    */
   signInWall?: SignInWall;
   /** auth "none" only: fetches a cookie or CSRF token a public API needs; returns headers to send. */

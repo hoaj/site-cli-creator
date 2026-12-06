@@ -11,7 +11,7 @@
 // | login: sessionProbe not 2xx (5xx/429 aside), once a run before the first call | sign in again before sending |
 // | login: sign-in doesn't complete                        | session                              |
 // | none: 401/403                                          | rerun bootstrap, retry; still → drift auth |
-// | none: a redirect to a signInWall path, or a 2xx HTML answer showing signInWall.selector | network, blocked "sign-in-wall", not retried |
+// | none, a read: a redirect to a signInWall path, or a 2xx HTML answer showing signInWall.selector | network, blocked "sign-in-wall", not retried |
 // | a GraphQL write that ran (root data) with UNAUTHENTICATED | drift auth, not sent again, no renew (no login step) |
 // | 404/405                                                | drift http (code = status)           |
 // | GraphQL validation error                               | drift graphql                        |
@@ -1006,8 +1006,9 @@ export class Client {
         const answer: Answer = { status: r.status, body, bytes, contentType };
         const blocked = blockSignal(r.status, r.headers, body);
         if (blocked) answer.end = { kind: "blocked", by: blocked };
-        // site.signInWall: a signed-out site answered with its sign-in page, there or where it sent the read.
-        else if ((hop > 0 && isSignInWall(this.site, url, this.origin)) || this.shows(signInWallSelector(this.site), r.status, contentType, bytes)) answer.end = { kind: "blocked", by: SIGN_IN_WALL };
+        // site.signInWall: a signed-out site answered a read with its sign-in page in place (a redirect to one is the
+        // branch below). Never a write: it may have run, and "try again in a few hours" would send it twice.
+        else if (read && this.shows(signInWallSelector(this.site), r.status, contentType, bytes)) answer.end = { kind: "blocked", by: SIGN_IN_WALL };
         // The answer's own page is the site's sign-in page: signed out, whatever it holds (a read that was sent there).
         else if (hop > 0 && signInPage(url) === "path") answer.end = { kind: "signed-out", by: "path" };
         // login.signedOutSelector: a 2xx that renders the sign-in form in place. An HTML answer only, never a JSON one.
@@ -1018,7 +1019,7 @@ export class Client {
       const redirect = (end: AnswerEnd): Answer => ({ status: r.status, body: undefined, end });
       const blocked = blockHost(next);
       if (blocked) return redirect({ kind: "blocked", by: blocked });
-      if (isSignInWall(this.site, next.href, this.origin)) return redirect({ kind: "blocked", by: SIGN_IN_WALL });
+      if (read && isSignInWall(this.site, next.href, this.origin)) return redirect({ kind: "blocked", by: SIGN_IN_WALL });
       const signIn = signInPage(next.href); // `next` is resolved, so a relative Location counts too
       if (signIn === "host" || (signIn === "path" && !read)) return redirect({ kind: "signed-out", by: signIn });
       if (next.origin !== new URL(url).origin) return redirect({ kind: "offsite" });

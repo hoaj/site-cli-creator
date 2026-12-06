@@ -395,6 +395,7 @@ export function startFixtureSite(opts: { port?: number; auth: Auth; control?: bo
       const name = url.searchParams.get("name") ?? "";
       if (name !== "none" && !DRIFTS.includes(name as Drift)) return json(400, { error: `name must be none or one of ${DRIFTS.join(", ")}` });
       drift = name === "none" ? null : (name as Drift);
+      wallCount = 0;
       return json(200, { drift });
     }
     const entry: RequestLogEntry = { method: req.method, host: url.host, path: url.pathname };
@@ -422,6 +423,7 @@ export function startFixtureSite(opts: { port?: number; auth: Auth; control?: bo
     setDrift(name) {
       if (name !== null && !DRIFTS.includes(name)) throw new Error(`unknown drift "${name}", expected one of ${DRIFTS.join(", ")}`);
       drift = name;
+      wallCount = 0;
     },
     revokeTokens: () => {
       tokens.clear();
