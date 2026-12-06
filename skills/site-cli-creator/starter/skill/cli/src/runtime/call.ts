@@ -25,7 +25,7 @@
 // the table holds as it is.
 import { existsSync } from "node:fs";
 import type { Call } from "./command";
-import { ContractError, DryRun, Failure, NeverConflict, ProfileUnavailable, notResentNext, signInStep, type Account, type DiffEntry, type Surface } from "./envelope";
+import { ContractError, DryRun, Failure, NeverConflict, ProfileUnavailable, notResentNext, signInStep, signInWallFailure, type Account, type DiffEntry, type Surface } from "./envelope";
 import { blockHost, blockSignal } from "./bot-wall";
 import { PAGE_REQUEST_TIMEOUT_MS, type PageSeen } from "./chrome-context";
 import { decodeBody, parsedBody, readBody } from "./decode-body";
@@ -727,7 +727,7 @@ export class Client {
   private blockedFailure(what: Operation | string, blocked: string, fromChrome = this.site.transport === "browser"): Failure {
     const how = fromChrome ? ", even from Chrome" : "";
     const name = typeof what === "string" ? what : what.name;
-    if (blocked === SIGN_IN_WALL) return new Failure("network", `${name}: the site showed its sign-in page instead${how}, as it does to a signed-out visitor whose address has asked much lately (signInWall).`, { blocked });
+    if (blocked === SIGN_IN_WALL) return signInWallFailure(name, fromChrome);
     return new Failure("network", `${name}: the site refused the request as automated traffic${how} (bot protection: ${blocked}).`, { blocked });
   }
 

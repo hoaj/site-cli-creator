@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BrowserContext, Route } from "playwright-core";
-import { Failure, type DriftEntry } from "./envelope";
+import { Failure, signInWallFailure, type DriftEntry } from "./envelope";
 import { driftFingerprint, errorName, zodDiff } from "./fingerprint";
 import { stripNoise, topLevelDefinitions, type GraphqlType } from "./graphql";
 import { mediaType } from "./html";
@@ -14,7 +14,7 @@ import { mountsForm } from "./login";
 import { escapeRegExp, forbiddenRequest, neverList, neverRuleLabel } from "./never";
 import type { Operation } from "./operation";
 import { ensureProfileDir } from "./session";
-import { effectiveOrigin, isLoginHost, isSignInWall, refreshGrant, SIGN_IN_WALL, signedOutSelector, signedOutUrl, signInWallSelector, tokenMatches, type NeverRule, type Site } from "./site";
+import { effectiveOrigin, isLoginHost, isSignInWall, refreshGrant, signedOutSelector, signedOutUrl, signInWallSelector, tokenMatches, type NeverRule, type Site } from "./site";
 
 /**
  * Checks write Operations; returns one entry per Operation, null when its request still matches.
@@ -414,7 +414,7 @@ async function checkOne(
   }
   // The write was never sent, so unlike a write call this wall is a block too (SPEC §10): it passes with time.
   if (walled) {
-    throw new Failure("network", `${op.name}: the site showed its sign-in page instead, even from Chrome, as it does to a signed-out visitor whose address has asked much lately (signInWall).`, { blocked: SIGN_IN_WALL });
+    throw signInWallFailure(op.name, true);
   }
   return compareWrite(site, op, captured, triggerError, [...forbidden.keys()]);
 }
