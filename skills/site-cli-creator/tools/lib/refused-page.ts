@@ -205,6 +205,7 @@ export function deniedCalls(statuses: number[], headless: boolean, capture: "wri
   return (
     (capture === "written" ? `${answered}, so the shapes hold only its error answers, not the Task's data. ` : capture === "kept" ? `${answered}. ` : "") +
     `If this Chrome was signed out, sign in ${headless ? "in a window (capture again without --headless)" : "in its window"} and capture again. ` +
-    `If it was signed in and the CLI gets the same ${s} (an auth Drift), the site fails for its own page too: nothing in the plugin is wrong, so check again later (reference/fix.md#2a-drift).`
+    `If it was signed in and the CLI gets the same ${s} (an auth Drift), the site fails for its own page too: nothing in the plugin is wrong, so check again later (reference/fix.md#2a-drift).` +
+    (capture === "written" ? ` Either way, build nothing on these shapes: remove what this Capture wrote (a Task with no earlier Capture: delete its captures folder; over a committed one: git checkout -- <folder> && git clean -fd -- <folder>) and capture again once the site answers with data.` : "")
   );
 }

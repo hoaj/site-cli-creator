@@ -244,8 +244,11 @@ describe("deniedCalls (#221)", () => {
     const written = deniedCalls([401, 403], true, "written");
     expect(written).toStartWith("The site answered every data call of this Capture with 401 or 403 (sign-in steps aside), so the shapes hold only its error answers");
     expect(written).toContain("sign in in a window (capture again without --headless)");
-    expect(written).toEndWith("the site fails for its own page too: nothing in the plugin is wrong, so check again later (reference/fix.md#2a-drift).");
+    expect(written).toContain("the site fails for its own page too: nothing in the plugin is wrong, so check again later (reference/fix.md#2a-drift).");
+    // a new Task's denied Capture is written: the agent must remove it, not build on it or commit it (#221, cold read)
+    expect(written).toEndWith("build nothing on these shapes: remove what this Capture wrote (a Task with no earlier Capture: delete its captures folder; over a committed one: git checkout -- <folder> && git clean -fd -- <folder>) and capture again once the site answers with data.");
     const named = deniedCalls([401], false, "named");
+    expect(named).not.toContain("build nothing");
     expect(named).toStartWith("If this Chrome was signed out, sign in in its window and capture again.");
     expect(named).toContain("the CLI gets the same 401 (an auth Drift)");
   });
