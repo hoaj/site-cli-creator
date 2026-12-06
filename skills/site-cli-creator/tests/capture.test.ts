@@ -201,6 +201,21 @@ const FORBIDDEN_THEN_DATA_PAGE = `<!doctype html><html><body><h1>No access here<
 fetch("/api/customers/${CUSTOMER_ID}/profile").then((r) => r.json()).then(() => (window.loaded = true));
 </script></body></html>`;
 
+// A signed-in page under an auth Drift (#221): its HTML has text, its sign-in step goes through, and the site answers
+// every data call (REST and GraphQL) with 401 or 403 JSON, as it does for every session.
+const DENIED_PAGE = `<!doctype html><html><body><h1>Your account</h1><p>Loading</p><script>
+async function load() {
+  await fetch("/oauth/token", { method: "POST" });
+  await fetch("/api/denied/profile");
+  await fetch("/denied/graphql", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({
+    operationName: "getCustomer", query: "query getCustomer { getCustomer { id } }",
+  }) });
+  await fetch("/api/denied/bills");
+  window.loaded = true;
+}
+load();
+</script></body></html>`;
+
 // A page whose own scripts call URLs a robots.txt rules out while its first load runs (#126): a read, an
 // --allow-read POST, a sign-in step (grant_type), a .json format variant and a redirect into /api/. Its
 // Speculation Rules (as WordPress and Shopify ship) have Chrome itself prefetch and prerender two more.
@@ -376,6 +391,9 @@ beforeAll(() => {
         const body = new ReadableStream({ start: (c) => c.enqueue(new TextEncoder().encode(RELOADING_CHALLENGE_PAGE)) });
         return new Response(body, { status: 403, headers: { "content-type": "text/html", "cf-mitigated": "challenge" } });
       }
+      if (url.pathname === "/denied") return new Response(DENIED_PAGE, { headers: { "content-type": "text/html" } });
+      if (url.pathname === "/api/denied/profile" || url.pathname === "/denied/graphql") return json({ errors: [{ message: "Authentication required.", extensions: { code: "UNAUTHENTICATED" } }] }, { status: 401 });
+      if (url.pathname === "/api/denied/bills") return json({ error: "FORBIDDEN" }, { status: 403 });
       if (url.pathname === "/shell") return new Response(SHELL_PAGE, { headers: { "content-type": "text/html" } });
       if (url.pathname === "/welcome") return new Response(WELCOME_PAGE, { headers: { "content-type": "text/html" } });
       if (url.pathname === "/forbidden-then-data") return new Response(FORBIDDEN_THEN_DATA_PAGE, { status: 403, headers: { "content-type": "text/html" } });
@@ -998,6 +1016,27 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
     const r = await capture(join(work, "forbidden-data-skill"), ["--script", join(work, "loaded.ts")], "/forbidden-then-data");
     expect(r.code).toBe(0);
     expect(wallHint(r)).toBeUndefined();
+  }, 120_000);
+
+  test("every data call answered 401 or 403, sign-in steps aside: written with a hint and no HTML hint (its calls answered JSON); over an earlier Capture, exit 1 and the earlier one kept byte for byte (#221)", async () => {
+    const r = await capture(join(work, "denied-skill"), ["--script", join(work, "loaded.ts")], "/denied");
+    expect(r.code, JSON.stringify(r.out) + r.stderr).toBe(0);
+    const hints: string = (r.out.hints ?? []).join("\n");
+    expect(hints).toContain("The site answered every data call of this Capture with 401 or 403 (sign-in steps aside)");
+    expect(hints).not.toContain("the data is in the HTML");
+
+    const skill = join(work, "denied-earlier-skill");
+    const dir = earlierCapture(skill, "profile-show");
+    writeFileSync(join(dir, "GET-api-denied-profile.shape.json"), '{"earlier":true}\n');
+    const over = await capture(skill, ["--script", join(work, "loaded.ts")], "/denied");
+    expect(over.code, JSON.stringify(over.out) + over.stderr).toBe(1);
+    expect(over.files).toEqual(["GET-api-denied-profile.shape.json", "index.json"]);
+    expect(readFileSync(join(dir, "GET-api-denied-profile.shape.json"), "utf8")).toBe('{"earlier":true}\n');
+    expect(readFileSync(join(dir, "index.json"), "utf8")).toBe('{"task":"profile-show","earlier":true}\n');
+    const message: string = over.out.error.message;
+    expect(message).toContain(`the earlier Capture in ${dir} was kept as it was: the site answered every data call with 401 or 403`);
+    expect(message).toContain("reference/fix.md");
+    expect(message).not.toContain("fix.md#2c-a-bot-block");
   }, 120_000);
 
   test("--block: requests the page makes while its first load runs never reach the site, over sign-in steps, --allow-read and Speculation Rules, and are listed in blockedRequests; a redirect into one is named, on stderr once (#126)", async () => {

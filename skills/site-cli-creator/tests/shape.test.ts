@@ -1235,3 +1235,31 @@ describe("--block hint (review, #126)", () => {
     expect(captureHints({ ...facts, blockedRequests: [] }).join("\n")).not.toContain("blockedRequests");
   });
 });
+
+describe("the data-is-in-the-HTML hint (#102, #221)", () => {
+  const origin = "https://www.shop.example";
+  const facts = { write: false, loginHosts: [], signInHosts: [], suspects: [], blockedElsewhere: [], blockedRequests: [], blockedRedirects: [], sockets: [], explore: false };
+  const HTML_HINT = "the data is in the HTML";
+
+  /** A page load with text (an HTML Operation), then one JSON call that answered `status`. */
+  function page(status: number) {
+    const r = new CaptureRecorder({ origin });
+    r.record(r.plan(req({ url: `${origin}/account`, resourceType: "document" }))!, {
+      response: { status: 200, headers: { "content-type": "text/html" }, body: Buffer.from("<html><body><h1>Your account</h1><p>Loading</p></body></html>") },
+    });
+    r.record(r.plan(req({ url: `${origin}/api/profile` }))!, { response: { status, headers: { "content-type": "application/json" }, body: json({ error: "UNAUTHENTICATED" }) } });
+    return r.operations();
+  }
+
+  test("a call that answered JSON, at any status, means no hint: a 401 or 403 in an auth Drift is a JSON API too (#221)", () => {
+    for (const status of [200, 401, 403, 500]) expect(captureHints({ ...facts, operations: page(status) }).join("\n"), String(status)).not.toContain(HTML_HINT);
+  });
+
+  test("a page load with text and no JSON call: the hint (#102)", () => {
+    const r = new CaptureRecorder({ origin });
+    r.record(r.plan(req({ url: `${origin}/account`, resourceType: "document" }))!, {
+      response: { status: 200, headers: { "content-type": "text/html" }, body: Buffer.from("<html><body><h1>Your account</h1><p>Text</p></body></html>") },
+    });
+    expect(captureHints({ ...facts, operations: r.operations() }).join("\n")).toContain(HTML_HINT);
+  });
+});

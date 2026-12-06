@@ -18,6 +18,12 @@ const UNFINISHED_MS = 2_000;
 /** An answer with data: 2xx, or a 304 the profile's cache revalidated. */
 const withData = (status: number) => (status >= 200 && status < 300) || status === 304;
 
+/** The statuses of a call the site refused to this session (#221). */
+const DENIALS = new Set([401, 403]);
+
+/** A redirect hop: no answer of its own, the request it leads to is one. */
+const isRedirect = (status: number) => status >= 300 && status < 400 && status !== 304;
+
 /**
  * A main-frame page load's answer: its status, the bot wall whose block page it is, `noData` when its HTML
  * holds nothing to read (a SPA's empty shell; the recorder's rule for an HTML Operation, outlineHasData; or a
@@ -56,16 +62,20 @@ export function pageAnswer(status: number, headerLines: { name: string; value: s
 export class LoadLog {
   /** In the order the page loads finished. */
   private readonly pages: Promise<PageAnswer | undefined>[] = [];
-  /** Each fetch with data, and the answer of the page load it was sent from. */
-  private readonly fetches: (Promise<PageAnswer | undefined> | undefined)[] = [];
+  /** The page loads on a login host (site.ts login.hosts, --login-host). */
+  private readonly loginHostPages = new Set<Promise<PageAnswer | undefined>>();
+  /** Each fetch's status, the answer of the page load it was sent from, and whether it went to a login host. */
+  private readonly fetches: { status: number; from?: Promise<PageAnswer | undefined>; loginHost: boolean }[] = [];
   private loads: PageAnswer[] = [];
+  private denials: number[] | undefined;
   /** A call with data sent from the last page load, and one sent from any other (or from none the rule read). */
   private fetchedOnLast = false;
   private fetchedElsewhere = false;
 
   /** A main-frame page load on the recorded hosts; one whose answer cannot be read counts for nothing. */
-  addPage(answer: Promise<PageAnswer | undefined>): void {
+  addPage(answer: Promise<PageAnswer | undefined>, loginHost = false): void {
     this.pages.push(answer);
+    if (loginHost) this.loginHostPages.add(answer);
   }
 
   /**
@@ -74,9 +84,10 @@ export class LoadLog {
    * the site that answers 200. A block page's own calls (a vendor's sensor on the site's origin) are no data
    * either (#159), also when that page load never finished (a challenge that moves on at once, never given to
    * addPage): settle waits up to UNFINISHED_MS for its answer, and a call whose page load's answer never came is data (#219).
+   * `loginHost`: sent to a login host, so it is no data call of the Task for denied().
    */
-  addFetch(status: number, sentFrom?: Promise<PageAnswer | undefined>): void {
-    if (withData(status)) this.fetches.push(sentFrom);
+  addFetch(status: number, sentFrom?: Promise<PageAnswer | undefined>, loginHost = false): void {
+    this.fetches.push({ status, from: sentFrom, loginHost });
   }
 
   /** Waits for every page load's answer; call it before the browser closes. */
@@ -85,15 +96,30 @@ export class LoadLog {
     const read = [...answers].filter((e): e is [Promise<PageAnswer | undefined>, PageAnswer] => e[1] !== undefined);
     this.loads = read.map(([, a]) => a);
     const last = read.at(-1)?.[0];
-    const unfinished = [...new Set(this.fetches)].filter((from): from is Promise<PageAnswer | undefined> => from !== undefined && !answers.has(from));
+    const unfinished = [...new Set(this.fetches.map((f) => f.from))].filter((from): from is Promise<PageAnswer | undefined> => from !== undefined && !answers.has(from));
     if (unfinished.length) {
       const timeout = Bun.sleep(UNFINISHED_MS).then(() => undefined);
       const late = await Promise.all(unfinished.map(async (p) => [p, await Promise.race([p.catch(() => undefined), timeout])] as const));
       for (const [p, answer] of late) answers.set(p, answer);
     }
-    const data = this.fetches.filter((from) => !(from && answers.get(from)?.blocked));
+    const own = this.fetches.filter(({ from }) => !(from && answers.get(from)?.blocked));
+    const data = own.filter((f) => withData(f.status)).map((f) => f.from);
     this.fetchedOnLast = data.some((from) => from !== undefined && from === last);
     this.fetchedElsewhere = data.some((from) => from === undefined || from !== last);
+    // The Task's data calls: its fetches on the site's hosts, or with none, its page loads there (an HTML Task).
+    const fetched = own.filter((f) => !f.loginHost && !isRedirect(f.status)).map((f) => f.status);
+    const loaded = read.filter(([p, a]) => !this.loginHostPages.has(p) && !a.blocked && !isRedirect(a.status)).map(([, a]) => a.status);
+    const calls = fetched.length ? fetched : loaded;
+    this.denials = calls.length && calls.every((s) => DENIALS.has(s)) ? [...new Set(calls)].sort((a, b) => a - b) : undefined;
+  }
+
+  /**
+   * The statuses, when the site answered every data call of the Task with 401 or 403 (#221): its fetches, XHRs and
+   * event streams, or with none, its page loads. Sign-in steps, calls and page loads on a login host, a block page's
+   * own calls and redirect hops aside. The site refused this session: the data never loaded.
+   */
+  denied(): number[] | undefined {
+    return this.denials;
   }
 
   /**
@@ -137,5 +163,18 @@ export function refusedPage({ status, blocked, earlierData }: Refusal, headless:
     `${what}, so the Task's data never loaded${kept ? "" : " and the shapes hold only the refusal"}. ` +
     retry +
     `${blocked ? "The CLI will likely meet the same wall" : "If it is a bot wall, the CLI will likely meet it too"}: reference/fix.md#2c-a-bot-block.`
+  );
+}
+
+/**
+ * What a Capture says when the site answered every data call with 401 or 403 (#221). `kept`: an earlier Capture of
+ * the Task was kept, and the error has already said why, so only the next steps follow.
+ */
+export function deniedCalls(statuses: number[], headless: boolean, kept: boolean): string {
+  const s = statuses.join(" or ");
+  return (
+    (kept ? "" : `The site answered every data call of this Capture with ${s} (sign-in steps aside), so the shapes hold only its error answers, not the Task's data. `) +
+    `If this Chrome was signed out, sign in ${headless ? "in a window (capture again without --headless)" : "in its window"} and capture again. ` +
+    `If it was signed in and the CLI gets the same ${s} (an auth Drift), the site fails for its own page too: nothing in the plugin is wrong, so check again later (reference/fix.md#2a-drift).`
   );
 }

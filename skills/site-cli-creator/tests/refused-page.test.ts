@@ -1,6 +1,6 @@
 // When a Capture says the site refused its Chrome (tools/lib/refused-page.ts), without a browser.
 import { describe, expect, test } from "bun:test";
-import { LoadLog, pageAnswer, refusedPage, type PageAnswer, type Refusal } from "../tools/lib/refused-page";
+import { deniedCalls, LoadLog, pageAnswer, refusedPage, type PageAnswer, type Refusal } from "../tools/lib/refused-page";
 
 const BLOCK_PAGE = "<html><head><title>Attention Required! | Cloudflare</title></head><body></body></html>";
 /** A SPA's empty shell: nothing to read until its script loads the data. */
@@ -158,6 +158,63 @@ describe("LoadLog.refusal", () => {
     log.addPage(Promise.reject(new Error("no body")));
     await log.settle();
     expect(log.refusal()).toEqual({ status: 429 });
+  });
+});
+
+describe("LoadLog.denied (#221)", () => {
+  type Fetch = { status: number; from?: Promise<PageAnswer | undefined>; loginHost?: boolean };
+  async function denied(pages: (PageAnswer & { loginHost?: boolean })[], fetches: Fetch[]): Promise<number[] | undefined> {
+    const log = new LoadLog();
+    for (const { loginHost, ...p } of pages) log.addPage(Promise.resolve(p), loginHost);
+    for (const f of fetches) log.addFetch(f.status, f.from, f.loginHost);
+    await log.settle();
+    return log.denied();
+  }
+  const page = { status: 200 };
+
+  test("every data call answered 401 or 403: their statuses, whatever the page loads answered", async () => {
+    expect(await denied([page], [{ status: 401 }, { status: 401 }])).toEqual([401]);
+    expect(await denied([page], [{ status: 403 }, { status: 401 }])).toEqual([401, 403]);
+  });
+
+  test("one data call that answered anything else, or none at all: undefined", async () => {
+    for (const status of [200, 304, 404, 500]) expect(await denied([page], [{ status: 401 }, { status }])).toBeUndefined();
+    expect(await denied([page], [])).toBeUndefined();
+    expect(await denied([], [])).toBeUndefined();
+  });
+
+  test("calls on a login host, redirect hops and a block page's own calls are no data calls of the Task", async () => {
+    expect(await denied([page], [{ status: 401 }, { status: 200, loginHost: true }])).toEqual([401]);
+    expect(await denied([page], [{ status: 302 }, { status: 401 }])).toEqual([401]);
+    const log = new LoadLog();
+    const wall = Promise.resolve<PageAnswer>({ status: 403, blocked: "imperva" });
+    const own = Promise.resolve<PageAnswer>(page);
+    log.addPage(own);
+    log.addPage(wall);
+    log.addFetch(401, own);
+    log.addFetch(200, wall);
+    await log.settle();
+    expect(log.denied()).toEqual([401]);
+  });
+
+  test("with no data call, the page loads on the site's hosts are the Task's (an HTML Task): every one 401 or 403, login-host pages, block pages and redirects aside", async () => {
+    expect(await denied([{ status: 200, loginHost: true }, { status: 302 }, { status: 401 }], [])).toEqual([401]);
+    expect(await denied([{ status: 401 }, { status: 200 }], [])).toBeUndefined();
+    expect(await denied([{ status: 403, blocked: "cloudflare" }], [])).toBeUndefined();
+    // A login host's fetch is no data call: the page loads still decide.
+    expect(await denied([{ status: 401 }], [{ status: 200, loginHost: true }])).toEqual([401]);
+  });
+});
+
+describe("deniedCalls (#221)", () => {
+  test("names the statuses, says the shapes hold only errors unless an earlier Capture was kept, and points to fix.md 2a", () => {
+    const written = deniedCalls([401, 403], true, false);
+    expect(written).toStartWith("The site answered every data call of this Capture with 401 or 403 (sign-in steps aside), so the shapes hold only its error answers");
+    expect(written).toContain("sign in in a window (capture again without --headless)");
+    expect(written).toEndWith("the site fails for its own page too: nothing in the plugin is wrong, so check again later (reference/fix.md#2a-drift).");
+    const kept = deniedCalls([401], false, true);
+    expect(kept).toStartWith("If this Chrome was signed out, sign in in its window and capture again.");
+    expect(kept).toContain("the CLI gets the same 401 (an auth Drift)");
   });
 });
 

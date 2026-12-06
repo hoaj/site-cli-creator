@@ -5,6 +5,8 @@ import type { OperationShape, SocketEntry } from "./operation-shape";
 export type CaptureFacts = {
   /** refusedPage()'s sentence, when the site refused this Chrome. */
   refused?: string;
+  /** deniedCalls()'s sentence, when the site answered every data call with 401 or 403 (#221). */
+  denied?: string;
   write: boolean;
   writeOp?: string;
   /** The write that went through with --write. */
@@ -50,6 +52,7 @@ export const BLOCKED_HINT =
 export function captureHints(c: CaptureFacts): string[] {
   const hints: string[] = [];
   if (c.refused) hints.push(c.refused);
+  if (c.denied) hints.push(c.denied);
   if (c.write && !c.wrote) {
     hints.push(
       "No write went through: none came after a click, key press or submit" +
@@ -66,8 +69,9 @@ export function captureHints(c: CaptureFacts): string[] {
     );
   }
   // A site whose data arrives in no JSON call (#102): say where it is instead of leaving only page loads to drop.
+  // A call that answered JSON at any status is a JSON API, also when it failed (a 401 in an auth Drift, #221).
   const data = c.operations.filter((op) => !op.loginFlow && !op.serverAction && !op.rsc);
-  const plainJson = data.some((op) => !op.html && op.responses.some((r) => r.status >= 200 && r.status < 300 && r.body.kind === "json"));
+  const plainJson = data.some((op) => !op.html && op.responses.some((r) => r.body.kind === "json"));
   if (!plainJson && data.some((op) => op.html)) {
     hints.push(
       "No call answered plain JSON, and some answered HTML (html: true): the data is in the HTML. Keep the page load or fragment that holds it as an HTML Operation, whose Contract picks values with CSS selectors from the shape file's outline (reference/contracts.md, HTML Operations).",
