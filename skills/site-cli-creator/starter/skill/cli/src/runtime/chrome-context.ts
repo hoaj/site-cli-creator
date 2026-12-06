@@ -154,18 +154,17 @@ export async function refuseRedirects(context: BrowserContext, page: Page, refus
 }
 
 /**
- * The sign-in window's site.never guard (#222): aborts every request of `context`'s pages to the site's own hosts (on
- * `origin`'s domain, siteDomain, and no login host) that site.never forbids, a redirect hop included (refuseRedirects on
- * each page open now, and on each page opened later from when it opens), and tells `onRefuse` of each. A login host's or
- * any other host's request goes through: a sign-in provider's own `POST /u/login/password` must not stall the sign-in.
- * It ends nothing: the user signs in by hand, and the page may work without the request.
+ * The sign-in window's site.never guard (#222): aborts every request of `context`'s pages that site.never forbids, on
+ * every host but a login host (isLoginHost), a redirect hop included (refuseRedirects on each page open now, and on each
+ * page opened later from when it opens), and tells `onRefuse` of each. A login host's request goes through: a sign-in
+ * provider's own `POST /u/login/password` must not stall the sign-in. Every other host is checked, so a site whose origin
+ * is an API host still has its www pages guarded. `onRefuse` decides what the refusal means for the sign-in (login.ts).
  * Call it once the first page exists and before it loads anything. With no site.never it adds no route.
  */
-export async function refuseNever(site: Site, origin: string, context: BrowserContext, onRefuse: (req: { method: string; url: string }, rule: NeverRule) => void): Promise<void> {
+export async function refuseNever(site: Site, context: BrowserContext, onRefuse: (req: { method: string; url: string; body?: string }, rule: NeverRule) => void): Promise<void> {
   if (neverList(site).length === 0) return;
-  const domain = siteDomain(origin);
   const refuse: Refuse = (req) => {
-    if (!URL.canParse(req.url) || !onSiteDomain(domain, new URL(req.url).hostname) || isLoginHost(site, req.url)) return false;
+    if (!URL.canParse(req.url) || isLoginHost(site, req.url)) return false;
     const rule = forbiddenRequest(site, req);
     if (rule) onRefuse(req, rule);
     return rule !== undefined;

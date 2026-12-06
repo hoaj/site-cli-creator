@@ -38,7 +38,7 @@ const apiHost = Bun.serve({
 });
 /**
  * A sign-in provider on its own host (a login host): its sign-in page posts the password to itself and to the same server
- * by another host name (127.0.0.1, which is neither the site's nor a login host), then goes to the site's /account (#222, review).
+ * by another host name (127.0.0.1, which is no login host), then goes to the site's /account whatever that answered (#222, review).
  */
 const providerReceived: string[] = [];
 const provider = Bun.serve({
@@ -50,8 +50,8 @@ const provider = Bun.serve({
     providerReceived.push(`${req.method} ${url.host}${url.pathname}`);
     if (url.pathname === "/u/login")
       return page(`fetch("/u/login/password", { method: "POST", body: "{}" })
-        .then((r) => r.ok && fetch("http://127.0.0.1:" + location.port + "/u/login/password", { method: "POST", body: "{}" }))
-        .then((r) => r && r.ok && (location.href = new URLSearchParams(location.search).get("to")));`);
+        .then((r) => r.ok && fetch("http://127.0.0.1:" + location.port + "/u/login/password", { method: "POST", body: "{}" }).catch(() => null))
+        .then(() => (location.href = new URLSearchParams(location.search).get("to")));`);
     return Response.json({ ok: true }, { headers: cors });
   },
 });
@@ -377,7 +377,7 @@ describe.skipIf(skip)("Chrome", () => {
     }
   }, 90_000);
 
-  test("a sign-in applies site.never on the site's own hosts only: a login host's request and another host's that match go through, and it signs in (#222, review)", async () => {
+  test("a sign-in applies site.never on every host but a login host: the login host's request goes through, another host's is aborted and named, and it signs in (#222, review)", async () => {
     const s = makeSite({ ...site(), never: [{ method: "POST", path: "/*/password*", why: "Changing the password" }] });
     s.login!.hosts = [provider.url.host];
     s.login!.startUrl = `${provider.url.origin}/u/login?to=${encodeURIComponent(`${server.url.origin}/account`)}`;
@@ -386,9 +386,37 @@ describe.skipIf(skip)("Chrome", () => {
     received.length = 0;
     const notes: string[] = [];
     const signedIn = await chromeLogin(s, { headless: true, note: (m) => notes.push(m), env: { SITE_CLI_HOME: home.dir } });
-    expect(providerReceived.filter((r) => r.startsWith("POST"))).toEqual([`POST ${provider.url.host}/u/login/password`, `POST 127.0.0.1:${provider.port}/u/login/password`]);
+    expect(providerReceived.filter((r) => r.startsWith("POST"))).toEqual([`POST ${provider.url.host}/u/login/password`]);
     expect(signedIn?.headers.authorization).toBe("Bearer tok-1");
-    expect(notes.filter((m) => m.includes("site.never"))).toEqual([]);
+    expect(notes.filter((m) => m.includes("site.never"))).toEqual([
+      `the sign-in window sent a request site.never forbids (POST 127.0.0.1:${provider.port}/u/login/password, POST /*/password*: Changing the password); it was aborted and the sign-in goes on.`,
+    ]);
+  }, 60_000);
+
+  test("a site whose origin is an API host: site.never still holds on the host of its sign-in page, and it signs in (#222, review)", async () => {
+    const s = makeSite({ ...site(), origin: `http://127.0.0.1:${apiHost.port}`, never: [{ path: "/api/order/place*", why: "Placing an order" }] });
+    s.login!.startUrl = `${server.url.origin}/never-account`;
+    received.length = 0;
+    const notes: string[] = [];
+    const signedIn = await chromeLogin(s, { headless: true, note: (m) => notes.push(m), env: { SITE_CLI_HOME: home.dir } });
+    expect(signedIn?.headers.authorization).toBe("Bearer tok-1");
+    expect(received.filter((r) => r.endsWith("/api/order/place"))).toEqual([]);
+    expect(notes.filter((m) => m.includes("site.never")).length).toBeGreaterThan(0);
+  }, 60_000);
+
+  test("a site.never rule that forbids the request login.tokenRequest names ends the sign-in at once with a Failure naming the conflict, never a stall (#222, review)", async () => {
+    const s = makeSite({ ...site(), never: [{ method: "POST", path: "/graphql", why: "Every GraphQL call" }] });
+    s.login!.timeoutMs = 20_000;
+    const started = Date.now();
+    const error = await chromeLogin(s, { headless: true, note: () => {}, env: { SITE_CLI_HOME: home.dir } }).then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    expect(Date.now() - started).toBeLessThan(15_000);
+    expect(error).toBeInstanceOf(Failure);
+    expect((error as Failure).message).toBe(
+      `site.never forbids POST ${server.url.host}/graphql (POST /graphql: Every GraphQL call), which login.tokenRequest needs: narrow the never rule.`,
+    );
   }, 60_000);
 
   test("headless refresh that lands on a login host returns null (logged out)", async () => {

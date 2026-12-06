@@ -3,7 +3,7 @@
 import type { Request } from "playwright-core";
 import type { SignedIn } from "./call";
 import { closeContext, launch, launchInMemory, profileState, refuseNever } from "./chrome-context";
-import { ContractError, note } from "./envelope";
+import { ContractError, Failure, note } from "./envelope";
 import { neverRuleLabel } from "./never";
 import { ensureProfileDir } from "./session";
 import { htmlMatches } from "./html";
@@ -110,13 +110,21 @@ export async function chromeLogin(site: Site, options: LoginOptions): Promise<Si
         keeping = keeping.then(() => answered);
       });
     }
-    const done = new Promise<Request | null>((resolve) => {
+    /** A request the sign-in waits for that site.never forbids (#222): it ends the sign-in at once. */
+    let conflict: Failure | undefined;
+    let endWith: (e: Failure) => void = () => {};
+    const done = new Promise<Request | null>((resolve, reject) => {
       const timer = setTimeout(() => resolve(null), timeoutMs);
       let grace: ReturnType<typeof setTimeout> | undefined;
       const finish = (v: Request | null) => {
         clearTimeout(timer);
         clearTimeout(grace);
         resolve(v);
+      };
+      endWith = (e) => {
+        clearTimeout(timer);
+        clearTimeout(grace);
+        reject(e);
       };
       context.on("close", () => finish(null));
       context.on("request", async (req) => {
@@ -157,11 +165,21 @@ export async function chromeLogin(site: Site, options: LoginOptions): Promise<Si
       }
     });
     const page = context.pages()[0] ?? (await context.newPage());
-    // site.never holds in the sign-in window too, on the site's own hosts: a forbidden request is aborted and named once on stderr (#222).
+    // site.never holds in the sign-in window too, on every host but a login host: a forbidden request is aborted and named
+    // once on stderr, and the sign-in goes on; one the sign-in waits for ends it at once (#222).
     const warned = new Set<string>();
-    await refuseNever(site, origin, context, (req, rule) => {
+    await refuseNever(site, context, (req, rule) => {
       const url = URL.canParse(req.url) ? new URL(req.url) : undefined;
       const request = `${req.method} ${url ? `${url.host}${url.pathname}` : "?"}`;
+      const needs = tokenMatches(login.tokenRequest, req.url)
+        ? "login.tokenRequest"
+        : refreshGrant(site, req.method, req.url, bodyValue(req.body))
+          ? "login.refresh.from's refresh grant"
+          : undefined;
+      if (needs) {
+        conflict ??= new Failure("bug", `site.never forbids ${request} (${neverRuleLabel(rule)}: ${rule.why}), which ${needs} needs: narrow the never rule.`);
+        return endWith(conflict);
+      }
       if (warned.has(request)) return;
       warned.add(request);
       (options.note ?? note)(`the sign-in window sent a request site.never forbids (${request}, ${neverRuleLabel(rule)}: ${rule.why}); it was aborted and the sign-in goes on.`);
@@ -169,6 +187,7 @@ export async function chromeLogin(site: Site, options: LoginOptions): Promise<Si
     page.goto(rebase(login.startUrl, site, env)).catch(() => {});
     if (!options.headless) options.note?.(`waiting for sign-in at ${login.startUrl} (up to ${Math.round(timeoutMs / 60_000)} min)`);
     const req = await done;
+    if (conflict) throw conflict;
     if (!req) return null;
     const sent = await req.allHeaders().catch(() => req.headers());
     const headers: Record<string, string> = {};
@@ -191,7 +210,11 @@ export async function chromeLogin(site: Site, options: LoginOptions): Promise<Si
 
 /** A request's body as keep sees it: parsed JSON, a form as an object, else undefined. Kept in memory only. */
 function requestBody(req: Request): unknown {
-  const raw = req.postData();
+  return bodyValue(req.postData() ?? undefined);
+}
+
+/** A request body's text as keep and refreshGrant see it: parsed JSON, a form as an object, else undefined. */
+function bodyValue(raw: string | undefined): unknown {
   if (!raw) return undefined;
   try {
     return JSON.parse(raw);
