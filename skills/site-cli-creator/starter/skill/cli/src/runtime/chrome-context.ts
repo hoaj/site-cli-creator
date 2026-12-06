@@ -215,7 +215,7 @@ export async function pageRequest(site: Site, env: Env, url: string, match: stri
   try {
     await routeRefusals(context, refuse);
     const page = await context.newPage();
-    await refuseRedirects(context, page, refuse);
+    if (neverList(site).length > 0) await refuseRedirects(context, page, refuse);
     // A page load (the page's own, a redirect of it, an iframe's) is never the request asked for, though its URL may match.
     page.on("request", (r) => {
       if (seen || r.isNavigationRequest() || !tokenMatches(match, r.url())) return;

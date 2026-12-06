@@ -11,7 +11,7 @@ import { stripNoise, topLevelDefinitions, type GraphqlType } from "./graphql";
 import { mediaType } from "./html";
 import { closeContext, launch, launchInMemory, profileState, refuseRedirects, runsHeadless } from "./chrome-context";
 import { mountsForm } from "./login";
-import { escapeRegExp, forbiddenRequest, neverRuleLabel } from "./never";
+import { escapeRegExp, forbiddenRequest, neverList, neverRuleLabel } from "./never";
 import type { Operation } from "./operation";
 import { ensureProfileDir } from "./session";
 import { effectiveOrigin, isLoginHost, isSignInWall, refreshGrant, SIGN_IN_WALL, signedOutSelector, signedOutUrl, signInWallSelector, tokenMatches, type NeverRule, type Site } from "./site";
@@ -356,11 +356,13 @@ async function checkOne(
   await context.route("**/*", handler);
   const page = await context.newPage();
   // A redirect hop never reaches the route: one site.never forbids is aborted here and reported as the route's are.
-  await refuseRedirects(context, page, (req) => {
-    const rule = forbiddenRequest(site, req);
-    if (rule) forbidden.set(neverRuleLabel(rule), rule.why);
-    return rule !== undefined;
-  });
+  if (neverList(site).length > 0) {
+    await refuseRedirects(context, page, (req) => {
+      const rule = forbiddenRequest(site, req);
+      if (rule) forbidden.set(neverRuleLabel(rule), rule.why);
+      return rule !== undefined;
+    });
+  }
   page.on("framenavigated", (frame) => {
     if (frame.parentFrame()) return;
     const at = signedOutUrl(site, frame.url(), origin);
