@@ -168,6 +168,22 @@ const server = Bun.serve({
     if (url.pathname === "/events")
       return page(`fetch("${apiHost.url.origin}/1/indexes/events/query", { method: "POST", headers: { "x-key": "k-1", "content-type": "application/json" }, body: JSON.stringify({ query: "" }) });`);
     if (url.pathname === "/walled") return new Response("<!doctype html><title>Just a moment...</title>", { status: 403, headers: { "content-type": "text/html", "cf-mitigated": "challenge" } });
+    // A page that loads slowly and sends the API request a while after it loaded (review).
+    if (url.pathname === "/slow-events") {
+      await Bun.sleep(1_200);
+      return page(`setTimeout(() => fetch("${apiHost.url.origin}/1/indexes/events/query", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }), 1200);`);
+    }
+    // Requests site.never forbids, sent by a page itself (?do=post), through a redirect of its fetch (?do=hop), or as its own redirect (/to-place) (review).
+    if (url.pathname === "/hop-place" || url.pathname === "/to-place") return Response.redirect(`${url.origin}/api/order/place`, 302);
+    if (url.pathname === "/never-events")
+      return page(url.searchParams.get("do") === "hop"
+        ? `fetch("/hop-place").catch(() => {});`
+        : `fetch("/api/order/place", { method: "POST", body: "{}" }).catch(() => {}); setTimeout(() => fetch("${apiHost.url.origin}/1/indexes/events/query", { method: "POST", body: "{}" }), 300);`);
+    // A Save that first reads through a GET that redirects to a request site.never forbids (review).
+    if (url.pathname === "/hop-orders")
+      return page(`
+        document.getElementById("save").onclick = () => fetch("/hop-place").catch(() => {})
+          .then(() => fetch("/api/orders/5", { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "New" }) })).catch(() => {});`);
     if (url.pathname === "/graphql") {
       if (req.method === "POST") graphqlReceived.push((await req.clone().json().catch(() => ({}))).operationName ?? "?");
       return Response.json({ data: { ok: true } });
@@ -574,6 +590,22 @@ describe.skipIf(skip)("Chrome", () => {
     expect(warnings).toHaveLength(1);
   }, 90_000);
 
+  test("check --writes aborts a redirect hop site.never forbids, which Chrome follows before any route sees it (#103, review)", async () => {
+    received.length = 0;
+    const s = makeSite({ origin: server.url.origin, never: [{ path: "/api/order/place*", why: "Placing an order" }] });
+    const op = rename(async (p) => {
+      await p.goto("/hop-orders");
+      await p.click("#save");
+    });
+    const { out, warnings } = await checkWithWarnings(s, op);
+    expect(out.get(op.name)).toBeNull();
+    expect(warnings).toEqual([
+      "PATCH /api/orders/:orderId's trigger sent a request site.never forbids (/api/order/place*: Placing an order); it was aborted. Change the trigger so it stops before that request.",
+    ]);
+    expect(received).toContain("GET /hop-place");
+    expect(received.filter((r) => r.endsWith("/api/order/place") || r.startsWith("PATCH"))).toEqual([]);
+  }, 60_000);
+
   test("check --writes reads a form post by its content-type: a form Contract passes, a JSON one drifts", async () => {
     received.length = 0;
     const s = makeSite({ origin: server.url.origin });
@@ -650,6 +682,29 @@ describe.skipIf(skip)("Chrome", () => {
       expect(await pageRequest(wall({ paths: ["/login"] }), env, `${server.url.origin}/expired`, "/1/indexes/", 1_000)).toEqual({ blocked: SIGN_IN_WALL });
       expect(await pageRequest(wall({ selector: "form#f" }), env, `${server.url.origin}/contains`, "/1/indexes/", 1_000)).toEqual({ blocked: SIGN_IN_WALL });
       expect(await pageRequest(s(), env, `${server.url.origin}/expired`, "/1/indexes/", 1_000)).toEqual({ none: true });
+    }, 60_000);
+
+    test("pageRequest never returns the page's own document request, though its URL matches (review)", async () => {
+      const seen = await pageRequest(s(), env, `${server.url.origin}/events?next=/1/indexes/`, "/1/indexes/");
+      expect((seen as { request: { url: string } }).request?.url).toBe(`${apiHost.url.origin}/1/indexes/events/query`);
+    }, 60_000);
+
+    test("pageRequest gives the page its whole time to load, then the request its whole time (review)", async () => {
+      const seen = await pageRequest(s(), env, `${server.url.origin}/slow-events`, "/1/indexes/", 2_000);
+      expect((seen as { request: { url: string } }).request?.url).toBe(`${apiHost.url.origin}/1/indexes/events/query`);
+    }, 60_000);
+
+    test("pageRequest aborts every request site.never forbids, a redirect hop and the page's own redirect included, and reports the rule (review)", async () => {
+      const rule = { path: "/api/order/place*", why: "Placing an order" };
+      const never = makeSite({ origin: apiHost.url.origin, bootstrapNeedsChrome: true, never: [rule] });
+      received.length = 0;
+      // The page's own POST, though the page then sends the matching request.
+      expect(await pageRequest(never, env, `${server.url.origin}/never-events?do=post`, "/1/indexes/", 1_500)).toEqual({ never: rule });
+      expect(await pageRequest(never, env, `${server.url.origin}/never-events?do=hop`, "/1/indexes/", 1_500)).toEqual({ never: rule });
+      expect(await pageRequest(never, env, `${server.url.origin}/to-place`, "/1/indexes/", 1_500)).toEqual({ never: rule });
+      expect(received).toContain("GET /hop-place");
+      expect(received).toContain("GET /to-place");
+      expect(received.filter((r) => r.endsWith("/api/order/place"))).toEqual([]);
     }, 60_000);
   });
 });

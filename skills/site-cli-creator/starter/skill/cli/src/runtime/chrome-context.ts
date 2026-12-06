@@ -7,7 +7,8 @@ import { chromeLaunchOptions, chromeNotFound, findChrome } from "./chrome";
 import { parsedBody } from "./decode-body";
 import { Failure, ProfileUnavailable } from "./envelope";
 import { loginHostName, onSiteDomain, siteDomain } from "./hosts";
-import { effectiveOrigin, isLoginHost, isSignInWall, isTest, signInWallSelector, tokenMatches, type Env, type PageRequest, type Site } from "./site";
+import { forbiddenRequest } from "./never";
+import { effectiveOrigin, isLoginHost, isSignInWall, isTest, signInWallSelector, tokenMatches, type Env, type NeverRule, type PageRequest, type Site } from "./site";
 
 /**
  * Whether a cookie, by its domain, belongs to the site: what `login --from-profile` carries over.
@@ -126,31 +127,80 @@ export async function closeContext(context: BrowserContext): Promise<void> {
 /** How long bootstrap's ctx.pageRequest waits for the page to load, and then for the request it asks for. */
 export const PAGE_REQUEST_TIMEOUT_MS = 30_000;
 
-/** What ctx.pageRequest saw: the request, the bot protection (or SIGN_IN_WALL) whose page answered instead, or no matching request. */
-export type PageSeen = { request: PageRequest } | { blocked: string } | { none: true };
+/**
+ * What ctx.pageRequest saw: the request, the bot protection (or SIGN_IN_WALL) whose page answered instead, no matching
+ * request, or the site.never rule a request of the page broke (aborted, never sent).
+ */
+export type PageSeen = { request: PageRequest } | { blocked: string } | { none: true } | { never: NeverRule };
+
+/** A request as site.never matches it; true when it is forbidden (and the caller aborts it). */
+export type Refuse = (req: { method: string; url: string; body?: string }) => boolean;
+
+/**
+ * Aborts the redirect hops of `page`'s requests that `refuse` forbids. Chrome follows a redirect before any Playwright
+ * route sees it (a route gets a request's first URL only), so the page's requests are paused over CDP instead, where
+ * every hop stops. A route still decides each request's first URL; a frame or worker in a process of its own (a
+ * cross-site iframe) is outside the page's CDP session, so only its first URLs are checked.
+ */
+export async function refuseRedirects(context: BrowserContext, page: Page, refuse: Refuse): Promise<void> {
+  const cdp = await context.newCDPSession(page);
+  cdp.on("Fetch.requestPaused", (e) => {
+    const { requestId, redirectedRequestId, request } = e;
+    if (redirectedRequestId !== undefined && refuse({ method: request.method, url: request.url, body: request.postData })) {
+      void cdp.send("Fetch.failRequest", { requestId, errorReason: "BlockedByClient" }).catch(() => {});
+    } else void cdp.send("Fetch.continueRequest", { requestId }).catch(() => {});
+  });
+  await cdp.send("Fetch.enable", { patterns: [{ urlPattern: "*", requestStage: "Request" }] });
+}
 
 /**
  * bootstrap's ctx.pageRequest: opens `url` in a headless Chrome kept in memory (service workers blocked, so the page's
- * requests reach the network where Playwright sees them) and returns the first request whose URL matches `match`.
- * Nothing is clicked or typed, and the page's requests are not aborted. With no Chrome, chromeMissing's Failure; a page
- * that does not load, network. A page a bot wall answered that sends no matching request (it may pass its challenge
- * and reload first) is `blocked`; so is one that ended on site.signInWall (`blocked: SIGN_IN_WALL`): one of its paths on
- * the page's own origin (the CLI's origin may be an API on another host), or a page showing its selector.
+ * requests reach the network where Playwright sees them) and returns the first request, other than a page load, whose
+ * URL matches `match`. The page has `timeoutMs` to load, and then the request `timeoutMs` more. Nothing is clicked or
+ * typed. Every request site.never forbids is aborted, redirect hops included (refuseRedirects), and wins: `never`
+ * with its rule, even when a matching request came too. With no Chrome, chromeMissing's Failure; a page that does not
+ * load, network. A page a bot wall answered that sends no matching request (it may pass its challenge and reload
+ * first) is `blocked`; so is one that ended on site.signInWall (`blocked: SIGN_IN_WALL`): one of its paths on the
+ * page's own origin (the CLI's origin may be an API on another host), or a page showing its selector.
  */
 export async function pageRequest(site: Site, env: Env, url: string, match: string | RegExp, timeoutMs = PAGE_REQUEST_TIMEOUT_MS): Promise<PageSeen> {
   const context = await launchInMemory(site, true, env, undefined, { blockServiceWorkers: true });
+  let refused: NeverRule | undefined;
+  let seen: Request | undefined;
+  let wake = () => {};
+  const woken = new Promise<void>((resolve) => (wake = resolve));
+  const refuse: Refuse = (req) => {
+    const rule = forbiddenRequest(site, req);
+    if (!rule) return false;
+    refused ??= rule;
+    wake();
+    return true;
+  };
   try {
+    await context.route("**/*", (route) => {
+      const r = route.request();
+      return refuse({ method: r.method(), url: r.url(), body: r.postData() ?? undefined }) ? route.abort() : route.continue();
+    });
     const page = await context.newPage();
-    const seen = page.waitForRequest((r) => tokenMatches(match, r.url()), { timeout: timeoutMs }).catch(() => null);
+    await refuseRedirects(context, page, refuse);
+    // A page load (the page's own, a redirect of it, an iframe's) is never the request asked for, though its URL may match.
+    page.on("request", (r) => {
+      if (seen || r.isNavigationRequest() || !tokenMatches(match, r.url())) return;
+      seen = r;
+      wake();
+    });
     const answer = await page.goto(url, { waitUntil: "domcontentloaded", timeout: timeoutMs }).catch((e: Error) => e);
+    if (refused) return { never: refused };
     if (answer instanceof Error) {
-      const early = await Promise.race([seen, Promise.resolve(null)]);
-      if (early) return { request: await asPageRequest(early) };
+      if (seen) return { request: await asPageRequest(seen) };
       throw new Failure("network", `Chrome could not load ${url} for site.ts's bootstrap (${String(answer.message).split("\n")[0]}).`);
     }
     const blocked = answer ? blockSignal(answer.status(), new Headers(await answer.allHeaders()), parsedBody(await answer.text().catch(() => ""))) : undefined;
-    const r = await seen;
-    if (r) return { request: await asPageRequest(r) };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    if (!seen) await Promise.race([woken, new Promise<void>((resolve) => (timer = setTimeout(resolve, timeoutMs)))]);
+    clearTimeout(timer);
+    if (refused) return { never: refused };
+    if (seen) return { request: await asPageRequest(seen) };
     if (blocked) return { blocked };
     return (await onSignInWall(site, page, url)) ? { blocked: SIGN_IN_WALL } : { none: true };
   } finally {

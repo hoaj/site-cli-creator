@@ -628,7 +628,8 @@ export class Client {
 
   /**
    * bootstrap's ctx.pageRequest: refused without bootstrapNeedsChrome (regen, install.sh, doctor and remote mode would not
-   * know this CLI skill needs Chrome) and for a page site.never forbids, before Chrome opens. A bot wall's page is a block,
+   * know this CLI skill needs Chrome) and for a page site.never forbids, before Chrome opens; a request site.never forbids
+   * that the page then sent was aborted, and is refused here. A bot wall's page is a block,
    * even from Chrome; a page that sends no matching request is a bug in site.ts or a changed site.
    */
   private async pageRequest(url: string, match: string | RegExp): Promise<PageRequest> {
@@ -645,6 +646,12 @@ export class Client {
       throw e;
     }
     const seen = await this.deps.pageRequest!(href, match);
+    if ("never" in seen) {
+      // A request the page sent (a redirect hop included) that site.never forbids: aborted in Chrome, refused as any other.
+      const e = new NeverSent(seen.never);
+      this.noteRefusal(e);
+      throw e;
+    }
     if ("request" in seen) return seen.request;
     if ("blocked" in seen) throw this.blockedFailure("site.ts", seen.blocked, true);
     throw new ContractError(`ctx.pageRequest: ${href} sent no request matching ${String(match)} within ${PAGE_REQUEST_TIMEOUT_MS / 1000} s`);

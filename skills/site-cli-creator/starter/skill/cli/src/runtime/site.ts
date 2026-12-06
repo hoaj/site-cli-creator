@@ -41,9 +41,10 @@ export type PageRequest = { url: string; headers: Record<string, string>; body?:
 export type BootstrapCtx = SiteCtx & {
   /**
    * Opens `url` (a page of the site) in a headless Chrome kept in memory and closed afterwards, and returns the first
-   * request the page sends whose URL matches `match` (a substring, or a RegExp tested against the whole URL, as
-   * login.tokenRequest): a key the page's scripts put in a request to another host (a hosted search service). Nothing
-   * is clicked or typed; it gives up after 30 s. Needs `bootstrapNeedsChrome: true` in site.ts.
+   * request the page sends, other than a page load, whose URL matches `match` (a substring, or a RegExp tested against
+   * the whole URL, as login.tokenRequest): a key the page's scripts put in a request to another host (a hosted search
+   * service). Nothing is clicked or typed; the page has 30 s to load, then the request 30 s more. A request of the page
+   * that site.never forbids is aborted and fails the bootstrap (NeverSent). Needs `bootstrapNeedsChrome: true` in site.ts.
    */
   pageRequest(url: string, match: string | RegExp): Promise<PageRequest>;
 };

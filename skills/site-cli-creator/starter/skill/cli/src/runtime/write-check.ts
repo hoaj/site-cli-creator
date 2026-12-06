@@ -9,7 +9,7 @@ import { Failure, type DriftEntry } from "./envelope";
 import { driftFingerprint, errorName, zodDiff } from "./fingerprint";
 import { stripNoise, topLevelDefinitions, type GraphqlType } from "./graphql";
 import { mediaType } from "./html";
-import { closeContext, launch, launchInMemory, profileState, runsHeadless } from "./chrome-context";
+import { closeContext, launch, launchInMemory, profileState, refuseRedirects, runsHeadless } from "./chrome-context";
 import { mountsForm } from "./login";
 import { escapeRegExp, forbiddenRequest, neverRuleLabel } from "./never";
 import type { Operation } from "./operation";
@@ -289,7 +289,8 @@ const ACTION_TIMEOUT_MS = 15_000;
  * them, so a sign-in carried over from a Capture needs no second sign-in and nothing is written.
  * On the CLI's own profile a page's refresh grant to login.refresh.from is aborted (SPEC §7, #100):
  * its refresh token is the one the CLI renews with. A trigger whose page ends on site.signInWall (auth
- * "none") without sending the write is network with `blocked: "sign-in-wall"` (SPEC §10, #217), not Drift.
+ * "none") without sending the write is network with `blocked: "sign-in-wall"` (SPEC §10, #217), not Drift. A redirect
+ * hop site.never forbids is aborted too (refuseRedirects), and warned about as the route's refusals are.
  */
 export function chromeWriteChecker(site: Site, env = process.env, fromProfile?: string): WriteChecker {
   return async (writes, reads, declaredWrites = writes, warn = () => {}) => {
@@ -351,6 +352,12 @@ async function checkOne(
   };
   await context.route("**/*", handler);
   const page = await context.newPage();
+  // A redirect hop never reaches the route: one site.never forbids is aborted here and reported as the route's are.
+  await refuseRedirects(context, page, (req) => {
+    const rule = forbiddenRequest(site, req);
+    if (rule) forbidden.set(neverRuleLabel(rule), rule.why);
+    return rule !== undefined;
+  });
   page.on("framenavigated", (frame) => {
     if (frame.parentFrame()) return;
     const at = signedOutUrl(site, frame.url(), origin);
