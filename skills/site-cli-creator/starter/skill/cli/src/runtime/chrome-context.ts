@@ -153,6 +153,12 @@ export async function refuseRedirects(context: BrowserContext, page: Page, refus
   await cdp.send("Fetch.enable", { patterns: [{ urlPattern: "*", requestStage: "Request" }] });
 }
 
+/** The site.never rule the sign-in window aborts `req` for (refuseNever): any host but a login host. */
+export function signInRefuses(site: Site, req: { method: string; url: string; body?: string }): NeverRule | undefined {
+  if (!URL.canParse(req.url) || isLoginHost(site, req.url)) return undefined;
+  return forbiddenRequest(site, req);
+}
+
 /**
  * The sign-in window's site.never guard (#222): aborts every request of `context`'s pages that site.never forbids, on
  * every host but a login host (isLoginHost), a redirect hop included (refuseRedirects on each page open now, and on each
@@ -164,8 +170,7 @@ export async function refuseRedirects(context: BrowserContext, page: Page, refus
 export async function refuseNever(site: Site, context: BrowserContext, onRefuse: (req: { method: string; url: string; body?: string }, rule: NeverRule) => void): Promise<void> {
   if (neverList(site).length === 0) return;
   const refuse: Refuse = (req) => {
-    if (!URL.canParse(req.url) || isLoginHost(site, req.url)) return false;
-    const rule = forbiddenRequest(site, req);
+    const rule = signInRefuses(site, req);
     if (rule) onRefuse(req, rule);
     return rule !== undefined;
   };

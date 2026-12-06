@@ -2,7 +2,7 @@
 // headless for the silent refresh. Under SITE_CLI_TEST=1 the headed sign-in runs headless too.
 import type { Request } from "playwright-core";
 import type { SignedIn } from "./call";
-import { closeContext, launch, launchInMemory, profileState, refuseNever } from "./chrome-context";
+import { closeContext, launch, launchInMemory, profileState, refuseNever, signInRefuses } from "./chrome-context";
 import { ContractError, Failure, note } from "./envelope";
 import { neverRuleLabel } from "./never";
 import { ensureProfileDir } from "./session";
@@ -110,10 +110,7 @@ export async function chromeLogin(site: Site, options: LoginOptions): Promise<Si
         keeping = keeping.then(() => answered);
       });
     }
-    /** A request the sign-in waits for that site.never forbids (#222): it ends the sign-in at once. */
-    let conflict: Failure | undefined;
-    let endWith: (e: Failure) => void = () => {};
-    const done = new Promise<Request | null>((resolve, reject) => {
+    const done = new Promise<Request | null>((resolve) => {
       const timer = setTimeout(() => resolve(null), timeoutMs);
       let grace: ReturnType<typeof setTimeout> | undefined;
       const finish = (v: Request | null) => {
@@ -121,14 +118,11 @@ export async function chromeLogin(site: Site, options: LoginOptions): Promise<Si
         clearTimeout(grace);
         resolve(v);
       };
-      endWith = (e) => {
-        clearTimeout(timer);
-        clearTimeout(grace);
-        reject(e);
-      };
       context.on("close", () => finish(null));
       context.on("request", async (req) => {
         if (!tokenMatches(login.tokenRequest, req.url())) return;
+        // A request site.never aborted never reached the site: it signs nothing in (#222).
+        if (signInRefuses(site, { method: req.method(), url: req.url(), body: req.postData() ?? undefined })) return;
         const headers = await req.allHeaders().catch(() => req.headers());
         if (headers.authorization) finish(req);
       });
@@ -166,8 +160,10 @@ export async function chromeLogin(site: Site, options: LoginOptions): Promise<Si
     });
     const page = context.pages()[0] ?? (await context.newPage());
     // site.never holds in the sign-in window too, on every host but a login host: a forbidden request is aborted and named
-    // once on stderr, and the sign-in goes on; one the sign-in waits for ends it at once (#222).
+    // once on stderr, and the sign-in goes on. One that looks like a request the sign-in waits for is remembered: when the
+    // sign-in then ends without a session, that conflict is why (#222).
     const warned = new Set<string>();
+    let conflict: Failure | undefined;
     await refuseNever(site, context, (req, rule) => {
       const url = URL.canParse(req.url) ? new URL(req.url) : undefined;
       const request = `${req.method} ${url ? `${url.host}${url.pathname}` : "?"}`;
@@ -176,18 +172,18 @@ export async function chromeLogin(site: Site, options: LoginOptions): Promise<Si
         : refreshGrant(site, req.method, req.url, bodyValue(req.body))
           ? "login.refresh.from's refresh grant"
           : undefined;
-      if (needs) {
-        conflict ??= new Failure("bug", `site.never forbids ${request} (${neverRuleLabel(rule)}: ${rule.why}), which ${needs} needs: narrow the never rule.`);
-        return endWith(conflict);
-      }
+      if (needs) conflict ??= new Failure("bug", `site.never forbids ${request} (${neverRuleLabel(rule)}: ${rule.why}), which ${needs} needs: narrow the never rule.`);
       if (warned.has(request)) return;
       warned.add(request);
-      (options.note ?? note)(`the sign-in window sent a request site.never forbids (${request}, ${neverRuleLabel(rule)}: ${rule.why}); it was aborted and the sign-in goes on.`);
+      (options.note ?? note)(
+        `the sign-in window sent a request site.never forbids (${request}, ${neverRuleLabel(rule)}: ${rule.why}); it was aborted and the sign-in goes on. ` +
+          "If the sign-in stalls, the host may be a sign-in provider: add it to login.hosts.",
+      );
     });
     page.goto(rebase(login.startUrl, site, env)).catch(() => {});
     if (!options.headless) options.note?.(`waiting for sign-in at ${login.startUrl} (up to ${Math.round(timeoutMs / 60_000)} min)`);
     const req = await done;
-    if (conflict) throw conflict;
+    if (!req && conflict) throw conflict;
     if (!req) return null;
     const sent = await req.allHeaders().catch(() => req.headers());
     const headers: Record<string, string> = {};

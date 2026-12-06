@@ -206,6 +206,14 @@ const server = Bun.serve({
         const hopped = () => new Promise((done) => { const t = setInterval(() => popup.hopped && (clearInterval(t), done()), 50); });
         place().then(place).then(hopped).then(() => fetch("/hop-place").catch(() => {}))
           .then(() => fetch("/graphql", { method: "POST", headers: { authorization: "Bearer tok-1", "content-type": "application/json" }, body: JSON.stringify({ operationName: "me", query: "query me { me { id } }" }) }));`);
+    // A sign-in page that first sends a request site.never forbids which only shares login.tokenRequest's text (a GraphQL
+    // mutation by name, or a REST path under the same prefix), then the request that signs in (#222, review).
+    if (url.pathname === "/shared-token-account")
+      return page(url.searchParams.get("kind") === "rest"
+        ? `fetch("/api/order/place", { method: "POST", body: "{}" }).catch(() => {})
+            .then(() => fetch("/api/me", { headers: { authorization: "Bearer tok-1" } }));`
+        : `fetch("/graphql", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ operationName: "MarkSeen", query: "mutation MarkSeen { markSeen }" }) }).catch(() => {})
+            .then(() => fetch("/graphql", { method: "POST", headers: { authorization: "Bearer tok-1", "content-type": "application/json" }, body: JSON.stringify({ operationName: "me", query: "query me { me { id } }" }) }));`);
     if (url.pathname === "/never-popup") return page(`setTimeout(() => fetch("/hop-place").catch(() => {}).then(() => (window.hopped = true)), 300);`);
     // A Save that first reads through a GET that redirects to a request site.never forbids (review).
     if (url.pathname === "/hop-orders")
@@ -368,8 +376,8 @@ describe.skipIf(skip)("Chrome", () => {
         expect(received.filter((r) => r.endsWith("/api/order/place"))).toEqual([]);
         const host = server.url.host;
         expect(notes.filter((m) => m.includes("site.never"))).toEqual([
-          `the sign-in window sent a request site.never forbids (POST ${host}/api/order/place, /api/order/place*: Placing an order); it was aborted and the sign-in goes on.`,
-          `the sign-in window sent a request site.never forbids (GET ${host}/api/order/place, /api/order/place*: Placing an order); it was aborted and the sign-in goes on.`,
+          `the sign-in window sent a request site.never forbids (POST ${host}/api/order/place, /api/order/place*: Placing an order); it was aborted and the sign-in goes on. If the sign-in stalls, the host may be a sign-in provider: add it to login.hosts.`,
+          `the sign-in window sent a request site.never forbids (GET ${host}/api/order/place, /api/order/place*: Placing an order); it was aborted and the sign-in goes on. If the sign-in stalls, the host may be a sign-in provider: add it to login.hosts.`,
         ]);
       }
     } finally {
@@ -389,7 +397,7 @@ describe.skipIf(skip)("Chrome", () => {
     expect(providerReceived.filter((r) => r.startsWith("POST"))).toEqual([`POST ${provider.url.host}/u/login/password`]);
     expect(signedIn?.headers.authorization).toBe("Bearer tok-1");
     expect(notes.filter((m) => m.includes("site.never"))).toEqual([
-      `the sign-in window sent a request site.never forbids (POST 127.0.0.1:${provider.port}/u/login/password, POST /*/password*: Changing the password); it was aborted and the sign-in goes on.`,
+      `the sign-in window sent a request site.never forbids (POST 127.0.0.1:${provider.port}/u/login/password, POST /*/password*: Changing the password); it was aborted and the sign-in goes on. If the sign-in stalls, the host may be a sign-in provider: add it to login.hosts.`,
     ]);
   }, 60_000);
 
@@ -404,15 +412,36 @@ describe.skipIf(skip)("Chrome", () => {
     expect(notes.filter((m) => m.includes("site.never")).length).toBeGreaterThan(0);
   }, 60_000);
 
-  test("a site.never rule that forbids the request login.tokenRequest names ends the sign-in at once with a Failure naming the conflict, never a stall (#222, review)", async () => {
+  test("a site.never rule that only shares login.tokenRequest's text aborts that request, warns, and the sign-in goes on (#222, review)", async () => {
+    const cases = [
+      { kind: "graphql", tokenRequest: "/graphql", never: { graphql: "MarkSeen", why: "Marking a message seen" }, aborted: `POST ${server.url.host}/graphql, GraphQL MarkSeen` },
+      { kind: "rest", tokenRequest: "/api/", never: { path: "/api/order/place*", why: "Placing an order" }, aborted: `POST ${server.url.host}/api/order/place, /api/order/place*` },
+    ];
+    for (const c of cases) {
+      const s = makeSite({ ...site(), never: [c.never] });
+      s.login!.startUrl = `${server.url.origin}/shared-token-account?kind=${c.kind}`;
+      s.login!.tokenRequest = c.tokenRequest;
+      graphqlReceived.length = 0;
+      received.length = 0;
+      const notes: string[] = [];
+      const signedIn = await chromeLogin(s, { headless: true, note: (m) => notes.push(m), env: { SITE_CLI_HOME: home.dir } });
+      expect(signedIn?.headers.authorization).toBe("Bearer tok-1");
+      expect(graphqlReceived).not.toContain("MarkSeen");
+      expect(received).not.toContain("POST /api/order/place");
+      expect(notes.filter((m) => m.includes("site.never"))).toEqual([
+        `the sign-in window sent a request site.never forbids (${c.aborted}: ${c.never.why}); it was aborted and the sign-in goes on. If the sign-in stalls, the host may be a sign-in provider: add it to login.hosts.`,
+      ]);
+    }
+  }, 60_000);
+
+  test("a site.never rule that forbids the request login.tokenRequest names: the sign-in that ends without a session fails with a Failure naming the conflict (#222, review)", async () => {
     const s = makeSite({ ...site(), never: [{ method: "POST", path: "/graphql", why: "Every GraphQL call" }] });
-    s.login!.timeoutMs = 20_000;
-    const started = Date.now();
-    const error = await chromeLogin(s, { headless: true, note: () => {}, env: { SITE_CLI_HOME: home.dir } }).then(
+    const notes: string[] = [];
+    const error = await chromeLogin(s, { headless: true, note: (m) => notes.push(m), env: { SITE_CLI_HOME: home.dir, SITE_CLI_TEST: "1", SITE_CLI_LOGIN_TIMEOUT_MS: "3000" } }).then(
       () => undefined,
       (e: unknown) => e,
     );
-    expect(Date.now() - started).toBeLessThan(15_000);
+    expect(notes.filter((m) => m.includes("site.never")).length).toBe(1);
     expect(error).toBeInstanceOf(Failure);
     expect((error as Failure).message).toBe(
       `site.never forbids POST ${server.url.host}/graphql (POST /graphql: Every GraphQL call), which login.tokenRequest needs: narrow the never rule.`,
