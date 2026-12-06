@@ -57,8 +57,9 @@ export type SignInOptions = {
 
 /**
  * A finished sign-in: the captured authorization + cookie headers, and what login.refresh.keep kept.
- * `exchanged`: a login.refresh.from exchange happened but keep kept nothing from it; that exchange
- * may have rotated the old token, so the old record is not kept either.
+ * `exchanged`: a login.refresh.from exchange happened (a 2xx answer, or a refresh grant sent) and this
+ * sign-in gives no record to trust: keep kept nothing, or a refresh grant was still unanswered (#100).
+ * That exchange may have spent the old token, so the old record is not kept either.
  */
 export type SignedIn = { headers: Record<string, string>; refresh?: Record<string, string>; exchanged?: boolean };
 

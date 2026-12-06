@@ -5,7 +5,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { z } from "zod";
 import { chromeWriteChecker } from "../src/runtime/check";
-import type { DriftEntry } from "../src/runtime/envelope";
+import { Failure, type DriftEntry } from "../src/runtime/envelope";
 import { chromeLaunchOptions, findChrome } from "../src/runtime/chrome";
 import { pageRequest } from "../src/runtime/chrome-context";
 import { chromeLogin } from "../src/runtime/login";
@@ -55,7 +55,31 @@ const server = Bun.serve({
         .then((t) => fetch("/oauth/token/introspect", { method: "POST" }).then(() => t))
         .then((t) => fetch("/graphql", { method: "POST", headers: { authorization: "Bearer " + t.access_token, "content-type": "application/json" }, body: JSON.stringify({ operationName: "me", query: "query me { me { id } }" }) }));`);
     if (url.pathname === "/oauth/token/introspect") return Response.json({ active: true });
+    // The code exchange as /account-refresh does, then a refresh grant whose answer is still out when the sign-in ends (#100).
+    if (url.pathname === "/account-slow-exchange")
+      return page(`fetch("/oauth/token", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ grant_type: "authorization_code", client_id: "c-1" }) })
+        .then((r) => r.json())
+        .then((t) => {
+          fetch("/oauth/token?slow=1", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ grant_type: "refresh_token", refresh_token: "rt-1" }) }).catch(() => {});
+          return fetch("/graphql", { method: "POST", headers: { authorization: "Bearer " + t.access_token, "content-type": "application/json" }, body: JSON.stringify({ operationName: "me", query: "query me { me { id } }" }) });
+        });`);
+    // A refresh grant the site refuses, then the API call with a token the page already held (#100).
+    if (url.pathname === "/account-refused-exchange")
+      return page(`fetch("/oauth/token?refuse=1", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ grant_type: "refresh_token", refresh_token: "rt-0" }) })
+        .then(() => fetch("/graphql", { method: "POST", headers: { authorization: "Bearer tok-1", "content-type": "application/json" }, body: JSON.stringify({ operationName: "me", query: "query me { me { id } }" }) }));`);
+    if (url.pathname === "/oauth/token" && url.searchParams.has("refuse")) return Response.json({ error: "invalid_grant" }, { status: 400 });
+    if (url.pathname === "/oauth/token" && url.searchParams.has("slow")) await Bun.sleep(8_000);
     if (url.pathname === "/oauth/token") return Response.json({ access_token: "tok-1", refresh_token: "rt-1", expires_in: 300, name: "Kim Secret" });
+    // The page renews its sign-in (a refresh grant, or ?grant= another grant) before the button appears (#100).
+    // ?onfail=<url>: a failed refresh sends the user to that sign-in page, as an OAuth SPA library does.
+    if (url.pathname === "/token-orders")
+      return page(`
+        const save = document.getElementById("save");
+        const query = new URLSearchParams(location.search);
+        save.hidden = true;
+        fetch("/oauth/token", { method: "POST", body: new URLSearchParams({ grant_type: query.get("grant") ?? "refresh_token" }) })
+          .then((r) => { if (r.ok) save.hidden = false; }).catch(() => { if (query.get("onfail")) location.assign(query.get("onfail")); });
+        save.onclick = () => fetch("/api/orders/5", { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "New" }) }).catch(() => {});`);
     if (url.pathname === "/orders")
       return page(`
         document.getElementById("save").onclick = async () => {
@@ -217,6 +241,32 @@ describe.skipIf(skip)("Chrome", () => {
     expect(signedIn?.refresh).toEqual({ token: "rt-1" });
   }, 60_000);
 
+  /** login.refresh as a site whose sign-in trades for a refresh token configures it: keep picks the token from the answer. */
+  const keepToken = {
+    from: "/oauth/token",
+    keep: ({ response }: { response: unknown }): Record<string, string> => {
+      const token = (response as any)?.refresh_token;
+      return token ? { token: String(token) } : {};
+    },
+    renew: async () => null,
+  };
+
+  test("a sign-in whose refresh grant to login.refresh.from is still unanswered when it ends keeps no record (#100)", async () => {
+    const s = site();
+    s.login!.startUrl = `${server.url.origin}/account-slow-exchange`;
+    s.login!.refresh = keepToken;
+    const signedIn = await chromeLogin(s, { headless: true, env: { SITE_CLI_HOME: home.dir } });
+    expect(signedIn).toEqual({ headers: { authorization: "Bearer tok-1", cookie: "sid=abc" }, exchanged: true });
+  }, 60_000);
+
+  test("a refresh grant to login.refresh.from answered with an error counts as an exchange: the old record is not kept (#100)", async () => {
+    const s = site();
+    s.login!.startUrl = `${server.url.origin}/account-refused-exchange`;
+    s.login!.refresh = keepToken;
+    const signedIn = await chromeLogin(s, { headless: true, env: { SITE_CLI_HOME: home.dir } });
+    expect(signedIn).toEqual({ headers: { authorization: "Bearer tok-1", cookie: "sid=abc" }, exchanged: true });
+  }, 60_000);
+
   test("login --from-profile writes no cookie into the CLI's own profile: nothing but session.json (review)", async () => {
     const source = tempHome();
     const fresh = tempHome();
@@ -376,6 +426,66 @@ describe.skipIf(skip)("Chrome", () => {
     expect(received).not.toContain("POST /api/session/post-login");
     expect(received.filter((r) => r.startsWith("PATCH") || r === "POST /api/track")).toEqual([]);
   }, 90_000);
+
+  test("check --writes aborts the page's refresh grant on the CLI's own profile although readOnlyRequests lists it, and ends as session; a code exchange passes, and a seeded check lets it through (#100)", async () => {
+    const env = { SITE_CLI_HOME: home.dir };
+    const login = { startUrl: `${server.url.origin}/account`, hosts: [loginHost.url.host], tokenRequest: "/api/token", refresh: { from: "/oauth/token", keep: () => ({}), renew: async () => null } };
+    const s = makeSite({ origin: server.url.origin, auth: "login", needsChrome: true, login, readOnlyRequests: ["/oauth/token"] });
+    const on = (path: string) =>
+      rename(async (p) => {
+        await p.goto(path);
+        await p.click("#save", { timeout: 3_000 });
+      });
+    received.length = 0;
+    const refused = await chromeWriteChecker(s, env)([on("/token-orders")], []).catch((e) => e);
+    expect(refused).toBeInstanceOf(Failure);
+    expect(refused.kind).toBe("session");
+    expect(refused.message).toContain("login.refresh.from");
+    expect(refused.message).toContain("--from-profile");
+    expect(received).not.toContain("POST /oauth/token");
+
+    // Another grant (a code exchange) starts a new token family: it passes, and the write is checked.
+    received.length = 0;
+    expect((await chromeWriteChecker(s, env)([on("/token-orders?grant=authorization_code")], [])).get("PATCH /api/orders/:orderId")).toBeNull();
+    expect(received).toContain("POST /oauth/token");
+
+    // A trigger that fails with no refresh grant refused is trigger Drift, as ever.
+    const missing = rename(async (p) => {
+      await p.goto("/orders");
+      await p.click("#missing", { timeout: 1_000 });
+    });
+    expect(((await chromeWriteChecker(s, env)([missing], [])).get(missing.name) as DriftEntry).diff[0]!.code).toBe("TimeoutError");
+
+    // Seeded from another profile (login --from-profile), the CLI's record is a family of its own: the refresh passes.
+    const source = tempHome();
+    try {
+      received.length = 0;
+      expect((await chromeWriteChecker(s, env, source.dir)([on("/token-orders")], [])).get("PATCH /api/orders/:orderId")).toBeNull();
+      expect(received).toContain("POST /oauth/token");
+    } finally {
+      source.cleanup();
+    }
+    expect(received.filter((r) => r.startsWith("PATCH"))).toEqual([]);
+  }, 120_000);
+
+  test("check --writes whose aborted refresh grant sends the page to a sign-in page (a login host or login.paths) still names login --from-profile (#100)", async () => {
+    const env = { SITE_CLI_HOME: home.dir };
+    const login = { startUrl: `${server.url.origin}/account`, hosts: [loginHost.url.host], paths: ["/login"], tokenRequest: "/api/token", refresh: { from: "/oauth/token", keep: () => ({}), renew: async () => null } };
+    const s = makeSite({ origin: server.url.origin, auth: "login", needsChrome: true, login });
+    for (const onfail of [`${loginHost.url.origin}/login`, "/login"]) {
+      const trigger = rename(async (p) => {
+        await p.goto(`/token-orders?onfail=${encodeURIComponent(onfail)}`);
+        await p.click("#save", { timeout: 3_000 });
+      });
+      received.length = 0;
+      const refused = await chromeWriteChecker(s, env)([trigger], []).catch((e) => e);
+      expect(refused).toBeInstanceOf(Failure);
+      expect(refused.kind).toBe("session");
+      expect(refused.message).toContain("login.refresh.from");
+      expect(refused.message).toContain("--from-profile");
+      expect(received).not.toContain("POST /oauth/token");
+    }
+  }, 120_000);
 
   test("check --writes aborts and reports a trigger's request site.never forbids, although readOnlyRequests and a query would let it through (#101)", async () => {
     received.length = 0;

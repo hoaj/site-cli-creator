@@ -14,7 +14,7 @@ import { mountsForm } from "./login";
 import { escapeRegExp, forbiddenRequest, neverRuleLabel } from "./never";
 import type { Operation } from "./operation";
 import { ensureProfileDir } from "./session";
-import { effectiveOrigin, isLoginHost, signedOutSelector, signedOutUrl, tokenMatches, type NeverRule, type Site } from "./site";
+import { effectiveOrigin, isLoginHost, refreshGrant, signedOutSelector, signedOutUrl, tokenMatches, type NeverRule, type Site } from "./site";
 
 /**
  * Checks write Operations; returns one entry per Operation, null when its request still matches.
@@ -287,6 +287,8 @@ const ACTION_TIMEOUT_MS = 15_000;
  * (the profile `login --from-profile` used, Client.fromProfile()) a context with no profile on disk
  * holding that profile's cookies and the origin's localStorage, as the CLI's own profile would hold
  * them, so a sign-in carried over from a Capture needs no second sign-in and nothing is written.
+ * On the CLI's own profile a page's refresh grant to login.refresh.from is aborted (SPEC §7, #100):
+ * its refresh token is the one the CLI renews with.
  */
 export function chromeWriteChecker(site: Site, env = process.env, fromProfile?: string): WriteChecker {
   return async (writes, reads, declaredWrites = writes, warn = () => {}) => {
@@ -301,7 +303,7 @@ export function chromeWriteChecker(site: Site, env = process.env, fromProfile?: 
       context.setDefaultTimeout(ACTION_TIMEOUT_MS);
       const origin = effectiveOrigin(site, env);
       const signIn = seeded ? `the sign-in carried over from ${fromProfile}` : "the CLI's Chrome profile";
-      for (const op of writes) out.set(op.name, await checkOne(site, context, op, declaredWrites, reads, origin, signIn, warn));
+      for (const op of writes) out.set(op.name, await checkOne(site, context, op, declaredWrites, reads, origin, signIn, warn, !seeded));
     } finally {
       if (context) await closeContext(context);
       if (temp) rmSync(temp, { recursive: true, force: true });
@@ -319,9 +321,12 @@ async function checkOne(
   origin: string,
   signIn: string,
   warn: (message: string) => void,
+  guardsRefresh: boolean,
 ): Promise<DriftEntry | null> {
   let captured: Captured | undefined;
   let signedOut = false;
+  /** Whether a refresh grant this trigger's page sent was aborted on the CLI's own profile. */
+  let refreshRefused = false;
   /** Whether the top frame is on a login.paths page now: a later navigation off it clears this (a pass-through is not signed out). */
   let onLoginPath = false;
   /** Labels of the site.never rules this trigger's requests broke, each reported once. */
@@ -334,6 +339,11 @@ async function checkOne(
     const { verdict, rule } = triggerDecision(site, op, writes, reads, origin, c);
     if (verdict === "target") captured ??= c;
     if (rule) forbidden.set(neverRuleLabel(rule), rule.why);
+    // On the CLI's own profile the page's refresh token is the CLI's (SPEC §7, #100): no refresh grant leaves, whatever rule would pass it.
+    if (guardsRefresh && verdict !== "target" && verdict !== "never" && refreshGrant(site, c.method, c.url.href, c.body)) {
+      refreshRefused = true;
+      return route.abort();
+    }
     return verdict === "pass" ? route.continue() : route.abort();
   };
   await context.route("**/*", handler);
@@ -360,6 +370,13 @@ async function checkOne(
   await context.unroute("**/*", handler);
   for (const [label, why] of forbidden) {
     warn(`${op.name}'s trigger sent a request site.never forbids (${label}: ${why}); it was aborted. Change the trigger so it stops before that request.`);
+  }
+  // Before the signed-out message: a page whose refresh was aborted often goes to its sign-in page next, and only this one names the way out.
+  if (!captured && refreshRefused) {
+    throw new Failure(
+      "session",
+      `The CLI's Chrome profile needed to renew its sign-in to ${site.origin} (a refresh grant to login.refresh.from), which check --writes never lets a page send from that profile: its refresh token is the one the CLI renews with. So ${op.name} could not be checked. A fresh \`login\` helps when the page keeps its access token; if it renews on every load, sign in with \`login --from-profile <the Capture's profile>\` and check again.`,
+    );
   }
   if (!captured && (signedOut || onLoginPath)) {
     throw new Failure("session", `${signIn[0]!.toUpperCase()}${signIn.slice(1)} is signed out of ${site.origin}, so ${op.name} could not be checked.`);
