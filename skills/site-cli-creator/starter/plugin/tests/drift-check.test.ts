@@ -398,3 +398,26 @@ test("main: a sign-in wall seen on every run for a day is filed once as a check:
     err.mockRestore();
   }
 });
+
+test("main: a walls file that does not parse starts a new row instead of failing every later run; --dry-run never writes it (review)", () => {
+  const root = pluginRoot("main-wall-broken", "none");
+  const dir = join(tmp, "walls-broken");
+  const walls = join(dir, "walls.json");
+  const err = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const exec: Exec = (cmd) => {
+      if (cmd[0] === "bash") return { code: 0, stdout: "", stderr: "" };
+      return { code: 5, stdout: JSON.stringify({ error: { kind: "network", message: "m", blocked: "sign-in-wall" } }), stderr: "" };
+    };
+    const args = ["--root", root, "--repo", "acme/shop-plugin", "--walls", walls];
+    mkdirSync(dir, { recursive: true });
+    // A run cancelled while writing it leaves it truncated.
+    writeFileSync(walls, '{"shop:shop":"2026-');
+    expect(main([...args, "--dry-run"], exec, {})).toBe(0);
+    expect(readFileSync(walls, "utf8")).toBe('{"shop:shop":"2026-');
+    expect(main(args, exec, {})).toBe(0);
+    expect(Date.now() - Date.parse(JSON.parse(readFileSync(walls, "utf8"))["shop:shop"])).toBeLessThan(60_000);
+  } finally {
+    err.mockRestore();
+  }
+});

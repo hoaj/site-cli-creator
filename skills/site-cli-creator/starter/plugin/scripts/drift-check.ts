@@ -12,7 +12,7 @@
 //   exit 1/2 (error)  "check: <plugin>:<skill>: the daily check failed (<kind>)", label bug
 //   exit 4 (session)  "ci-session: <plugin>:<skill>: …", label ci-session: the CI session expired
 //   exit 5 (network)  reported in the run's summary only; a sign-in wall (blocked "sign-in-wall") too, until it
-//                     has been seen on every run for a day (--walls keeps since when): then
+//                     has been seen on every run for a day (--walls keeps since when; --dry-run leaves it as it was): then
 //                     "check: <plugin>:<skill>: the daily check failed (sign-in-wall)", label bug
 //
 // A skill whose site.ts says `dailyCheck: false` (the maintainer's answer when add-skill asked) is left out.
@@ -373,12 +373,21 @@ export function fileIssues(plans: IssuePlan[], repo: string, exec: Exec, dryRun:
   return numbers;
 }
 
+/** The --walls file, or none when it is missing or does not parse (a run cancelled while writing it): a new row starts. */
+function readWalls(file: string): Record<string, string> {
+  try {
+    const walls: unknown = JSON.parse(readFileSync(file, "utf8"));
+    if (walls && typeof walls === "object" && !Array.isArray(walls)) return walls as Record<string, string>;
+  } catch {}
+  return {};
+}
+
 export function main(argv: string[], exec: Exec = realExec, env: Record<string, string | undefined> = process.env): number {
   const root = flag(argv, "--root") ?? ".";
   const repo = flag(argv, "--repo") ?? env.GITHUB_REPOSITORY ?? "__REPO__";
   const runUrl = flag(argv, "--run-url");
   const wallsFile = flag(argv, "--walls");
-  const walls: Record<string, string> = wallsFile && existsSync(wallsFile) ? JSON.parse(readFileSync(wallsFile, "utf8")) : {};
+  const walls = wallsFile ? readWalls(wallsFile) : {};
   const dryRun = argv.includes("--dry-run");
   const secrets: Record<string, string> = {};
   for (const [k, v] of Object.entries(env)) if ((k.startsWith("SESSION_") || k.startsWith("ACCOUNT_")) && v) secrets[k] = v;
@@ -401,7 +410,7 @@ export function main(argv: string[], exec: Exec = realExec, env: Record<string, 
       o = { result: "error", detail: `check could not run: ${(e as Error).message}`.slice(0, 300), drifts: [], kind: "crash" };
     }
     o = lastingWall(s, o, walls);
-    if (wallsFile) {
+    if (wallsFile && !dryRun) {
       mkdirSync(dirname(wallsFile), { recursive: true });
       writeFileSync(wallsFile, JSON.stringify(walls));
     }
