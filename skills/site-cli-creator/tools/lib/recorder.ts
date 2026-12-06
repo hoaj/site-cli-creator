@@ -182,7 +182,10 @@ export class CaptureRecorder {
   /** The user clicked, typed or submitted in the current page since it loaded. */
   private gesture = false;
   private seq = 0;
-  private readonly ops = new Map<string, { first: number; shape: OperationShape }>();
+  /** Each Operation's shape, and the URL of its first call as sent (memory only). */
+  private readonly ops = new Map<string, { first: number; shape: OperationShape; url: string }>();
+  /** The URL each Operation operations() returned was first sent to: memory only, never in a shape (sentUrl). */
+  private readonly sentUrls = new WeakMap<OperationShape, string>();
   /** Hosts this Capture's tabs loaded a page from (host names only). */
   private readonly pageHosts = new Set<string>();
   /** Values seen in bodies, variables and query strings, as sent. Memory only. */
@@ -576,7 +579,7 @@ export class CaptureRecorder {
           },
         ];
       }
-      this.add(call.key, planned.seq, shape);
+      this.add(call.key, planned.seq, shape, planned.url);
     }
   }
 
@@ -584,14 +587,19 @@ export class CaptureRecorder {
     this.linked.addPage(html, url, (to) => this.inScope(to));
   }
 
-  private add(key: string, seq: number, shape: OperationShape) {
+  private add(key: string, seq: number, shape: OperationShape, url: string) {
     const existing = this.ops.get(key);
     if (!existing) {
-      this.ops.set(key, { first: seq, shape });
+      this.ops.set(key, { first: seq, shape, url });
       return;
     }
-    existing.first = Math.min(existing.first, seq);
+    if (seq < existing.first) Object.assign(existing, { first: seq, url });
     existing.shape = mergeOperation(existing.shape, shape);
+  }
+
+  /** The URL an Operation operations() returned was first sent to, as sent (port, query, ids). For comparing only: never write it. */
+  sentUrl(op: OperationShape): string | undefined {
+    return this.sentUrls.get(op);
   }
 
   /**
@@ -678,8 +686,8 @@ export class CaptureRecorder {
 
   /** Operations in the order the frontend first called them, with value-like path segments redacted. */
   operations(): OperationShape[] {
-    const merged = new Map<string, { first: number; shape: OperationShape }>();
-    for (const [key, { first, shape }] of this.ops) {
+    const merged = new Map<string, { first: number; shape: OperationShape; url: string }>();
+    for (const [key, { first, shape, url }] of this.ops) {
       let k = key;
       let s = shape;
       if (shape.pages) s = { ...s, pages: [...new Set(shape.pages.map((p) => this.redactValues(p, true)))] };
@@ -691,9 +699,11 @@ export class CaptureRecorder {
         }
       }
       const existing = merged.get(k);
-      if (!existing) merged.set(k, { first, shape: s });
-      else merged.set(k, { first: Math.min(existing.first, first), shape: mergeOperation(existing.shape, s) });
+      if (!existing) merged.set(k, { first, shape: s, url });
+      else merged.set(k, { ...(first < existing.first ? { first, url } : existing), shape: mergeOperation(existing.shape, s) });
     }
-    return [...merged.values()].sort((a, b) => a.first - b.first).map((o) => o.shape);
+    const sorted = [...merged.values()].sort((a, b) => a.first - b.first);
+    for (const o of sorted) this.sentUrls.set(o.shape, o.url);
+    return sorted.map((o) => o.shape);
   }
 }

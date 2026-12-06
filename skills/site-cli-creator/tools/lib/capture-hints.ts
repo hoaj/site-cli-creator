@@ -26,6 +26,8 @@ export type CaptureFacts = {
   explore: boolean;
   /** site.ts login.tokenRequest, for a login skill. */
   tokenRequest?: string | RegExp;
+  /** The URL an Operation was first sent to, as sent (CaptureRecorder.sentUrl): compared with tokenRequest, never printed. */
+  sentUrl?: (op: OperationShape) => string | undefined;
 };
 
 /**
@@ -79,8 +81,10 @@ export function captureHints(c: CaptureFacts): string[] {
     );
   }
   if (c.slugs) hints.push(c.slugs);
+  // Compared with the URL login sees (port, query and ids as sent); without it there is nothing to compare, so no hint.
   const first = c.tokenRequest === undefined ? undefined : firstAuthorized(c);
-  if (first && !tokenMatches(c.tokenRequest!, `https://${first.host}${first.path}`)) {
+  const sent = first && c.sentUrl?.(first);
+  if (first && sent && !tokenMatches(c.tokenRequest!, sent)) {
     const named = first.kind === "graphql" ? `${first.host}${first.path} (GraphQL ${first.operation})` : `${first.method} ${first.host}${first.path}`;
     hints.push(
       `site.ts login.tokenRequest (${String(c.tokenRequest)}) does not match ${named}, the first request this Capture saw carry an authorization header. login waits for the first request tokenRequest matches: one the page sends only after its data loads never comes when that data call fails, so login cannot save a session during an auth Drift. If the start page sends ${named} on every load, point tokenRequest at it (reference/add-skill.md step 4).`,

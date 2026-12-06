@@ -595,10 +595,13 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
     assertNoValues(r.everything);
     expect(hint(r)).toHaveLength(1);
     expect(hint(r)[0]).toContain("GET 127.0.0.1/api/customers/:id/profile");
-    site("/api/customers/");
-    const again = await capture(skill, ["--script", join(work, "loaded.ts")]);
-    expect(again.code, again.stderr).toBe(0);
-    expect(hint(again)).toEqual([]);
+    // Compared with the URL as sent, port and query too (review).
+    for (const token of ["/api/customers/", `:${server.port}/api/customers/`, "/profile?email="]) {
+      site(token);
+      const again = await capture(skill, ["--script", join(work, "loaded.ts")]);
+      expect(again.code, again.stderr).toBe(0);
+      expect(hint(again)).toEqual([]);
+    }
   }, 120_000);
 
   test("--write: writes the page fires while loading, a persisted mutation and a write to another host are aborted; the user's click goes through", async () => {

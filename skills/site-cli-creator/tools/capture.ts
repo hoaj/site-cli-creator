@@ -695,6 +695,7 @@ await runTool(async () => {
     sockets,
     explore,
     tokenRequest: options.tokenRequest,
+    sentUrl: (op) => recorder.sentUrl(op),
   });
   return {
     task,
