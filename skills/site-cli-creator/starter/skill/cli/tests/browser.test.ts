@@ -83,9 +83,10 @@ const server = Bun.serve({
           fetch("/oauth/token?slow=1", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ grant_type: "refresh_token", refresh_token: "rt-1" }) }).catch(() => {});
           return fetch("/graphql", { method: "POST", headers: { authorization: "Bearer " + t.access_token, "content-type": "application/json" }, body: JSON.stringify({ operationName: "me", query: "query me { me { id } }" }) });
         });`);
-    // A refresh grant the site refuses, then the API call with a token the page already held (#100).
+    // A refresh grant the site refuses (or site.never aborts), then the API call with a token the page already held (#100, #222).
     if (url.pathname === "/account-refused-exchange")
       return page(`fetch("/oauth/token?refuse=1", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ grant_type: "refresh_token", refresh_token: "rt-0" }) })
+        .catch(() => {})
         .then(() => fetch("/graphql", { method: "POST", headers: { authorization: "Bearer tok-1", "content-type": "application/json" }, body: JSON.stringify({ operationName: "me", query: "query me { me { id } }" }) }));`);
     if (url.pathname === "/oauth/token" && url.searchParams.has("refuse")) return Response.json({ error: "invalid_grant" }, { status: 400 });
     if (url.pathname === "/oauth/token" && url.searchParams.has("slow")) await Bun.sleep(8_000);
@@ -214,6 +215,12 @@ const server = Bun.serve({
             .then(() => fetch("/api/me", { headers: { authorization: "Bearer tok-1" } }));`
         : `fetch("/graphql", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ operationName: "MarkSeen", query: "mutation MarkSeen { markSeen }" }) }).catch(() => {})
             .then(() => fetch("/graphql", { method: "POST", headers: { authorization: "Bearer tok-1", "content-type": "application/json" }, body: JSON.stringify({ operationName: "me", query: "query me { me { id } }" }) }));`);
+    // A sign-in page that only sends a request site.never forbids which shares login.tokenRequest's text but carries no
+    // authorization header, so it could never have signed in, and then stops: the sign-in ends without a session (#222, review).
+    if (url.pathname === "/shared-token-only")
+      return page(url.searchParams.get("kind") === "rest"
+        ? `fetch("/api/order/place", { method: "POST", body: "{}" }).catch(() => {});`
+        : `fetch("/graphql", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ operationName: "MarkSeen", query: "mutation MarkSeen { markSeen }" }) }).catch(() => {});`);
     if (url.pathname === "/never-popup") return page(`setTimeout(() => fetch("/hop-place").catch(() => {}).then(() => (window.hopped = true)), 300);`);
     // A Save that first reads through a GET that redirects to a request site.never forbids (review).
     if (url.pathname === "/hop-orders")
@@ -446,6 +453,32 @@ describe.skipIf(skip)("Chrome", () => {
     expect((error as Failure).message).toBe(
       `site.never forbids POST ${server.url.host}/graphql (POST /graphql: Every GraphQL call), which login.tokenRequest needs: narrow the never rule.`,
     );
+  }, 60_000);
+
+  test("a site.never rule that forbids a request which only shares login.tokenRequest's text and carries no authorization header: a sign-in that ends without a session returns null, not the conflict (#222, review)", async () => {
+    const cases = [
+      { kind: "graphql", tokenRequest: "/graphql", never: { graphql: "MarkSeen", why: "Marking a message seen" } },
+      { kind: "rest", tokenRequest: "/api/", never: { path: "/api/order/place*", why: "Placing an order" } },
+    ];
+    for (const c of cases) {
+      const s = makeSite({ ...site(), never: [c.never] });
+      s.login!.startUrl = `${server.url.origin}/shared-token-only?kind=${c.kind}`;
+      s.login!.tokenRequest = c.tokenRequest;
+      const notes: string[] = [];
+      const signedIn = await chromeLogin(s, { headless: true, note: (m) => notes.push(m), env: { SITE_CLI_HOME: home.dir, SITE_CLI_TEST: "1", SITE_CLI_LOGIN_TIMEOUT_MS: "3000" } });
+      expect([c.kind, signedIn]).toEqual([c.kind, null]);
+      expect(notes.filter((m) => m.includes("site.never"))).toHaveLength(1);
+    }
+  }, 60_000);
+
+  test("a refresh grant site.never aborts in the sign-in window is no exchange: the sign-in returns no exchanged flag (#222, review)", async () => {
+    const s = makeSite({ ...site(), never: [{ method: "POST", path: "/oauth/token", why: "Renewing the token" }] });
+    s.login!.startUrl = `${server.url.origin}/account-refused-exchange`;
+    s.login!.refresh = keepToken;
+    received.length = 0;
+    const signedIn = await chromeLogin(s, { headless: true, note: () => {}, env: { SITE_CLI_HOME: home.dir } });
+    expect(received).not.toContain("POST /oauth/token");
+    expect(signedIn).toEqual({ headers: { authorization: "Bearer tok-1", cookie: "sid=abc" } });
   }, 60_000);
 
   test("headless refresh that lands on a login host returns null (logged out)", async () => {
