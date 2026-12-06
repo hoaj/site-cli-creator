@@ -2,7 +2,7 @@ import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkSkill, classify, discover, fileIssues, fixedIn, isolatedEnv, KILLED, main, planIssues, secretName, sessionText, TIMED_OUT, type Exec, type Result, type Skill } from "../scripts/drift-check";
+import { checkSkill, classify, discover, fileIssues, fixedIn, isolatedEnv, KILLED, lastingWall, main, planIssues, secretName, sessionText, TIMED_OUT, type Exec, type Result, type Skill } from "../scripts/drift-check";
 
 const tmp = mkdtempSync(join(tmpdir(), "drift-check-"));
 afterAll(() => rmSync(tmp, { recursive: true, force: true }));
@@ -52,8 +52,8 @@ describe("classify", () => {
   test("a check killed by a signal is a crash; a site that blocks the runner is an error to file; a Drift entry with no Fingerprint is counted (review 2)", () => {
     expect(classify(KILLED, "")).toMatchObject({ result: "error", kind: "crash" });
     expect(classify(5, JSON.stringify({ error: { kind: "network", message: "m", blocked: "challenge page" } }))).toMatchObject({ result: "error", kind: "blocked" });
-    // a signed-out site's sign-in wall passes with time: a day the site did not answer, never a reason to turn the check off
-    expect(classify(5, JSON.stringify({ error: { kind: "network", message: "m", blocked: "sign-in-wall" } }))).toMatchObject({ result: "network", kind: "network" });
+    // a signed-out site's sign-in wall passes with time: a day the site did not answer, never a reason to turn the check off (until it lasts, #218)
+    expect(classify(5, JSON.stringify({ error: { kind: "network", message: "m", blocked: "sign-in-wall" } }))).toMatchObject({ result: "network", kind: "sign-in-wall" });
     const mixed = classify(3, JSON.stringify({ error: { kind: "drift", drifts: [{ operation: "a", fingerprint: FP, diff: [] }, { operation: "b", fingerprint: "", diff: [] }] } }));
     expect(mixed).toMatchObject({ result: "drift", unfiled: 1 });
     expect(mixed.drifts.map((d) => d.fingerprint)).toEqual([FP]);
@@ -154,6 +154,18 @@ describe("planIssues", () => {
     const [p] = planIssues(SKILL, classify(5, JSON.stringify({ error: { kind: "network", blocked: "challenge page" } })), [], undefined, [], "acme/shop-plugin");
     expect(p).toMatchObject({ title: "check: shop:shop: the daily check failed (blocked)", labels: ["bug"] });
     expect(p!.body).toContain("dailyCheck: false");
+  });
+
+  test("a sign-in wall that lasted: a check: issue that says the site may now want a sign-in, not to turn the check off (#218)", () => {
+    const wall = classify(5, JSON.stringify({ error: { kind: "network", blocked: "sign-in-wall" } }));
+    const now = Date.parse("2026-11-17T05:20:00Z");
+    expect(lastingWall(SKILL, wall, { "shop:shop": "2026-11-16T12:00:00Z" }, now)).toBe(wall);
+    const lasting = lastingWall(SKILL, wall, { "shop:shop": "2026-11-16T05:30:00Z" }, now);
+    const [p] = planIssues(SKILL, lasting, [], undefined, [], "acme/shop-plugin");
+    expect(p).toMatchObject({ title: "check: shop:shop: the daily check failed (sign-in-wall)", labels: ["bug"] });
+    expect(p!.body).toContain("sign-in page on every run since 2026-11-16T05:30:00Z");
+    expect(p!.body).toContain("`blocked:sign-in-wall`");
+    expect(p!.body).not.toContain("dailyCheck: false");
   });
 
   test("a secret the workflow does not pass, or one with no session in it, is said in the issue itself", () => {
@@ -335,6 +347,53 @@ test("main: every gh call has a time limit, and a gh call its limit killed turns
     for (const g of gh) expect(g.timeoutMs).toBe(60_000);
     expect(readFileSync(summary, "utf8")).toContain("(issue not filed: see the run log)");
     expect(err.mock.calls.flat().join("\n")).toContain("gh issue create timed out");
+  } finally {
+    err.mockRestore();
+  }
+});
+
+test("main: a sign-in wall seen on every run for a day is filed once as a check: issue; a shorter row, or one a run got past, is not (#218)", () => {
+  const root = pluginRoot("main-wall", "none");
+  const walls = join(tmp, "walls", "walls.json");
+  const err = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const wall = { code: 5, stdout: JSON.stringify({ error: { kind: "network", message: "m", blocked: "sign-in-wall" } }), stderr: "" };
+    let answer = wall;
+    const created: string[][] = [];
+    const exec: Exec = (cmd) => {
+      if (cmd[0] === "bash") return { code: 0, stdout: "", stderr: "" };
+      if (cmd[0] === "gh" && cmd[2] === "list") return { code: 0, stdout: "[]", stderr: "" };
+      if (cmd[0] === "gh") {
+        created.push(cmd);
+        return { code: 0, stdout: "https://github.com/acme/shop-plugin/issues/9\n", stderr: "" };
+      }
+      return answer;
+    };
+    const args = ["--root", root, "--repo", "acme/shop-plugin", "--walls", walls];
+    const hoursAgo = (h: number) => new Date(Date.now() - h * 3600_000).toISOString();
+    const plant = (since: string) => (mkdirSync(join(tmp, "walls"), { recursive: true }), writeFileSync(walls, JSON.stringify({ "shop:shop": since })));
+    const titles = () => created.map((c) => c[c.indexOf("--title") + 1]);
+    // Walled on every run since yesterday's: the site now wants a sign-in for the content, which no later day makes up for.
+    plant(hoursAgo(23));
+    const summary = join(tmp, "summary-wall.md");
+    expect(main(args, exec, { GITHUB_STEP_SUMMARY: summary })).toBe(0);
+    expect(titles()).toEqual(["check: shop:shop: the daily check failed (sign-in-wall)"]);
+    expect(created[0]).toContain("bug");
+    expect(readFileSync(summary, "utf8")).toContain("| shop | 1.2.3 | error |");
+    // Walled since a few hours ago only (a manual run): still a day the site did not answer.
+    created.length = 0;
+    plant(hoursAgo(3));
+    expect(main(args, exec, {})).toBe(0);
+    expect(created).toEqual([]);
+    // A run that gets past the wall ends the row.
+    answer = { code: 0, stdout: '{"ok":true,"operations":[]}', stderr: "" };
+    expect(main(args, exec, {})).toBe(0);
+    expect(JSON.parse(readFileSync(walls, "utf8"))).toEqual({});
+    // The first walled run after it files nothing and starts a new row from now.
+    answer = wall;
+    expect(main(args, exec, {})).toBe(0);
+    expect(created).toEqual([]);
+    expect(Date.now() - Date.parse(JSON.parse(readFileSync(walls, "utf8"))["shop:shop"])).toBeLessThan(60_000);
   } finally {
     err.mockRestore();
   }

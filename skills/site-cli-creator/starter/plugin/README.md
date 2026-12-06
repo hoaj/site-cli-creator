@@ -93,6 +93,8 @@ To check whether the site changed or the problem is on your side, ask your agent
 #@standalone
 #@standalone A CI login with several accounts is checked for the one in the secret `ACCOUNT_<PLUGIN>_<SKILL>` (an id as `--account` takes it); without it, `check` stops at the account choice and the run opens a `check: … (input)` issue.
 #@standalone
+#@standalone A site that shows signed-out visitors its sign-in page now and then (`signInWall` in `site.ts`) is only in the run's summary on such a day; when the check has seen that page on every run for a day, it opens a `check: … (sign-in-wall)` issue: the site may now want a sign-in for that content.
+#@standalone
 #@standalone A run that could not check a skill at all (no released binary to install, a crash) is red, so GitHub tells you. GitHub turns a scheduled workflow off after 60 days with no activity in the repo; turn it back on with `gh workflow enable drift-check.yml --repo __REPO__`.
 #@shared Changes are made with the site-cli-creator generator (`add-skill`, `add-task`, `fix`), with `__PLUGIN_DIR__` as the plugin root and `__REPO__` as its repo. Every change to what is released bumps the version (`cd __PLUGIN_DIR__ && bun run bump <patch|minor|major>`); merging it to `main` builds and publishes the release `__PREFIX__vX.Y.Z` (`.github/workflows/__PREFIX__release.yml`). CI for the plugin is `.github/workflows/__PREFIX__ci.yml`; both run only when `__PLUGIN_DIR__/` changes.
 #@shared
