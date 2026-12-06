@@ -1,7 +1,7 @@
 // The MCP surface's tools, built from the App: local mode (runtime/mcp.ts over stdio) and remote mode
 // (runtime/remote.ts over HTTP) serve the same list. Also the Setup page's check of an uploaded Session.
 import { z } from "zod";
-import { Client, type Deps } from "./call";
+import { Client, type ClientOptions, type Deps } from "./call";
 import { check, findOperation } from "./check";
 import { doctor, isCompiled } from "./doctor";
 import { Failure } from "./envelope";
@@ -13,7 +13,7 @@ import { outputJsonSchema } from "./output";
 import type { Session } from "./session";
 import type { SessionCheck } from "./setup";
 import type { Site } from "./site";
-import { assertOutputSchemas, Checked, defaultDeps, failed, ok, runTask, signedIn, type App } from "./task";
+import { afterWrite, assertOutputSchemas, Checked, defaultDeps, failed, ok, runTask, signedIn, type App } from "./task";
 
 const CHECK_SUMMARY = "Call every read Operation live and validate it against its Contract, to tell whether the site changed";
 
@@ -91,19 +91,25 @@ export function mcpTools(app: App, options: McpOptions = {}): { info: ServerInfo
   const deps: Deps = options.remote ? { ...defaultDeps(app), login: async () => null } : defaultDeps(app);
   const signIn = signInTool(site, deps, options.loginWaitMs ?? 20_000);
 
-  /** `commandName`: the command as a bug key names it, when that is not the tool's own name. */
-  const tool = ({ run, commandName, outputSchema, ...listed }: Omit<McpTool, "call"> & { commandName?: string; run: (args: any) => Promise<unknown> }): McpTool => ({
+  /**
+   * `commandName`: the command as a bug key names it, when that is not the tool's own name. `run` makes its Client with
+   * `client`, so the result says whether the site answered it (`answered`).
+   */
+  const tool = ({ run, commandName, outputSchema, ...listed }: Omit<McpTool, "call"> & { commandName?: string; run: (args: any, client: (options?: ClientOptions) => Client) => Promise<unknown> }): McpTool => ({
     ...listed,
     ...(outputSchema && { outputSchema }),
     async call(raw) {
+      let made: Client | undefined;
+      const client = (options?: ClientOptions) => (made = new Client(site, deps, options));
+      const answered = () => (made?.answered ? { answered: true } : {});
       try {
         const r = listed.schema.safeParse(raw);
         if (!r.success) throw input(r.error.issues.map((i) => `${i.path.join(".") || "arguments"}: ${i.message}`).join("; "));
-        const out = await run(r.data);
+        const out = await run(r.data, client);
         // Only a result that passed `output` is promised to match outputSchema.
-        return out instanceof Checked ? { ...ok(out.value), matches: out.valid } : ok(out);
+        return { ...(out instanceof Checked ? { ...ok(out.value), matches: out.valid } : ok(out)), ...answered() };
       } catch (e) {
-        return failed(e, site, commandName ?? listed.name, "mcp");
+        return { ...failed(e, site, commandName ?? listed.name, "mcp"), ...answered() };
       } finally {
         await deps.release?.(); // no Chrome stays open between tool calls
       }
@@ -120,9 +126,9 @@ export function mcpTools(app: App, options: McpOptions = {}): { info: ServerInfo
       annotations: write ? { title: command.summary, readOnlyHint: false, destructiveHint: true, openWorldHint: true } : { title: command.summary, readOnlyHint: true, openWorldHint: true },
       outputSchema: write ? undefined : outputJsonSchema(command),
       commandName: command.name,
-      run: async ({ account, confirm, ...args }) => {
+      run: async ({ account, confirm, ...args }, client) => {
         signIn.assertClosed();
-        return runTask(new Client(site, deps, { confirm: confirm === true, surface: "mcp" }), command, args, account);
+        return runTask(client({ confirm: confirm === true, surface: "mcp" }), command, args, account);
       },
     });
   });
@@ -148,14 +154,18 @@ export function mcpTools(app: App, options: McpOptions = {}): { info: ServerInfo
     description: options.remote ? CHECK_SUMMARY : `${CHECK_SUMMARY}; writes: true also checks writes without sending them`,
     schema: checkSchema,
     annotations: { readOnlyHint: true, openWorldHint: true },
-    run: async ({ op, writes, account }) => {
+    run: async ({ op, writes, account }, client) => {
       signIn.assertClosed();
       assertOutputSchemas(app);
       // A write is checked by driving its page in Chrome, which a remote server does not have.
       if (options.remote && op !== undefined && findOperation(app.operations, op).effect === "write") {
         throw input("checking a write needs Chrome, which a remote server does not have; check reads only");
       }
-      return check(new Client(site, deps, { surface: "mcp" }), app.operations, { op, writes: !!writes, account }, app.checkWrites);
+      const checking = client({ surface: "mcp" });
+      // A site hook (its sign-in or bootstrap) may have sent a write, as a Task may (#200).
+      return check(checking, app.operations, { op, writes: !!writes, account }, app.checkWrites).catch((e) => {
+        throw afterWrite(checking, e);
+      });
     },
   }));
   // The report (paths, Chrome, gh) describes the server's host, which a remote client cannot act on.
@@ -191,9 +201,10 @@ function signInTool(site: Site, deps: Deps, waitMs: number) {
       if (!session) throw new Failure("session", `Sign-in to ${site.origin} did not complete in the Chrome window.`, { next: "Ask the user whether they want to try again; if so, call login again and have them finish signing in in the Chrome window." });
       return signedIn(client, session);
     }, (e) => {
-      // The login tool's own failure (no Chrome, a profile in use): pointing back at login would loop.
-      if (e instanceof Failure && e.kind === "session") throw new Failure("session", e.message, { ...e.details, next: "Tell the user what the message says; once they have fixed it, call login again." });
-      throw e;
+      // The login tool's own failure (no Chrome, a profile in use): pointing back at login would loop. A postLogin write
+      // not sent again keeps its own next: calling login again would send it again (#200).
+      if (e instanceof Failure && e.kind === "session" && !e.details.writeNotResent) e = new Failure("session", e.message, { ...e.details, next: "Tell the user what the message says; once they have fixed it, call login again." });
+      throw afterWrite(client, e);
     });
   };
   const run = async () => {

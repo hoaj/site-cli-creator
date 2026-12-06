@@ -14,25 +14,27 @@ From a clean, up-to-date `main` of the plugin's repo (in a shared repo, its root
 bun <gen>/tools/upgrade.ts --dir <plugin>
 ```
 
-It downloads every past Starter version from the oldest one a part of the plugin was copied from, from the generator's version tags on GitHub, and needs network. Each Starter file is merged from the past version closest to the plugin's copy, so a file the plugin never edited, or one that took a later Starter fix by hand, merges from the right base. Offline, `--starters <folder>` reads them from a folder holding one `<X.Y.Z>/` copy of each version's `skills/site-cli-creator/starter/`. It prints `upToDate: true` when there is nothing to do; then stop. A plugin made before the first tag (`v0.10.0`) has no base: it fails, and the port is by hand.
+It downloads every past Starter version from the oldest one a part of the plugin was copied from, from the generator's version tags on GitHub, and needs network. Each Starter file is merged from the past version closest to the plugin's copy, so a file the plugin never edited, or one that took a later Starter fix by hand, merges from the right base. Offline, `--starters <folder>` reads them from a folder holding one `<X.Y.Z>/` copy of each version's `skills/site-cli-creator/starter/`. It prints `upToDate: true` when there is nothing to do; then stop, unless it also prints `warnings` (below). A plugin made before the first tag (`v0.10.0`) has no base: it fails, and the port is by hand.
 
 | Field | Meaning | What you do |
 |---|---|---|
 | `bases.plugin` | the Starter version the plugin's own files came from (`generatedWith`); `approximate` when that version has no tag and the closest one below it was used | nothing; name it in the PR |
-| `bases.skills.<skill>` | the oldest version each CLI skill can have come from: `from: "generated.json"` (add-skill recorded it) or `"generatedWith"` (added before add-skill kept a record, so no older than the plugin) | nothing; name it in the PR |
+| `bases.skills.<skill>` | the version each CLI skill came from: `from: "generated.json"` (its record) or `"generatedWith"` (no record: taken to be at `generatedWith`; a generator before 0.23.0 kept no record, so it may be older: see `warnings`) | nothing; name it in the PR |
 | `added` | files new in the Starter code, now written | read them; a new workflow or script may need a secret or a label |
-| `updated` | files equal to a past Starter version's (never edited in the plugin), now the new Starter file | nothing |
+| `updated` | files equal to a past Starter version's (never edited in the plugin), now the new Starter file; also files whose only change was the new Starter file's executable bit | nothing |
 | `merged` | files the plugin edited and the Starter code changed, on different lines: merged cleanly | read each diff (`git diff`) |
 | `conflicts` | files the plugin edited and the Starter code changed on the same lines: conflict markers are written into them | step 3 |
 | `binaryConflicts` | binary files the plugin replaced and the Starter code changed: left as they were, with no markers | for each, keep the plugin's file or take the Starter's (from `compare`), and say which in the PR |
 | `newerBases` | edited files whose base is a newer version than their part's (`file: version`), merged from it or, when that version's copy already is the new one, left as they were: the plugin's copy is closest to that version's, as when it took a later fix by hand, so the Starter changes up to it count as already there | for each, check in `compare` that the file really has every change up to that version; apply any it lacks |
+| `addedInBoth` | files new in the Starter code since the version their part came from (`bases`) that the plugin already had at the same path, equal to neither the Starter's file nor any past version's (one equal to a past version's is in `updated`): an edited hand copy of a later Starter file, or a file of its own. No version they surely started from to merge from: left as they were, with no markers | for each, diff it against the Starter's file (`<gen>/starter/`, the path `new` renders it from; `compare` gives the commits that made it): when it is a hand copy, take the Starter's file and apply the plugin's own edits to it, as in step 3; when it is the plugin's own, keep it and say so in the PR |
 | `removedFromStarter` | files the new Starter code no longer has; kept | delete one only when nothing in the plugin uses it (`grep` its name), and say so |
 | `deletedInPlugin` | files the plugin deleted that the Starter code changed; left deleted | name them in the PR |
 | `siteTemplateDiff` | how the Starter's own `site.ts` changed (a diff), or null | step 4 |
 | `workflowsChanged` | a file under `.github/workflows/` changed | pushing needs a token with the `workflow` scope: `gh auth refresh -s workflow` |
 | `compare` | the generator's commits and PRs between the oldest base and this version | read it for why each Starter change was made |
+| `warnings` | what the tool could not do or check (also with `upToDate: true`): a login skill's session lines it could not write (step 4); a CLI skill with no record in `generated.json`'s `skills` that lacks Starter files `generatedWith`'s Starter code has, so it may have been added by a generator before 0.23.0, which kept no record, from an older Starter code, and its merge would miss what changed since | for a skill with no record: find the generator version it was added with in the skill's git history (its folder's first commit, `git log --reverse`, and the generator's version tag of that date), set `generated.json`'s `skills.<skill>` to it, reset the upgrade's changes (`git reset --hard && git clean -fd`), and run the tool again; when the files were deleted on purpose, go on and say so in the PR |
 
-`generated.json` and each `site.ts` now say `generatedWith: <this version>`, and `generated.json`'s per-skill record (`skills`) is gone: every part is at this version.
+`generated.json` and each `site.ts` now say `generatedWith: <this version>`, and `generated.json`'s per-skill record (`skills`) gives every CLI skill this version: every part is at it.
 
 ## 3. Resolve each conflict
 
@@ -56,7 +58,7 @@ For each one, find out what the plugin's edit was for (`git log -p -- <file>` in
 
 A hand port often reaches past its hunk: an import or call that merged cleanly, or a helper file the plugin added for it (its header or `git log` names the generator issue it ported). Once you take the Starter's lines, remove what only the port used, delete a plugin-owned helper file nothing imports any more, point the plugin's own tests for it at the Starter code, and name each in the PR. The typecheck in step 5 finds what is left over.
 
-Before going on, `grep -rn '^<<<<<<< ' <plugin>` must find nothing, and each `binaryConflicts` file must be decided.
+Before going on, `grep -rn '^<<<<<<< ' <plugin>` must find nothing, and each `binaryConflicts` and `addedInBoth` file must be decided.
 
 ## 4. site.ts
 
@@ -94,7 +96,7 @@ A failure the upgrade caused is fixed in this branch. A `check` that fails becau
 
 - the `bases` and the `compare` link;
 - each conflict and what you decided, and the files left for the maintainer;
-- the `added`, `removedFromStarter` and `deletedInPlugin` files, and any `site.ts` field you added;
+- the `added`, `removedFromStarter` and `deletedInPlugin` files, what you decided for each `addedInBoth` file, and any `site.ts` field you added;
 - the `check` result per skill;
 - for a plugin in its own repo that just got `.github/workflows/drift-check.yml`: that it checks every CLI skill each morning, and that a login skill needs its CI session stored first (README: Daily drift check).
 

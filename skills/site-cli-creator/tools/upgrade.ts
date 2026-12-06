@@ -17,7 +17,7 @@ import { fail, progress, runTool } from "./lib/output";
 import { GENERATOR_ROOT, generatorVersion, starterDir } from "./lib/paths";
 import { generatedPath } from "./lib/plugin-files";
 import { repoFromManifest, requireDir } from "./lib/scaffold";
-import { compareVersions, isSiteCode, localStarters, mergeStarter, pickBase, readPlugin, renderStarter, skillOf, wireLoginSessions, type PluginState, type Render, type StarterSource } from "./lib/upgrade";
+import { compareVersions, isSiteCode, localStarters, mergeStarter, pickBase, readPlugin, renderStarter, skillOf, unrecordedSkillWarnings, wireLoginSessions, type PluginState, type Render, type StarterSource } from "./lib/upgrade";
 
 /** How many past versions are downloaded at once. */
 const DOWNLOADS = 5;
@@ -81,7 +81,8 @@ function skillFloors(state: PluginState, past: string[], pluginBase: Floor, to: 
       out[skill.name] = { version: to, from: "generated.json" };
       continue;
     }
-    // A skill with no record (added before add-skill kept one) is only known to be no older than the plugin.
+    // A skill with no record (added at generatedWith before add-skill recorded every skill, or by a generator before
+    // 0.23.0, which kept none) is taken to be at generatedWith; unrecordedSkillWarnings names one that may be older.
     const b = want ? pickBase(past, want) : pluginBase;
     if (!b) fail(`no Starter code at or below ${want} (skills/${skill.name} in generated.json), ${OFFLINE}`);
     out[skill.name] = { version: b.version, from: want ? "generated.json" : "generatedWith", ...(b.approximate ? { approximate: true as const } : {}) };
@@ -107,7 +108,18 @@ await runTool(async () => {
   const to = generatorVersion();
   // Only the records of CLI skills the plugin still has count.
   const recorded = state.skills.map((sk) => state.skillVersions[sk.name]).filter((v): v is string => !!v);
-  if (compareVersions(from, to) === 0 && recorded.every((v) => v === to)) return { dir, from, to, upToDate: true };
+  if (compareVersions(from, to) === 0 && recorded.every((v) => v === to)) {
+    // A CLI skill with no record is taken to be at this version: say so when it lacks a file this version has.
+    const scratch = mkdtempSync(join(tmpdir(), "site-cli-upgrade-"));
+    try {
+      const target: Render = { version: to, dir: scratch };
+      renderStarter(starterDir(), target.dir, state, to);
+      const warnings = unrecordedSkillWarnings(state, target);
+      return { dir, from, to, upToDate: true, ...(warnings.length ? { warnings } : {}) };
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  }
   for (const v of [from, ...recorded]) {
     if (compareVersions(v, to) > 0) fail(`the plugin has Starter code from generator ${v}, newer than this one (${to}): update site-cli-creator first (/plugin marketplace update hoaj)`);
   }
@@ -145,11 +157,12 @@ await runTool(async () => {
     }
     progress(`merging the Starter code of v${oldest}…v${to} into ${state.plugin}`);
     const target = starterDir();
-    renderStarter(target, join(scratch, "target"), state, to);
+    const targetRender: Render = { version: to, dir: join(scratch, "target") };
+    renderStarter(target, targetRender.dir, state, to);
     const report = mergeStarter(
       state.root,
       renders,
-      { version: to, dir: join(scratch, "target") },
+      targetRender,
       (rel) => {
         const skill = skillOf(rel, state);
         return skill ? skillBases[skill]!.version : pluginBase.version;
@@ -160,6 +173,8 @@ await runTool(async () => {
     );
     // A login skill whose session the workflow does not pass (add-skill could not write its lines, or they went).
     const unwired = wireLoginSessions(state, report);
+    // A CLI skill with no record that lacks a file generatedWith's Starter code has may be older (#171).
+    const unrecorded = unrecordedSkillWarnings(state, renders.find((r) => r.version === pluginBase.version) ?? targetRender);
     // site.ts is the site's code, but its generatedWith line is the generator's (add-skill fills it; doctor falls back to it).
     for (const skill of state.skills) {
       const site = join(dir, "skills", skill.name, "cli", "src", "site.ts");
@@ -167,10 +182,9 @@ await runTool(async () => {
       const next = text.replace(/^(\s*generatedWith:\s*)(["'])[^"']*\2/m, `$1"${to}"`);
       if (next !== text) writeFileSync(site, next);
     }
-    // Every part is at this version now, so the per-skill record goes.
+    // Every part is at this version now. Each CLI skill's record says so, as add-skill's does.
     const genPath = generatedPath(dir);
-    const { skills: _skills, ...generated } = readJson<Record<string, unknown>>(genPath);
-    writeJson(genPath, { ...generated, generatedWith: to });
+    writeJson(genPath, { ...readJson<Record<string, unknown>>(genPath), generatedWith: to, skills: Object.fromEntries(state.skills.map((sk) => [sk.name, to])) });
 
     // The site's own site.ts is never merged, but the runtime may read fields the new Starter site.ts added.
     const siteDiff = run(["git", "diff", "--no-index", "--no-color", join(await source.get(oldest), "skill/cli/src/site.ts"), join(target, "skill/cli/src/site.ts")]);
@@ -185,7 +199,7 @@ await runTool(async () => {
       compare: `https://github.com/${repo}/compare/v${oldest}...${head}`,
       ...report,
       siteTemplateDiff: siteDiff.out.trim() || null,
-      ...(unwired ? { warnings: [unwired] } : {}),
+      ...(unwired || unrecorded.length ? { warnings: [...(unwired ? [unwired] : []), ...unrecorded] } : {}),
       workflowsChanged: touched.some((f) => f.startsWith(".github/workflows/")),
     };
   } finally {

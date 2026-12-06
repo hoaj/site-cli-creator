@@ -30,10 +30,10 @@ describe("manifests", () => {
   const paths = [".claude-plugin/plugin.json", ".cursor-plugin/plugin.json", ".github/plugin/plugin.json"];
   const manifests = paths.map((p) => JSON.parse(read(join(PLUGIN, p))));
 
-  test("version 0.30.0, both skills exist", () => {
+  test("version 0.31.0, both skills exist", () => {
     manifests.forEach((m) => {
       expect(m.name).toBe("site-cli-creator");
-      expect(m.version).toBe("0.30.0");
+      expect(m.version).toBe("0.31.0");
       expect(m.skills).toEqual(["./skills/site-cli-creator", "./skills/site-cli-creator-feedback"]);
       for (const s of m.skills) expect(existsSync(join(PLUGIN, s, "SKILL.md"))).toBe(true);
     });
@@ -364,6 +364,16 @@ describe("SPEC behaviours in the skills", () => {
     const call = read(join(GEN, "starter/skill/cli/src/runtime/call.ts"));
     expect(call).toContain("// | login: 401/403, or a read's redirect to a login host ");
     expect(call).toContain("// | login: a read's redirect to a login.paths entry, or its 2xx HTML answer showing login.signedOutSelector ");
+  });
+
+  test.skipIf(!IN_REPO)(`ARCHITECTURE.md and capture.ts agree that the "nothing recorded" error never carries the refused-page sentence (#163)${REPO_REASON}`, () => {
+    // Every page load the refusal rule reads is recorded as an Operation, so a refusal never comes with nothing recorded.
+    const nothing = read(join(GEN, "tools/capture.ts")).split("\n").find((l) => l.includes("if (operations.length === 0) fail(")) ?? "";
+    expect(nothing).toContain("were recorded");
+    expect(nothing).not.toContain("refusedNote");
+    const refused = read(join(REPO, "ARCHITECTURE.md")).split("\n").find((l) => l.startsWith("  - **A refused page load**")) ?? "";
+    expect(refused).toContain("when its `--script` fails instead, its error ends with the same sentence");
+    expect(refused).toContain("A Capture that recorded nothing never has a refused page load");
   });
 
   test("session row says auth none never exits 4", () => {

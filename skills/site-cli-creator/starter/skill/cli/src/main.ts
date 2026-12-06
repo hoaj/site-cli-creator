@@ -16,7 +16,7 @@ import { hashPassword, MIN_PASSWORD_LENGTH, remoteConfig } from "./runtime/remot
 import { selftest } from "./runtime/selftest";
 import { ensureStateDir, legacyStateDir, migrateStateDir, stateDir } from "./runtime/session";
 import { siteProblems, type Site } from "./runtime/site";
-import { assertOutputSchemas, defaultDeps, failed, ok, runTask, signedIn, type App, type RunResult } from "./runtime/task";
+import { afterWrite, assertOutputSchemas, defaultDeps, failed, ok, runTask, signedIn, type App, type RunResult } from "./runtime/task";
 
 // Where these lived before 0.27.0: a plugin's own code or tests may import them from here.
 export { expandPath, parseFlags, splitGlobals, wantsHelp } from "./runtime/flags";
@@ -41,6 +41,7 @@ export async function run(argv: string[], app: App): Promise<RunResult> {
   const { site } = app;
   let commandName = "main";
   let deps: Deps | undefined;
+  let client: Client | undefined;
   try {
     const problems = siteProblems(site);
     if (problems.length) throw new ContractError(`site.ts: ${problems.join("; ")}`);
@@ -48,7 +49,7 @@ export async function run(argv: string[], app: App): Promise<RunResult> {
     const commandWords = words.slice(0, 2).join(" ");
     deps = defaultDeps(app);
     moveLegacyStateDir(site, deps);
-    const client = new Client(site, deps, { confirm });
+    client = new Client(site, deps, { confirm });
     let builtin = words[0] ?? "help";
     let rest = flags;
     if (words.length === 0 && ["--help", "-h", "--version"].includes(flags[0])) {
@@ -94,7 +95,8 @@ export async function run(argv: string[], app: App): Promise<RunResult> {
     if (words.length > 2) throw input(`unexpected argument "${words[2]}"`);
     return ok((await runTask(client, command, parseArgs(command, flags), account)).value);
   } catch (e) {
-    return failed(e, site, commandName);
+    // A site hook (login's postLogin, check's sign-in or bootstrap) may have sent a write, as a Task may (#200).
+    return failed(client ? afterWrite(client, e) : e, site, commandName);
   } finally {
     await deps?.release?.();
   }
