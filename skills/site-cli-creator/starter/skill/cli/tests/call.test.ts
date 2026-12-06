@@ -7,6 +7,7 @@ import { blockSignal, buildRequest, Client, type Deps } from "../src/runtime/cal
 import { ContractError, DryRun, errorEnvelope, Failure } from "../src/runtime/envelope";
 import { defineOperation } from "../src/runtime/operation";
 import { loadSession, saveSession } from "../src/runtime/session";
+import { SIGN_IN_WALL } from "../src/runtime/site";
 import { client, failure, fakeFetch, getCustomer, getOrder, html, json, listProducts, loginSite, makeDeps, makeSite, ORIGIN, renameOrder, tempHome } from "./helpers";
 
 let home: ReturnType<typeof tempHome>;
@@ -902,6 +903,16 @@ describe("auth none", () => {
       const none = await client(site, deps).call(getCustomer, { customerId: "C" }).catch((x) => x);
       expect(none).toBeInstanceOf(ContractError);
       expect(none.message).toBe(`ctx.pageRequest: ${PAGE} sent no request matching /1/indexes/ within 30 s`);
+    });
+
+    test("a page that ended on site.signInWall is the sign-in wall, even from Chrome: try again in a few hours (#213)", async () => {
+      const site = fromPage({ bootstrapNeedsChrome: true, signInWall: { paths: ["/login"] } });
+      const { deps } = makeDeps(fakeFetch(() => json({})).fetch, home.dir);
+      deps.pageRequest = seenBy([{ blocked: SIGN_IN_WALL }]).pageRequest;
+      const e = await failure(client(site, deps).call(getCustomer, { customerId: "C" }));
+      expect([e.kind, e.details.blocked]).toEqual(["network", SIGN_IN_WALL]);
+      expect(e.message).toBe("site.ts: the site showed its sign-in page instead, even from Chrome, as it does to a signed-out visitor whose address has asked much lately (signInWall).");
+      expect(errorEnvelope(e, site).error.next).toMatch(/in a few hours/);
     });
   });
 

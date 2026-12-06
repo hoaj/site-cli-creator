@@ -1,6 +1,7 @@
 // stdout carries exactly one JSON document per run: the command's result, a dry run, or an
 // error envelope. Progress goes to stderr. Nothing a site returned may reach an envelope:
 // only names, shapes, type names and status codes.
+import { SIGN_IN_WALL } from "./bot-wall";
 
 export const EXIT = { ok: 0, bug: 1, input: 2, drift: 3, session: 4, network: 5 } as const;
 export type Kind = Exclude<keyof typeof EXIT, "ok">;
@@ -130,8 +131,17 @@ export function ranNext(renewed: boolean, signIn: string): string {
 /** First in `next` of any failure after a write the site answered with success (details.writeSent), on both surfaces. */
 export const WRITE_SENT = "The write was sent and the site answered with success, so it may have taken effect. Check on the site before running it again.";
 
-export function nextStep(kind: Kind, site: EnvelopeSite, hasAccounts = false, surface: Surface = "cli", blocked = false): string {
+export function nextStep(kind: Kind, site: EnvelopeSite, hasAccounts = false, surface: Surface = "cli", blocked: string | boolean = false): string {
   const feedback = `${site.plugin}-feedback`;
+  if (blocked === SIGN_IN_WALL) {
+    // Measured on Facebook: the wall depends on how much the address has asked lately, not on how the request looks,
+    // so a retry now only feeds it, and no fix makes it go. Only a wall that lasts is worth a report.
+    const report =
+      surface === "mcp"
+        ? `Only if it still happens after a day, it is worth a report ("the site walls the CLI"). ${capitalized(feedbackOffer(site))}.`
+        : `Only if it still happens after a day, offer to report it through the ${feedback} skill (the site walls the CLI), and file it only if the user says yes.`;
+    return `Tell the user the site showed its sign-in page instead of the content, as it does to signed-out visitors whose address has asked much lately, and stop. Do not retry now, and do not work around it with raw calls or the browser: it passes with time, so try again in a few hours. ${report}`;
+  }
   if (blocked) {
     // Not an outage and not Drift: the site may block the CLI every time. That is a bug in the plugin
     // (it does not yet look like the browser), which the maintainer fixes with `fix` (#111), so a
@@ -204,7 +214,7 @@ export function errorEnvelope(f: Failure, site: EnvelopeSite, surface: Surface =
     ? ranNext(d.signInRenewed === true, signInStep(site.skill, surface))
     : d.writeNotResent && f.kind === "session"
     ? notResentNext(false, signInStep(site.skill, surface))
-    : nextStep(f.kind, site, (d.accounts?.length ?? 0) > 0, surface, d.blocked !== undefined);
+    : nextStep(f.kind, site, (d.accounts?.length ?? 0) > 0, surface, d.blocked ?? false);
   return {
     error: {
       kind: f.kind,

@@ -11,6 +11,7 @@
 // | login: sessionProbe not 2xx (5xx/429 aside), once a run before the first call | sign in again before sending |
 // | login: sign-in doesn't complete                        | session                              |
 // | none: 401/403                                          | rerun bootstrap, retry; still → drift auth |
+// | none, a read: a redirect to a signInWall path, or a 2xx HTML answer showing signInWall.selector | network, blocked "sign-in-wall", not retried |
 // | a GraphQL write that ran (root data) with UNAUTHENTICATED | drift auth, not sent again, no renew (no login step) |
 // | 404/405                                                | drift http (code = status)           |
 // | GraphQL validation error                               | drift graphql                        |
@@ -37,7 +38,7 @@ import { forbiddenOperation, forbiddenRequest, guardFetch, NeverSent } from "./n
 import type { Operation } from "./operation";
 import { rejectedFields } from "./rejected-fields";
 import { loadSession, saveSession, stateDir, withRenewLock, type Session } from "./session";
-import { decodeJwt, effectiveOrigin, nonInteractive, signedOutSelector, signedOutUrl, type BootstrapCtx, type Env, type Fetch, type NeverRule, type PageRequest, type RefreshConfig, type Site, type SiteCtx } from "./site";
+import { decodeJwt, effectiveOrigin, isSignInWall, nonInteractive, SIGN_IN_WALL, signedOutSelector, signedOutUrl, signInWallSelector, type BootstrapCtx, type Env, type Fetch, type NeverRule, type PageRequest, type RefreshConfig, type Site, type SiteCtx } from "./site";
 
 // Where these lived before 0.27.0: a plugin's own code or tests may import them from here.
 export { blockHost, blockSignal } from "./bot-wall";
@@ -131,7 +132,7 @@ type Answer = { status: number; body: unknown; bytes?: Uint8Array; contentType?:
  * - "signed-out": its sign-in, as a redirect to a login `host`, a redirect to a login.paths page (`path`)
  *   or a page showing login.signedOutSelector (`selector`);
  * - "offsite": a redirect to another origin, or more redirects than fetchFollowing follows;
- * - "blocked": the refusal of the bot protection `by` (bot-wall.ts).
+ * - "blocked": the refusal of the bot protection `by` (bot-wall.ts), or a signed-out site's sign-in wall (`by` SIGN_IN_WALL).
  */
 type AnswerEnd = { kind: "signed-out"; by: "host" | "path" | "selector" } | { kind: "offsite" } | { kind: "blocked"; by: string };
 
@@ -711,6 +712,7 @@ export class Client {
   private blockedFailure(what: Operation | string, blocked: string, fromChrome = this.site.transport === "browser"): Failure {
     const how = fromChrome ? ", even from Chrome" : "";
     const name = typeof what === "string" ? what : what.name;
+    if (blocked === SIGN_IN_WALL) return new Failure("network", `${name}: the site showed its sign-in page instead${how}, as it does to a signed-out visitor whose address has asked much lately (signInWall).`, { blocked });
     return new Failure("network", `${name}: the site refused the request as automated traffic${how} (bot protection: ${blocked}).`, { blocked });
   }
 
@@ -1033,16 +1035,20 @@ export class Client {
         const answer: Answer = { status: r.status, body, bytes, contentType };
         const blocked = blockSignal(r.status, r.headers, body);
         if (blocked) answer.end = { kind: "blocked", by: blocked };
+        // site.signInWall: a signed-out site answered a read with its sign-in page in place (a redirect to one is the
+        // branch below). Never a write: it may have run, and "try again in a few hours" would send it twice.
+        else if (read && this.shows(signInWallSelector(this.site), r.status, contentType, bytes)) answer.end = { kind: "blocked", by: SIGN_IN_WALL };
         // The answer's own page is the site's sign-in page: signed out, whatever it holds (a read that was sent there).
         else if (hop > 0 && signInPage(url) === "path") answer.end = { kind: "signed-out", by: "path" };
         // login.signedOutSelector: a 2xx that renders the sign-in form in place. An HTML answer only, never a JSON one.
-        else if (this.showsSignInForm(r.status, contentType, bytes)) answer.end = { kind: "signed-out", by: "selector" };
+        else if (this.shows(signedOutSelector(this.site), r.status, contentType, bytes)) answer.end = { kind: "signed-out", by: "selector" };
         return answer;
       }
       const next = new URL(location, url);
       const redirect = (end: AnswerEnd): Answer => ({ status: r.status, body: undefined, end });
       const blocked = blockHost(next);
       if (blocked) return redirect({ kind: "blocked", by: blocked });
+      if (read && isSignInWall(this.site, next.href, this.origin)) return redirect({ kind: "blocked", by: SIGN_IN_WALL });
       const signIn = signInPage(next.href); // `next` is resolved, so a relative Location counts too
       if (signIn === "host" || (signIn === "path" && !read)) return redirect({ kind: "signed-out", by: signIn });
       if (next.origin !== new URL(url).origin) return redirect({ kind: "offsite" });
@@ -1055,9 +1061,8 @@ export class Client {
     return { status: 310, body: undefined, end: signInPage(url) === "path" ? { kind: "signed-out", by: "path" } : { kind: "offsite" } };
   }
 
-  /** Whether a 2xx HTML answer shows login.signedOutSelector's element. */
-  private showsSignInForm(status: number, contentType: string | undefined, bytes: Uint8Array): boolean {
-    const selector = signedOutSelector(this.site);
+  /** Whether a 2xx HTML answer shows `selector`'s element (login.signedOutSelector, signInWall.selector). */
+  private shows(selector: string | undefined, status: number, contentType: string | undefined, bytes: Uint8Array): boolean {
     if (!selector || status < 200 || status >= 300 || !isHtmlType(contentType)) return false;
     return htmlMatches(decodeBody(bytes, contentType), selector);
   }

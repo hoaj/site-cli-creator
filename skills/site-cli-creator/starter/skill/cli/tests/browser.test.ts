@@ -11,6 +11,7 @@ import { pageRequest } from "../src/runtime/chrome-context";
 import { chromeLogin } from "../src/runtime/login";
 import { defineOperation } from "../src/runtime/operation";
 import { selftest } from "../src/runtime/selftest";
+import { SIGN_IN_WALL } from "../src/runtime/site";
 import { profileDir } from "../src/runtime/session";
 import { makeSite, tempHome } from "./helpers";
 
@@ -618,6 +619,14 @@ describe.skipIf(skip)("Chrome", () => {
 
     test("pageRequest on a page a bot wall answered, with no matching request: blocked", async () => {
       expect(await pageRequest(s(), env, `${server.url.origin}/walled`, "/1/indexes/", 1_000)).toEqual({ blocked: "cloudflare" });
+    }, 60_000);
+
+    test("pageRequest on a page that ends on site.signInWall, with no matching request: blocked sign-in-wall (#213)", async () => {
+      // The page is on the site, not on the API origin: its sign-in paths are read on the page's own origin.
+      const wall = (signInWall: { paths?: string[]; selector?: string }) => makeSite({ origin: apiHost.url.origin, bootstrapNeedsChrome: true, signInWall });
+      expect(await pageRequest(wall({ paths: ["/login"] }), env, `${server.url.origin}/expired`, "/1/indexes/", 1_000)).toEqual({ blocked: SIGN_IN_WALL });
+      expect(await pageRequest(wall({ selector: "form#f" }), env, `${server.url.origin}/contains`, "/1/indexes/", 1_000)).toEqual({ blocked: SIGN_IN_WALL });
+      expect(await pageRequest(s(), env, `${server.url.origin}/expired`, "/1/indexes/", 1_000)).toEqual({ none: true });
     }, 60_000);
   });
 });

@@ -159,6 +159,15 @@ export type SiteConfig = {
   headers?: Record<string, string>;
   /** auth "login" only. */
   login?: LoginConfig;
+  /**
+   * auth "none" only: the sign-in page the site shows a signed-out visitor instead of the content when it has had
+   * enough of the visitor's address (Facebook does, by how much an address has asked lately, whatever the browser).
+   * `paths`: its pages, as login.paths compares them, that a read is redirected to or answered from; `selector`: an
+   * element only that page has, on a 2xx HTML answer. Such an answer is a block (`blocked: "sign-in-wall"`) that
+   * passes with time: never Drift, never the user's input, and no step of the ladder in SPEC §10 gets past it. Reads
+   * only: a write may have run, so it is never told to try again later.
+   */
+  signInWall?: SignInWall;
   /** auth "none" only: fetches a cookie or CSRF token a public API needs; returns headers to send. */
   bootstrap?: (ctx: BootstrapCtx) => Promise<{ headers: Record<string, string>; ids?: Record<string, string> }>;
   /**
@@ -184,6 +193,10 @@ export type SiteConfig = {
   /** Accounts under one login. [] or one account means no --account is needed. */
   accounts?: (ctx: SiteCtx) => Promise<Array<Account | string>>;
 };
+
+export type SignInWall = { paths?: string[]; selector?: string };
+
+export { SIGN_IN_WALL } from "./bot-wall";
 
 export type Site = SiteConfig;
 
@@ -238,6 +251,18 @@ export function siteProblems(site: Site): string[] {
       const bad = selectorProblem(sel);
       if (bad !== undefined) out.push(`login.signedOutSelector is not a CSS selector the parser reads (${bad})`);
     }
+  }
+  const wall = site.signInWall;
+  if (wall !== undefined) {
+    if (site.auth !== "none") out.push(`signInWall is for auth "none": a site that signs in names its sign-in pages in login.paths`);
+    const wallPaths = wall?.paths;
+    if (wallPaths !== undefined && !(Array.isArray(wallPaths) && wallPaths.every((p) => typeof p === "string" && /^\/(?![/\\])/.test(p)))) {
+      out.push("signInWall.paths must be a list of paths on the origin, each starting with a single /");
+    }
+    const wallSel = wall?.selector;
+    if (wallSel !== undefined && (typeof wallSel !== "string" || wallSel.trim() === "")) out.push("signInWall.selector must be a non-empty CSS selector");
+    else if (wallSel !== undefined && selectorProblem(wallSel) !== undefined) out.push(`signInWall.selector is not a CSS selector the parser reads (${selectorProblem(wallSel)})`);
+    if (!(Array.isArray(wallPaths) && wallPaths.length > 0) && wallSel === undefined) out.push("signInWall needs paths or a selector");
   }
   const refresh = site.login?.refresh;
   if (refresh !== undefined) {
@@ -307,6 +332,13 @@ export function isLoginHost(site: Site, url: string): boolean {
   }
 }
 
+/** signInWall.selector, for a site that does not sign in. */
+export const signInWallSelector = (site: Site): string | undefined => (site.auth === "none" ? site.signInWall?.selector : undefined);
+
+/** Whether `url` (resolved) is one of signInWall.paths on the origin, for a site that does not sign in. */
+export const isSignInWall = (site: Site, url: string, origin: string): boolean =>
+  site.auth === "none" && URL.canParse(url) && onPaths(site.signInWall?.paths, new URL(url), origin);
+
 /** login.signedOutSelector, for a site that signs in. */
 export const signedOutSelector = (site: Site): string | undefined => (site.auth === "login" ? site.login?.signedOutSelector : undefined);
 
@@ -335,7 +367,11 @@ function plainPath(path: string): string {
  * one of login.paths: the exact path, so `/login` is not `/login-help`.
  */
 export function isLoginPath(site: Site, url: URL, origin: string): boolean {
-  const paths = site.login?.paths;
+  return onPaths(site.login?.paths, url, origin);
+}
+
+/** Whether `url` is on `origin` and its pathname is one of `paths`, compared as login.paths are. */
+function onPaths(paths: unknown, url: URL, origin: string): boolean {
   if (!Array.isArray(paths) || paths.length === 0) return false;
   let on: string;
   try {

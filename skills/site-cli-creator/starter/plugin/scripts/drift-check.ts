@@ -108,6 +108,9 @@ export function classify(code: number, stdout: string): Outcome {
   // Killed at its time limit: a hang (a deadlocked renew, a Chrome window that never opens), filed once.
   if (code === TIMED_OUT && !err) return { result: "error", detail: "check timed out", drifts: [], kind: "timeout" };
   if (code === KILLED && !err) return { result: "error", detail: "check was killed by a signal", drifts: [], kind: "crash" };
+  // A signed-out site's sign-in wall (site.signInWall) comes and goes with how much the runner's address has asked:
+  // a day the site did not answer, which a later day's check makes up for.
+  if (err?.blocked === "sign-in-wall") return { result: "network", detail: "the site showed the runner its sign-in page", drifts: [], kind: "network" };
   // The site refuses the runner (a bot wall, a blocked datacenter address): every day the same, so it is filed once.
   if (err?.blocked) return { result: "error", detail: "the site blocks the runner", drifts: [], kind: "blocked" };
   const kind: string = err?.kind ?? (code === 3 ? "drift" : code === 4 ? "session" : code === 5 ? "network" : "bug");

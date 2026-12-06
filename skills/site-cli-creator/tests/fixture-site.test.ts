@@ -581,6 +581,20 @@ describe("drift switches", () => {
     expect((await fetch(`${site.url}/api/invoices?accountId=${ACCOUNT.id}`, { headers: { ...h, ...headless } })).status).toBe(200);
   });
 
+  test("sign-in-wall: every second REST read of a public site is redirected to its own sign-in page, which answers", async () => {
+    const site = startFixtureSite({ auth: "none" });
+    sites.push(site);
+    site.setDrift("sign-in-wall");
+    const h = await csrfHeaders(site);
+    const url = `${site.url}/api/invoices?accountId=${ACCOUNT.id}`;
+    const answers = [];
+    for (let i = 0; i < 4; i++) answers.push(await fetch(url, { headers: h, redirect: "manual" }));
+    expect(answers.map((r) => r.status)).toEqual([200, 302, 200, 302]);
+    expect(answers[1]!.headers.get("location")).toBe(`/login?next=${encodeURIComponent(`/api/invoices?accountId=${ACCOUNT.id}`)}`);
+    const page = await fetch(`${site.url}/login?next=%2F`);
+    expect([page.status, await page.text()]).toEqual([200, expect.stringContaining('<form method="post" action="/login">')]);
+  });
+
   test("ua-wall: a data API answers an HTML challenge with 403 to a request without a Chrome user-agent (#111)", async () => {
     const site = startFixtureSite({ auth: "none" });
     sites.push(site);
@@ -627,7 +641,7 @@ describe("drift switches", () => {
     const site = startFixtureSite({ auth: "none" });
     sites.push(site);
     expect(() => site.setDrift("nope" as Drift)).toThrow(/unknown drift/);
-    expect(DRIFTS.length).toBe(16);
+    expect(DRIFTS.length).toBe(17);
   });
 });
 

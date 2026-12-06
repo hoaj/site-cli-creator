@@ -1,6 +1,12 @@
 // Whether bot protection refused a request (SPEC §10), read from the answer alone.
 
 /**
+ * The `blocked` value of a signed-out site's sign-in wall (site.signInWall, recognised in call.ts): no bot protection,
+ * and it passes with time rather than with a request that looks more like the browser.
+ */
+export const SIGN_IN_WALL = "sign-in-wall";
+
+/**
  * Markers in an answer that is not JSON (readBody gave text) that only a bot protection's challenge
  * or block page carries, at any status (a challenge can come as 200). Not what vendors put on every
  * page of a site they protect (Cloudflare's challenge-platform script, Imperva's _Incapsula_Resource,

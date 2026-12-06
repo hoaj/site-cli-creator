@@ -1,13 +1,13 @@
 // Chrome contexts on the tool-owned profile or in memory, for everything that opens Chrome: sign-in
 // (login.ts), write checks (write-check.ts), transport "browser" (transport.ts) and bootstrap's ctx.pageRequest.
 import { existsSync } from "node:fs";
-import type { BrowserContext, Cookie, Request } from "playwright-core";
-import { blockSignal } from "./bot-wall";
+import type { BrowserContext, Cookie, Page, Request } from "playwright-core";
+import { blockSignal, SIGN_IN_WALL } from "./bot-wall";
 import { chromeLaunchOptions, chromeNotFound, findChrome } from "./chrome";
 import { parsedBody } from "./decode-body";
 import { Failure, ProfileUnavailable } from "./envelope";
 import { loginHostName, onSiteDomain, siteDomain } from "./hosts";
-import { effectiveOrigin, isLoginHost, isTest, tokenMatches, type Env, type PageRequest, type Site } from "./site";
+import { effectiveOrigin, isLoginHost, isSignInWall, isTest, signInWallSelector, tokenMatches, type Env, type PageRequest, type Site } from "./site";
 
 /**
  * Whether a cookie, by its domain, belongs to the site: what `login --from-profile` carries over.
@@ -126,7 +126,7 @@ export async function closeContext(context: BrowserContext): Promise<void> {
 /** How long bootstrap's ctx.pageRequest waits for the page to load, and then for the request it asks for. */
 export const PAGE_REQUEST_TIMEOUT_MS = 30_000;
 
-/** What ctx.pageRequest saw: the request, the bot protection whose page answered instead, or no matching request. */
+/** What ctx.pageRequest saw: the request, the bot protection (or SIGN_IN_WALL) whose page answered instead, or no matching request. */
 export type PageSeen = { request: PageRequest } | { blocked: string } | { none: true };
 
 /**
@@ -134,7 +134,8 @@ export type PageSeen = { request: PageRequest } | { blocked: string } | { none: 
  * requests reach the network where Playwright sees them) and returns the first request whose URL matches `match`.
  * Nothing is clicked or typed, and the page's requests are not aborted. With no Chrome, chromeMissing's Failure; a page
  * that does not load, network. A page a bot wall answered that sends no matching request (it may pass its challenge
- * and reload first) is `blocked`.
+ * and reload first) is `blocked`; so is one that ended on site.signInWall (`blocked: SIGN_IN_WALL`): one of its paths on
+ * the page's own origin (the CLI's origin may be an API on another host), or a page showing its selector.
  */
 export async function pageRequest(site: Site, env: Env, url: string, match: string | RegExp, timeoutMs = PAGE_REQUEST_TIMEOUT_MS): Promise<PageSeen> {
   const context = await launchInMemory(site, true, env, undefined, { blockServiceWorkers: true });
@@ -150,10 +151,18 @@ export async function pageRequest(site: Site, env: Env, url: string, match: stri
     const blocked = answer ? blockSignal(answer.status(), new Headers(await answer.allHeaders()), parsedBody(await answer.text().catch(() => ""))) : undefined;
     const r = await seen;
     if (r) return { request: await asPageRequest(r) };
-    return blocked ? { blocked } : { none: true };
+    if (blocked) return { blocked };
+    return (await onSignInWall(site, page, url)) ? { blocked: SIGN_IN_WALL } : { none: true };
   } finally {
     await closeContext(context);
   }
+}
+
+/** Whether the page ended on site.signInWall: one of its paths on the page's own origin, or its selector shown. */
+async function onSignInWall(site: Site, page: Page, url: string): Promise<boolean> {
+  if (isSignInWall(site, page.url(), new URL(url).origin)) return true;
+  const selector = signInWallSelector(site);
+  return selector !== undefined && (await page.locator(selector).count().catch(() => 0)) > 0;
 }
 
 async function asPageRequest(r: Request): Promise<PageRequest> {

@@ -35,6 +35,7 @@ export const DRIFTS = [
   "bot-wall", // data APIs answer 403 with an HTML challenge page unless the request comes from a browser (Sec-Fetch-Mode) and carries the cookie the front page sets in JavaScript
   "ua-wall", // data APIs answer 403 with an HTML challenge page to a request whose user-agent is not a Chrome one (`Mozilla/5.0 … Chrome/<version>`): Bun/…, missing, or any other; #111
   "html-layout", // GET /notices renders the same notices in a new layout, with no ul.notices (#102)
+  "sign-in-wall", // auth none: every second REST read (GET /api/invoices*) is redirected (302) to /login?next=<path>, a sign-in page on the site's own origin, as a public site does to a signed-out address that has asked much lately (Facebook)
   "page-wall", // the site's pages (GET /, GET /notices) answer 403 with the HTML challenge page to headless Chrome (a `HeadlessChrome` user-agent); data APIs are untouched (#119)
   "js-var-renamed", // GET /calendar assigns its events to another variable (events), so a jsVar field reads null (#112)
 ] as const;
@@ -135,6 +136,8 @@ function noteForm(drift: Drift | null): NoteForm {
 export function startFixtureSite(opts: { port?: number; auth: Auth; control?: boolean; anonymous?: boolean }): FixtureSite {
   const { auth } = opts;
   let drift: Drift | null = null;
+  /** sign-in-wall: REST reads so far, so every second one is walled. */
+  let wallCount = 0;
   let anonymous = opts.anonymous ?? false;
   const store = newStore();
   const log: RequestLogEntry[] = [];
@@ -244,6 +247,7 @@ export function startFixtureSite(opts: { port?: number; auth: Auth; control?: bo
     const anon = auth === "login" && anonymous && !loggedIn(req);
     const blocked = gate(req, true, anon);
     if (blocked) return blocked;
+    if (drift === "sign-in-wall" && auth === "none" && req.method === "GET" && wallCount++ % 2 === 1) return redirect(302, `/login?next=${encodeURIComponent(url.pathname + url.search)}`);
     if (drift === "input-rejected") return failure(400, "BAD_USER_INPUT", "Request parameters were rejected.");
     const id = url.pathname.match(/^\/api\/invoices\/([^/]+)$/)?.[1];
     if (drift === "input-rejected-fields") {
@@ -375,6 +379,7 @@ export function startFixtureSite(opts: { port?: number; auth: Auth; control?: bo
     if (drift === "page-wall" && (route === "GET /" || route === "GET /notices") && /HeadlessChrome/.test(req.headers.get("user-agent") ?? "")) {
       return html(403, CHALLENGE_PAGE);
     }
+    if (route === "GET /login" && auth === "none" && drift === "sign-in-wall") return html(200, loginPage());
     if (route === "GET /") {
       const page = html(200, accountPage(auth, noteForm(drift)) + (drift === "bot-wall" ? BOT_SCRIPT : ""));
       if (auth === "login") return sessionOf(req) ? page : redirect(302, `${loginUrl}/login`);
@@ -410,6 +415,7 @@ export function startFixtureSite(opts: { port?: number; auth: Auth; control?: bo
       const name = url.searchParams.get("name") ?? "";
       if (name !== "none" && !DRIFTS.includes(name as Drift)) return json(400, { error: `name must be none or one of ${DRIFTS.join(", ")}` });
       drift = name === "none" ? null : (name as Drift);
+      wallCount = 0;
       return json(200, { drift });
     }
     const entry: RequestLogEntry = { method: req.method, host: url.host, path: url.pathname };
@@ -438,6 +444,7 @@ export function startFixtureSite(opts: { port?: number; auth: Auth; control?: bo
     setDrift(name) {
       if (name !== null && !DRIFTS.includes(name)) throw new Error(`unknown drift "${name}", expected one of ${DRIFTS.join(", ")}`);
       drift = name;
+      wallCount = 0;
     },
     revokeTokens: () => {
       tokens.clear();
