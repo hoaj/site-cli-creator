@@ -69,20 +69,23 @@ function pageSummary(entries: CaptureEntry[]): PageSummary[] {
   return [...pages.values()].map(({ path, document, operations }) => ({ path, ...(document ? { document } : {}), operations }));
 }
 
-type SiteHints = { origin?: string; loginHosts: string[] };
+type SiteHints = { origin?: string; loginHosts: string[]; tokenRequest?: string | RegExp };
 
-/** Origin and login hosts from the skill's site.ts, when it can be loaded. */
+/** Origin, login hosts and a login skill's tokenRequest from the skill's site.ts, when it can be loaded. */
 async function siteHints(skillDir: string): Promise<SiteHints> {
   const file = join(skillDir, "cli", "src", "site.ts");
   if (!existsSync(file)) return { loginHosts: [] };
   try {
     const site = (await import(pathToFileURL(file).href)).default as {
       origin?: unknown;
-      login?: { hosts?: unknown };
+      auth?: unknown;
+      login?: { hosts?: unknown; tokenRequest?: unknown };
     };
     const hosts = Array.isArray(site?.login?.hosts) ? site.login.hosts.filter((h): h is string => typeof h === "string") : [];
     const origin = typeof site?.origin === "string" && /^https?:\/\//.test(site.origin) ? site.origin : undefined;
-    return { origin, loginHosts: hosts };
+    const token = site?.login?.tokenRequest;
+    const tokenRequest = site?.auth === "login" && (typeof token === "string" || token instanceof RegExp) ? token : undefined;
+    return { origin, loginHosts: hosts, ...(tokenRequest !== undefined ? { tokenRequest } : {}) };
   } catch (error) {
     progress(`site.ts not loaded (${(error as Error).message}); using --url's origin`);
     return { loginHosts: [] };
@@ -233,6 +236,7 @@ type Options = {
   script?: (page: Page) => Promise<void>;
   origin: string;
   loginHosts: string[];
+  tokenRequest?: string | RegExp;
   write: boolean;
   writeOp?: string;
   allowRead: string[];
@@ -306,6 +310,7 @@ async function parseOptions(argv: string[]): Promise<Options> {
     script,
     origin,
     loginHosts,
+    tokenRequest: site.tokenRequest,
     write: values.write,
     writeOp: values["write-op"],
     allowRead: values["allow-read"],
@@ -685,6 +690,7 @@ await runTool(async () => {
     blockedRedirects: recorder.blockedRedirects,
     sockets,
     explore,
+    tokenRequest: options.tokenRequest,
   });
   return {
     task,

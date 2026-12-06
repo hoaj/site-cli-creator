@@ -571,6 +571,26 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
     expect((again.out.hints ?? []).join(" ")).not.toContain("login.hosts");
   }, 120_000);
 
+  test("site.ts login.tokenRequest that misses the first request with an authorization header: a hint names that request (#215)", async () => {
+    const skill = join(work, "token-request-skill");
+    const site = (token: string) => {
+      mkdirSync(join(skill, "cli", "src"), { recursive: true });
+      writeFileSync(join(skill, "cli", "src", "site.ts"), `export default { auth: "login", login: { hosts: [], tokenRequest: ${JSON.stringify(token)} } };\n`);
+    };
+    const hint = (r: { out: any }) => (r.out.hints ?? []).filter((h: string) => h.includes("tokenRequest"));
+    // The page's first authorized call is the profile GET; /graphql comes after it.
+    site("/graphql");
+    const r = await capture(skill, ["--script", join(work, "loaded.ts")]);
+    expect(r.code, r.stderr).toBe(0);
+    assertNoValues(r.everything);
+    expect(hint(r)).toHaveLength(1);
+    expect(hint(r)[0]).toContain("GET 127.0.0.1/api/customers/:id/profile");
+    site("/api/customers/");
+    const again = await capture(skill, ["--script", join(work, "loaded.ts")]);
+    expect(again.code, again.stderr).toBe(0);
+    expect(hint(again)).toEqual([]);
+  }, 120_000);
+
   test("--write: writes the page fires while loading, a persisted mutation and a write to another host are aborted; the user's click goes through", async () => {
     writesReceived = [];
     const r = await capture(join(work, "side-effect-skill"), ["--script", join(work, "side-effect.ts"), "--write"], "/side-effect");

@@ -1,4 +1,5 @@
 // What a finished Capture tells the agent to look at next (`hints` in its output).
+import { tokenMatches } from "../../starter/skill/cli/src/runtime/site";
 import type { OperationShape, SocketEntry } from "./operation-shape";
 
 export type CaptureFacts = {
@@ -23,7 +24,20 @@ export type CaptureFacts = {
   /** The WebSockets the pages opened. */
   sockets: SocketEntry[];
   explore: boolean;
+  /** site.ts login.tokenRequest, for a login skill. */
+  tokenRequest?: string | RegExp;
 };
+
+/**
+ * The first read the frontend sent with an `authorization` header (#215): not a sign-in step and not on a sign-in host.
+ * `operations` is in the order first sent, so it is the earliest call login can wait for.
+ */
+export function firstAuthorized(c: Pick<CaptureFacts, "operations" | "loginHosts" | "signInHosts">): OperationShape | undefined {
+  const signIn = new Set([...c.loginHosts, ...c.signInHosts]);
+  return c.operations.find(
+    (op) => "authorization" in op.request.headers && op.effect === "read" && !op.loginFlow && !op.navigation && !signIn.has(op.host),
+  );
+}
 
 export function captureHints(c: CaptureFacts): string[] {
   const hints: string[] = [];
@@ -65,6 +79,13 @@ export function captureHints(c: CaptureFacts): string[] {
     );
   }
   if (c.slugs) hints.push(c.slugs);
+  const first = c.tokenRequest === undefined ? undefined : firstAuthorized(c);
+  if (first && !tokenMatches(c.tokenRequest!, `https://${first.host}${first.path}`)) {
+    const named = first.kind === "graphql" ? `${first.host}${first.path} (GraphQL ${first.operation})` : `${first.method} ${first.host}${first.path}`;
+    hints.push(
+      `site.ts login.tokenRequest (${String(c.tokenRequest)}) does not match ${named}, the first request this Capture saw carry an authorization header. login waits for the first request tokenRequest matches: one the page sends only after its data loads never comes when that data call fails, so login cannot save a session during an auth Drift. If the start page sends ${named} on every load, point tokenRequest at it (reference/add-skill.md step 4).`,
+    );
+  }
   const declared = new Set(c.loginHosts);
   const undeclared = c.signInHosts.filter((h) => !declared.has(h));
   if (undeclared.length > 0) {

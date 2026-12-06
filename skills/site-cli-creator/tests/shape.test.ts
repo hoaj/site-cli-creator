@@ -1117,3 +1117,43 @@ describe("WebSockets (#90)", () => {
     expect(unstopped[0]).toContain("unstopped");
   });
 });
+
+describe("login.tokenRequest (#215)", () => {
+  const origin = "https://www.shop.example";
+  const facts = { write: false, loginHosts: [], signInHosts: ["login.idp.example"], suspects: [], blockedElsewhere: [], blockedRedirects: [], sockets: [], explore: false };
+  const bearer = { authorization: `Bearer ${SECRETS.token}`, "content-type": "application/json" };
+
+  /** A start page that signs in, loads its data over GraphQL, and only then asks who the user is. */
+  function signedInPage() {
+    const r = new CaptureRecorder({ origin, loginHosts: ["login.idp.example"] });
+    const send = (info: RequestInfo, body: unknown = {}) =>
+      r.record(r.plan(info)!, { response: { status: 200, headers: { "content-type": "application/json" }, body: json(body) } });
+    send(req({ url: `${origin}/account`, resourceType: "document" }));
+    send(req({ url: "https://login.idp.example/userinfo", headers: bearer }));
+    send(req({ url: `${origin}/oauth/token`, method: "POST", postData: Buffer.from("grant_type=authorization_code"), headers: { "content-type": "application/x-www-form-urlencoded" } }));
+    send(req({ url: `${origin}/api/session/post-login`, method: "POST", postData: json({}), headers: bearer }));
+    send(req({ url: `${origin}/api/config` }));
+    send(req({ url: `${origin}/graphql`, method: "POST", headers: bearer, postData: json({ operationName: "orders", query: "query orders { orders { id } }" }) }), { data: { orders: [] } });
+    send(req({ url: `${origin}/api/me`, headers: bearer }), { id: SECRETS.customerId });
+    return r.operations();
+  }
+
+  test("a tokenRequest that misses the first request carrying an authorization header gets a hint naming that request", () => {
+    const operations = signedInPage();
+    const hints = captureHints({ ...facts, operations, tokenRequest: "/api/me" }).filter((h) => h.includes("tokenRequest"));
+    expect(hints).toHaveLength(1);
+    // The first authorized read, not the sign-in steps before it, the login host's call, or the later /api/me.
+    expect(hints[0]).toContain("www.shop.example/graphql");
+    expect(hints[0]).toContain("orders");
+    expect(hints[0]).toContain("reference/add-skill.md");
+    assertNoSecrets(hints[0]!);
+  });
+
+  test("no hint when tokenRequest matches that request (a substring or a RegExp), without a tokenRequest, or when no request carried one", () => {
+    const operations = signedInPage();
+    for (const tokenRequest of ["/graphql", /\/graphql$/, undefined])
+      expect(captureHints({ ...facts, operations, tokenRequest }).join("\n")).not.toContain("tokenRequest");
+    const anonymous = operations.map((op) => ({ ...op, request: { ...op.request, headers: {} } }));
+    expect(captureHints({ ...facts, operations: anonymous, tokenRequest: "/api/me" }).join("\n")).not.toContain("tokenRequest");
+  });
+});
