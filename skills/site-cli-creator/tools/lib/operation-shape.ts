@@ -77,6 +77,14 @@ export type OperationShape = {
 export type CaptureEntry = Pick<OperationShape, "operation" | "kind" | "effect" | "method" | "host" | "path" | "pages" | "seen" | "aborted"> &
   Markers & { file: string };
 
+/**
+ * A WebSocket the pages opened, as a Capture lists it (#90): never an Operation. Frames are counted, never
+ * read: `sent` reached the site, `dropped` a read Capture kept from it (sent after a click, key press or
+ * submit), `received` came from it. `unstopped`: opened outside the page's own scripts (a Web Worker), so
+ * a read Capture could not drop its frames.
+ */
+export type SocketEntry = { host: string; path: string; pages: string[]; sent: number; received: number; dropped: number; unstopped?: true };
+
 /** The folder under captures/ an explore Capture goes to; never a Task's slug. */
 export const EXPLORE = "explore";
 

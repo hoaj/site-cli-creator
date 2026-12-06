@@ -34,6 +34,21 @@ export type SiteCtx = {
   call: Call;
 };
 
+/** A request a page of the site sent, as bootstrap's ctx.pageRequest returns it: what only the page's own request carries. */
+export type PageRequest = { url: string; headers: Record<string, string>; body?: string };
+
+/** What bootstrap gets: a SiteCtx, and Chrome on a page of the site. */
+export type BootstrapCtx = SiteCtx & {
+  /**
+   * Opens `url` (a page of the site) in a headless Chrome kept in memory and closed afterwards, and returns the first
+   * request the page sends, other than a page load, whose URL matches `match` (a substring, or a RegExp tested against
+   * the whole URL, as login.tokenRequest): a key the page's scripts put in a request to another host (a hosted search
+   * service). Nothing is clicked or typed; the page has 30 s to load, then the request 30 s more. A request of the page
+   * that site.never forbids is aborted and fails the bootstrap (NeverSent). Needs `bootstrapNeedsChrome: true` in site.ts.
+   */
+  pageRequest(url: string, match: string | RegExp): Promise<PageRequest>;
+};
+
 export type LoginConfig = {
   /** Page that leads to the site's login. */
   startUrl: string;
@@ -81,7 +96,8 @@ export type RefreshConfig = {
   /**
    * URL substring or RegExp of a request the sign-in sends whose JSON answer carries the refresh
    * token (an OAuth token endpoint). Leave it out when the refresh token is a cookie the session's
-   * cookie header already holds.
+   * cookie header already holds. A refresh grant a page sends here counts as an exchange once it is sent (refreshGrant), and
+   * on the CLI's own profile check --writes aborts it (SPEC §7).
    */
   from?: string | RegExp;
   /**
@@ -154,12 +170,18 @@ export type SiteConfig = {
    */
   signInWall?: SignInWall;
   /** auth "none" only: fetches a cookie or CSRF token a public API needs; returns headers to send. */
-  bootstrap?: (ctx: SiteCtx) => Promise<{ headers: Record<string, string>; ids?: Record<string, string> }>;
+  bootstrap?: (ctx: BootstrapCtx) => Promise<{ headers: Record<string, string>; ids?: Record<string, string> }>;
+  /**
+   * auth "none": bootstrap calls ctx.pageRequest, so this CLI skill needs Chrome. regen then sets needsChrome, install.sh
+   * and doctor look for Chrome, and remote mode needs Chrome in its image. ctx.pageRequest is refused without it.
+   */
+  bootstrapNeedsChrome?: boolean;
   /**
    * Non-GET requests the site's pages send that change no data (a token refresh, a post-login
    * call, analytics), so `check --writes` lets them through while a trigger runs. A string
    * matches as a substring of the URL path, a RegExp is tested against the whole URL. Every
-   * other non-GET request is aborted during triggers. Never list a request that writes.
+   * other non-GET request is aborted during triggers. Never list a request that writes. On the CLI's own profile, a page's
+   * refresh grant to login.refresh.from is aborted whatever this lists (SPEC §7).
    */
   readOnlyRequests?: Array<string | RegExp>;
   /**
@@ -287,6 +309,19 @@ export function decodeJwt(token: string): Record<string, unknown> {
 
 export function tokenMatches(pattern: string | RegExp, url: string): boolean {
   return typeof pattern === "string" ? url.includes(pattern) : pattern.test(url);
+}
+
+/**
+ * A request that may spend the refresh token login.refresh.from names (SPEC §7, #100): a non-GET to `from` whose parsed body is a
+ * refresh grant: grant_type "refresh_token", or no grant_type and a top-level field named like a refresh token. A code exchange
+ * or a token mint ({ client_id }) starts a new token family and is none. Shapes only: grant_type values are protocol constants.
+ */
+export function refreshGrant(site: Site, method: string, url: string, body: unknown): boolean {
+  const from = site.auth === "login" ? site.login?.refresh?.from : undefined;
+  if (from === undefined || ["GET", "HEAD", "OPTIONS"].includes(method) || !tokenMatches(from, url)) return false;
+  if (!body || typeof body !== "object" || Array.isArray(body)) return false;
+  const grant = (body as Record<string, unknown>).grant_type;
+  return grant === "refresh_token" || (grant === undefined && Object.keys(body).some((k) => /refresh.?token/i.test(k)));
 }
 
 export function isLoginHost(site: Site, url: string): boolean {

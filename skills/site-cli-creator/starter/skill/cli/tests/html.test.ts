@@ -139,6 +139,79 @@ two</a> and <a href="/b"><em>Name</em> three</a><br>Name four<br></p></div><div 
   });
 });
 
+describe("jsVar: the JSON literal an inline script assigns to a variable (#112)", () => {
+  const wrap = (...scripts: string[]) => `<!doctype html><html><body>${scripts.map((s) => `<script>${s}</script>`).join("")}</body></html>`;
+  const events = { css: "script", jsVar: "recurringEvents" } as const;
+  const read = (page: string, field: { css: string; jsVar: string } = events) => extractHtml(page, { v: field });
+
+  test("reads the literal among other code, string-aware, from let/const/var and window.<name>", () => {
+    const page = `<!doctype html><html><body><script src="/x.js"></script><script>const locale = "da"; var recurringEventsOld = 1; let recurringEvents = [{"title":"Koncert [udsolgt]","note":"a \\"quoted\\" }","start":"2026-12-01"}]; function f(){ return "]"; }</script><script>window.state = {"page":{"n":2}};</script></body></html>`;
+    expect(extractHtml(page, { events, state: { css: "script", jsVar: "state" } })).toEqual({
+      ok: true,
+      value: { events: [{ title: "Koncert [udsolgt]", note: 'a "quoted" }', start: "2026-12-01" }], state: { page: { n: 2 } } },
+    });
+    expect(read(wrap("var recurringEvents=[1]"))).toEqual({ ok: true, value: { v: [1] } });
+    expect(read(wrap('const recurringEvents = {\n  "a": [1, {"b": null}]\n};'))).toEqual({ ok: true, value: { v: { a: [1, { b: null }] } } });
+  });
+
+  test("an assignment in a comment or a string is never read, and a literal that is not JSON hides no later one", () => {
+    for (const before of [
+      "// let recurringEvents = [];\n",
+      "/* window.recurringEvents = {} */",
+      "const s = 'var recurringEvents = [2]';",
+      'const s = "let recurringEvents = [2]";',
+      "const s = `var recurringEvents = [2]`;",
+      "var a = {q: 'x\"y'};",
+    ]) {
+      expect(read(wrap(`${before} let recurringEvents = [1];`)), before).toEqual({ ok: true, value: { v: [1] } });
+    }
+  });
+
+  test("the first script that assigns it wins; css narrows which scripts are read", () => {
+    const page = `<!doctype html><html><body><script id="first">var x = [1]</script><script id="second">var x = [2]</script></body></html>`;
+    expect(read(page, { css: "script", jsVar: "x" })).toEqual({ ok: true, value: { v: [1] } });
+    expect(read(page, { css: "script#second", jsVar: "x" })).toEqual({ ok: true, value: { v: [2] } });
+    // Two functions in one script: the first assignment, which the Capture marks (jsVarsRepeated) so a draft narrows it.
+    expect(read(wrap('function a(){ const data = {"a":1} } function b(){ const data = {"b":2} }'), { css: "script", jsVar: "data" })).toEqual({ ok: true, value: { v: { a: 1 } } });
+  });
+
+  test("a variable no script assigns a literal to is null, never a throw", () => {
+    for (const script of [
+      "var other = [1]",
+      "if (recurringEvents == [1]) {}",
+      "myrecurringEvents = [1]",
+      "var myrecurringEvents = [1]",
+      "obj.recurringEvents = [1]",
+      "recurringEvents = [1]",
+      "var recurringEvents = load();",
+    ]) {
+      expect(read(wrap(script)), script).toEqual({ ok: true, value: { v: null } });
+    }
+    expect(read("<p>no script</p>")).toEqual({ ok: true, value: { v: null } });
+    // The later assignment is itself a supported form, so it is read.
+    expect(read(wrap("var recurringEvents = load(); window.recurringEvents = [1]"))).toEqual({ ok: true, value: { v: [1] } });
+  });
+
+  test("a literal that is not JSON is Drift (invalid_json) at the field's path, in a list too", () => {
+    expect(read(wrap('let recurringEvents = [{title: "a"}];'))).toEqual({ ok: false, path: "v", code: "invalid_json" });
+    expect(read(wrap('let recurringEvents = [{"a":1}'))).toEqual({ ok: false, path: "v", code: "invalid_json" });
+    const list = `<ul><li><script>var d = {x: 1}</script></li></ul>`;
+    expect(extractHtml(list, { items: { each: "li", fields: { d: { css: "script", jsVar: "d" } } } })).toEqual({ ok: false, path: "items[].d", code: "invalid_json" });
+  });
+
+  test("a jsVar that is not a JavaScript variable name is a Contract bug; jsVar combines with no other option", () => {
+    expect(() => read(wrap("var x = [1]"), { css: "script", jsVar: "not-a-name" })).toThrow(/jsVar/);
+    // @ts-expect-error
+    extractHtml("", { v: { css: "script", jsVar: "x", all: true } });
+    // @ts-expect-error
+    extractHtml("", { v: { css: "script", jsVar: "x", attr: "src" } });
+    // @ts-expect-error
+    extractHtml("", { v: { css: "script", jsVar: "x", json: true } });
+    // @ts-expect-error
+    extractHtml("", { v: { css: "script", jsVar: "x", lines: true } });
+  });
+});
+
 const listEvents = defineOperation({
   name: "GET /events",
   effect: "read",
@@ -172,6 +245,31 @@ describe("an HTML Operation through the Client", () => {
       const text = JSON.stringify({ message: e.message, diff: e.diff, fingerprint: e.fingerprint });
       for (const planted of ["Koncert", "Foredrag", "Biblioteket", "Planted", "2026-12-01"]) expect(text).not.toContain(planted);
     }
+  });
+
+  test("a jsVar literal that is no longer JSON, or a variable that is gone, is Drift naming the field, with no page value (#112)", async () => {
+    const calendar = defineOperation({
+      name: "GET /calendar",
+      effect: "read",
+      rest: { method: "GET", path: "/calendar" },
+      html: { fields: { events: { css: "script", jsVar: "recurringEvents" } } },
+      variables: z.object({}),
+      response: z.object({ events: z.array(z.object({ title: z.string() })) }),
+    });
+    const page = (script: string) => `<!doctype html><html><body><h1>Kalender</h1><script>${script}</script></body></html>`;
+    const run = async (body: string) => {
+      const { fetch } = fakeFetch(() => htmlResponse(body));
+      return client(makeSite(), makeDeps(fetch, home.dir).deps).call(calendar, {});
+    };
+    expect(await run(page('let recurringEvents = [{"title":"Planted Koncert"}];'))).toEqual({ events: [{ title: "Planted Koncert" }] });
+    const notJson = await failure(run(page('let recurringEvents = [{title: "Planted Koncert"}];')));
+    expect(notJson.kind).toBe("drift");
+    expect(notJson.fingerprint).toBe("acme:shop:GET /calendar:html:events:invalid_json");
+    expect(notJson.diff).toEqual([{ path: "events", code: "invalid_json" }]);
+    const gone = await failure(run(page('let events = [{"title":"Planted Koncert"}];')));
+    expect(gone.kind).toBe("drift");
+    expect(gone.fingerprint).toBe("acme:shop:GET /calendar:zod:events:invalid_type");
+    for (const e of [notJson, gone]) expect(JSON.stringify({ message: e.message, diff: e.diff, fingerprint: e.fingerprint })).not.toContain("Planted");
   });
 
   test("an empty answer from a fragment endpoint is an empty fragment: no results, not Drift (review)", async () => {

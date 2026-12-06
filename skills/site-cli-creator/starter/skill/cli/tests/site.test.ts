@@ -1,7 +1,7 @@
 // site.ts helpers: config problems, the test-only origin override, login hosts, JWT claims.
 import { describe, expect, test } from "bun:test";
 import { chromeMissing, loginTimeoutMs, siteCookie } from "../src/runtime/login";
-import { decodeJwt, effectiveOrigin, isLoginHost, rebase, siteProblems, tokenMatches } from "../src/runtime/site";
+import { decodeJwt, effectiveOrigin, isLoginHost, rebase, refreshGrant, siteProblems, tokenMatches } from "../src/runtime/site";
 import { loginSite, makeSite } from "./helpers";
 
 describe("siteProblems", () => {
@@ -123,6 +123,28 @@ test("tokenRequest is a substring or a RegExp", () => {
   expect(tokenMatches("/api/", "https://x.test/api/me")).toBe(true);
   expect(tokenMatches("/api/", "https://x.test/graphql")).toBe(false);
   expect(tokenMatches(/\/graphql$/, "https://x.test/graphql")).toBe(true);
+});
+
+test("refreshGrant: a non-GET to login.refresh.from whose body is a refresh grant; not a code exchange, a token mint, a GET or GraphQL (#100)", () => {
+  const refresh = { from: "/oauth/token", keep: () => ({}), renew: async () => null };
+  const s = loginSite({ login: { ...loginSite().login!, refresh } });
+  const u = `${s.origin}/oauth/token`;
+  expect(refreshGrant(s, "POST", u, { grant_type: "refresh_token", refresh_token: "x" })).toBe(true);
+  expect(refreshGrant(s, "POST", u, { refresh_token: "x" })).toBe(true);
+  expect(refreshGrant(s, "POST", u, { refreshToken: "x" })).toBe(true);
+  // A login host still matches `from`.
+  expect(refreshGrant(s, "POST", "https://login.example.test/oauth/token", { grant_type: "refresh_token" })).toBe(true);
+  // A token mint ({ client_id }, reference/contracts.md) or a code exchange starts a new token family.
+  expect(refreshGrant(s, "POST", u, { client_id: "c" })).toBe(false);
+  expect(refreshGrant(s, "POST", u, { grant_type: "authorization_code", code: "x" })).toBe(false);
+  for (const body of [{}, "x", undefined, ["refresh_token"]]) expect(refreshGrant(s, "POST", u, body)).toBe(false);
+  expect(refreshGrant(s, "GET", u, { grant_type: "refresh_token" })).toBe(false);
+  expect(refreshGrant(s, "POST", `${s.origin}/api/orders`, { grant_type: "refresh_token" })).toBe(false);
+  expect(refreshGrant(loginSite(), "POST", u, { grant_type: "refresh_token" })).toBe(false);
+  expect(refreshGrant(makeSite(), "POST", u, { grant_type: "refresh_token" })).toBe(false);
+  // Only top-level fields count: a GraphQL request is judged by its documents.
+  const graphql = loginSite({ login: { ...loginSite().login!, refresh: { ...refresh, from: "/graphql" } } });
+  expect(refreshGrant(graphql, "POST", `${s.origin}/graphql`, { query: "mutation R { refreshToken }", variables: { refreshToken: "x" } })).toBe(false);
 });
 
 test("decodeJwt reads the claims of a bearer token (base64url, no padding)", () => {

@@ -1,11 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { bodyShape } from "../tools/lib/body-shape";
+import { captureHints } from "../tools/lib/capture-hints";
 import { describeQuery, graphqlFromBody, graphqlFromSearch, isGraphqlPath, NUMBERS_REDACTED, redactQuery } from "../tools/lib/graphql";
-import { shapeFileNames } from "../tools/lib/operation-shape";
-import { bearerClaims, CaptureRecorder, setCookieNames, type RequestInfo } from "../tools/lib/recorder";
+import { shapeFileNames, type OperationShape } from "../tools/lib/operation-shape";
+import { bearerClaims, blockedBy, CaptureRecorder, setCookieNames, type RequestInfo } from "../tools/lib/recorder";
 import { LinkedSlugs, slugHint } from "../tools/lib/linked-slugs";
 import { isSignInStep } from "../tools/lib/sign-in-steps";
-import { htmlInJson, htmlOutline } from "../tools/lib/html-outline";
+import { htmlInJson, htmlOutline, mergeOutlines, outlineHasData, type HtmlNode } from "../tools/lib/html-outline";
+import { accountPage } from "../fixtures/site/pages";
 import { isIdLike, isValueLikeKey, mergeShapes, redactPath, shapeOf } from "../tools/lib/shape";
 
 // Values that must never show up in anything the Capture produces.
@@ -222,8 +224,11 @@ query getCustomer($id: ID!, $id2: ID) {
   });
 });
 
+/** The tab a request comes from unless a test names another (capture.ts passes the Playwright Page). */
+const TAB = { tab: "first" };
+
 function req(partial: Partial<RequestInfo> & { url: string }): RequestInfo {
-  return { method: "GET", headers: {}, postData: null, resourceType: "fetch", ...partial };
+  return { method: "GET", headers: {}, postData: null, resourceType: "fetch", tab: TAB, ...partial };
 }
 
 const json = (v: unknown) => Buffer.from(JSON.stringify(v));
@@ -298,7 +303,7 @@ describe("CaptureRecorder", () => {
     expect(read.shouldAbort(read.plan(login)!)).toBe(false);
 
     const write = new CaptureRecorder({ origin, allowWrite: true });
-    write.noteGesture();
+    write.noteGesture(TAB);
     expect(write.shouldAbort(write.plan(post())!)).toBe(false);
     expect(write.shouldAbort(write.plan(post())!)).toBe(true);
   });
@@ -335,7 +340,7 @@ describe("CaptureRecorder", () => {
     expect(r.plan(req({ url: `${origin}/api/session` }))!.loginFlow).toBe(false); // reads need no exemption
 
     const write = new CaptureRecorder({ origin, allowWrite: true });
-    write.noteGesture();
+    write.noteGesture(TAB);
     expect(write.shouldAbort(write.plan(post(`${origin}/oauth/token`))!)).toBe(false);
     expect(write.shouldAbort(write.plan(post(`${origin}/api/notes`))!)).toBe(false); // the sign-in did not use up the one write
     expect(write.shouldAbort(write.plan(post(`${origin}/api/notes`))!)).toBe(true);
@@ -460,25 +465,104 @@ describe("Capture safety", () => {
     const r = new CaptureRecorder({ origin, allowWrite: true });
     const quote = post(`${origin}/graphql`, { operationName: "createQuote", query: "mutation createQuote { createQuote { id } }" });
     expect(r.shouldAbort(r.plan(quote)!)).toBe(true); // page load, no gesture yet
-    r.noteGesture();
+    r.noteGesture(TAB);
     expect(r.shouldAbort(r.plan(post(`${origin}/api/settings`))!)).toBe(false);
     expect(r.wrote).toBe("POST /api/settings");
     expect(r.shouldAbort(r.plan(quote)!)).toBe(true); // one write only
     // A new page starts over.
     const again = new CaptureRecorder({ origin, allowWrite: true });
-    again.noteGesture();
-    again.noteNavigation();
+    again.noteGesture(TAB);
+    again.noteNavigation(TAB);
     expect(again.shouldAbort(again.plan(quote)!)).toBe(true);
   });
 
   test("--write-op names the write that may go through, gesture or not", () => {
     const r = new CaptureRecorder({ origin, allowWrite: true, writeOp: "POST /api/settings" });
-    r.noteGesture();
+    r.noteGesture(TAB);
     expect(r.shouldAbort(r.plan(post(`${origin}/graphql`, { operationName: "createQuote", query: "mutation createQuote { a }" }))!)).toBe(true);
     expect(r.shouldAbort(r.plan(post(`${origin}/api/settings`))!)).toBe(false);
     expect(r.wrote).toBe("POST /api/settings");
     const gql = new CaptureRecorder({ origin, allowWrite: true, writeOp: "addNote" });
     expect(gql.shouldAbort(gql.plan(post(`${origin}/graphql`, { operationName: "addNote", query: "mutation addNote { a }" }))!)).toBe(false);
+  });
+
+  describe("an API version segment (#103)", () => {
+    const api = "https://abc-dsn.search.example";
+    const answered = { response: { status: 200, headers: { "content-type": "application/json" }, body: json({ hits: [] }) } };
+    /** The Operations a read Capture writes after these GETs. */
+    const names = (o: string, urls: string[]) => {
+      const r = new CaptureRecorder({ origin: o });
+      for (const url of urls) r.record(r.plan(req({ url }))!, answered);
+      return r.operations().map((s) => s.operation);
+    };
+
+    test("a single digit 1-9 that every REST call to a host starts with is kept (an API version), not :id", () => {
+      const r = new CaptureRecorder({ origin: api, allowRead: ["/indexes/events/query"] });
+      const search = req({ url: `${api}/1/indexes/events/query`, method: "POST", postData: json({ query: "" }), headers: { "content-type": "application/json" } });
+      for (const call of [req({ url: `${api}/1/indexes/events/settings` }), search]) {
+        const planned = r.plan(call)!;
+        expect(r.shouldAbort(planned)).toBe(false);
+        r.record(planned, answered);
+      }
+      const ops = r.operations();
+      expect(ops.map((s) => s.operation)).toEqual(["GET /1/indexes/events/settings", "POST /1/indexes/events/query"]);
+      expect(ops.map((s) => (s.kind === "rest" ? s.path : ""))).toEqual(["/1/indexes/events/settings", "/1/indexes/events/query"]);
+    });
+
+    test("but not when the calls to a host differ in it, a call lacks it, nothing follows it, it is 0 or it is longer", () => {
+      expect(names(api, [`${api}/1/items/a`, `${api}/2/items/b`])).toEqual(["GET /:id/items/a", "GET /:id/items/b"]);
+      expect(names(api, [`${api}/1/a`, `${api}/b`])).toEqual(["GET /:id/a", "GET /b"]);
+      expect(names(api, [`${api}/7`])).toEqual(["GET /:id"]);
+      expect(names(api, [`${api}/0/x`])).toEqual(["GET /:id/x"]);
+      expect(names(api, [`${api}/1234/x`])).toEqual(["GET /:id/x"]);
+      // Per host: each host's calls decide for that host.
+      expect(names("https://www.shop.example", ["https://api.shop.example/1/x", "https://cdn.shop.example/2/y"])).toEqual(["GET /1/x", "GET /2/y"]);
+    });
+
+    test("two digits are never a version: a user's id first in every path is :id, in every output, and so is a rare two-digit version (SPEC §3, review)", () => {
+      const site = "https://www.shop.example";
+      const r = new CaptureRecorder({ origin: site, allowWrite: true });
+      for (const url of [`${site}/42/orders`, `${site}/42/profile`]) r.record(r.plan(req({ url }))!, answered);
+      r.noteGesture(TAB);
+      const write = r.plan(req({ url: `${site}/42/orders`, method: "POST", postData: json({}), headers: { "content-type": "application/json" } }))!;
+      expect(r.shouldAbort(write)).toBe(false);
+      r.record(write, answered);
+      const ops = r.operations();
+      expect(ops.map((s) => s.operation)).toEqual(["GET /:id/orders", "GET /:id/profile", "POST /:id/orders"]);
+      expect(ops.map((s) => (s.kind === "rest" ? s.path : ""))).toEqual(["/:id/orders", "/:id/profile", "/:id/orders"]);
+      expect(r.wrote).toBe("POST /:id/orders");
+      expect(JSON.stringify(ops)).not.toMatch(/\/42\b/);
+      expect(names(api, [`${api}/10/x`, `${api}/10/y`])).toEqual(["GET /:id/x", "GET /:id/y"]);
+    });
+
+    test("a 1 the Capture sent or received elsewhere (?page=1, an objectID, an id) leaves the version alone (review)", () => {
+      const r = new CaptureRecorder({ origin: api });
+      const answer = (body: unknown) => ({ response: { ...answered.response, body: json(body) } });
+      r.record(r.plan(req({ url: `${api}/1/indexes/events/query?page=1` }))!, answer({ hits: [{ objectID: "1" }] }));
+      r.record(r.plan(req({ url: `${api}/1/indexes/events/settings` }))!, answer({ id: 1 }));
+      expect(r.operations().map((s) => s.operation)).toEqual(["GET /1/indexes/events/query", "GET /1/indexes/events/settings"]);
+      expect(r.operations().map((s) => (s.kind === "rest" ? s.path : ""))).toEqual(["/1/indexes/events/query", "/1/indexes/events/settings"]);
+    });
+
+    test("--write-op takes the write by the name the Capture writes for it", () => {
+      const r = new CaptureRecorder({ origin: api, allowWrite: true, writeOp: "POST /1/indexes/events/query" });
+      const planned = r.plan(req({ url: `${api}/1/indexes/events/query`, method: "POST", postData: json({}), headers: { "content-type": "application/json" } }))!;
+      expect(r.shouldAbort(planned)).toBe(false);
+      r.record(planned, answered);
+      expect(r.wrote).toBe("POST /1/indexes/events/query");
+    });
+
+    test("--write-op takes back the name `wrote` gave a write with an API version and an id (review)", () => {
+      const put = (id: string) => req({ url: `${api}/1/indexes/events/${id}`, method: "PUT", postData: json({}), headers: { "content-type": "application/json" } });
+      const first = new CaptureRecorder({ origin: api, allowWrite: true });
+      first.noteGesture(TAB);
+      const planned = first.plan(put("12345"))!;
+      expect(first.shouldAbort(planned)).toBe(false);
+      first.record(planned, answered);
+      expect(first.wrote).toBe("PUT /1/indexes/events/:id");
+      const again = new CaptureRecorder({ origin: api, allowWrite: true, writeOp: first.wrote });
+      expect(again.shouldAbort(again.plan(put("67890"))!)).toBe(false);
+    });
   });
 
   test("writes outside the recorded scope are aborted too, except sign-in steps and --allow-read", () => {
@@ -493,6 +577,35 @@ describe("Capture safety", () => {
     expect(r.allowElsewhere({ method: "POST", url: "https://search.example.net/1/indexes/x/queries", resourceType: "fetch" })).toBe(true);
     expect(r.allowElsewhere({ method: "POST", url: "https://www.google-analytics.com/g/collect", resourceType: "ping" })).toBe(false);
     expect(r.allowElsewhere({ method: "POST", url: "data:text/plain,x", resourceType: "fetch" })).toBe(true);
+  });
+
+  test("--block: a part of a URL is never planned, wins over sign-in steps and --allow-read, and is listed redacted (#126)", () => {
+    const site = "https://www.example.dk";
+    const r = new CaptureRecorder({ origin: site, allowRead: ["/api/track"], block: ["/api/", "?format=", ".json"] });
+    const never: RequestInfo[] = [
+      req({ url: `${site}/api/customers/12345678` }),
+      req({ url: `${site}/side?format=rss`, resourceType: "document" }),
+      req({ url: `${site}/side.json` }),
+      // --allow-read names it, and a grant_type form is a sign-in step: --block still wins.
+      req({ url: `${site}/api/track`, method: "POST" }),
+      req({ url: `${site}/api/token`, method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, postData: Buffer.from("grant_type=password") }),
+    ];
+    for (const c of never) expect({ c: `${c.method} ${c.url}`, plan: r.plan(c) }).toEqual({ c: `${c.method} ${c.url}`, plan: null });
+    expect(r.plan(req({ url: `${site}/apiary` }))).not.toBeNull();
+    expect(r.blocks({ method: "POST", url: "https://cdn.other.net/api/collect" })).toBe(true);
+    expect(r.blocks({ method: "GET", url: `${site}/apiary` })).toBe(false);
+    expect(r.blockedRedirect({ method: "GET", url: `${site}/api/after` })).toBe(true);
+    expect(r.blockedRedirects).toEqual(["GET www.example.dk/api/after"]);
+    expect(r.blocks({ method: "GET", url: `${site}/api/customers/12345678?email=a@b.dk` })).toBe(true);
+    expect(r.blockedRequests).toEqual(["GET www.example.dk/api/customers/:id", "POST cdn.other.net/api/collect"]);
+    expect(JSON.stringify([r.blockedRequests, r.blockedRedirects])).not.toMatch(/12345678|a@b\.dk/);
+
+    expect(blockedBy(`${site}/api/x`, ["/api/"])).toBe("/api/");
+    expect(blockedBy("http://127.0.0.1:3000/api/x", ["127.0.0.1:3000/api/"])).toBe("127.0.0.1:3000/api/");
+    expect(blockedBy("http://127.0.0.1:3000/api/x", ["127.0.0.1/api/"])).toBe("127.0.0.1/api/");
+    expect(blockedBy("data:text/plain,/api/", ["/api/"])).toBeUndefined();
+    // A `$` inside a query is a URL character (OData).
+    expect(blockedBy("https://x.dk/odata?$format=json", ["?$format="])).toBe("?$format=");
   });
 
   test("an OAuth token request (a POST whose body has grant_type) is a sign-in step on any host (#85)", () => {
@@ -875,7 +988,7 @@ describe("HTML outlines (#102)", () => {
       const r = new CaptureRecorder({ origin, allowWrite: true });
       const me = r.plan(req({ url: `${origin}/api/me` }))!;
       r.record(me, { response: { status: 200, headers: { "content-type": "application/json" }, body: json({ username: "mette-larsen" }) } });
-      r.noteGesture();
+      r.noteGesture(TAB);
       const post = r.plan(req({ url: `${origin}/api/users/mette-larsen/follow`, method: "POST" }))!;
       expect(r.shouldAbort(post)).toBe(false);
       r.record(post, {});
@@ -913,5 +1026,212 @@ describe("HTML outlines (#102)", () => {
     ]);
     // The HTML strings are still listed, for an agent that needs them.
     expect(ops[1]!.responses[0]!.htmlInJson?.map((e) => e.path)).toEqual(["items[].descriptionHtml"]);
+  });
+
+  const flat = (nodes: HtmlNode[]): HtmlNode[] => nodes.flatMap((n) => [n, ...flat(n.children ?? [])]);
+  const scripts = (html: string) => flat(htmlOutline(html).outline).filter((n) => n.tag === "script");
+
+  test("an inline script's JSON literals assigned to variables are Shapes by name, never values (#112)", () => {
+    const page = `<!doctype html><html><head><script src="/app.js"></script><script>var t="${SECRETS.token}"</script></head><body><h1>x</h1>
+<script>var cfg = {"key":"${SECRETS.token}"}; let recurringEvents = [{"title":"${SECRETS.name}","start":"2026-01-01"}]; var notJson = {a: "${SECRETS.email}"}; var dataLayer = []; var x_12345678 = {"a":1}; var __proto__ = {"a":1}; window.__STATE__ = {"n":${SECRETS.amount}}</script>
+<script type="text/template"><p>${SECRETS.street}</p></script></body></html>`;
+    const { outline } = htmlOutline(page);
+    assertNoSecrets(JSON.stringify(outline));
+    const found = scripts(page);
+    // The src script and the one holding only a string get no node; the text/template one has no literal either.
+    expect(found).toHaveLength(1);
+    const jsVars = found[0]!.jsVars!;
+    expect(Object.getPrototypeOf(jsVars)).toBe(Object.prototype);
+    expect(Object.keys(jsVars)).toEqual(["cfg", "recurringEvents", "dataLayer", "__STATE__"]);
+    expect(jsVars).toEqual({
+      cfg: { type: "object", fields: { key: { type: "string" } } },
+      recurringEvents: { type: "array", items: { type: "object", fields: { title: { type: "string" }, start: { type: "string", format: "date" } } } },
+      dataLayer: { type: "array" },
+      __STATE__: { type: "object", fields: { n: { type: "number" } } },
+    });
+    expect(found[0]!.jsVarsRepeated).toBeUndefined();
+  });
+
+  test("a name the page assigns a JSON literal to more than once is marked jsVarsRepeated (#112)", () => {
+    const found = scripts('<p>x</p><script>function a(){ const data = {"x":1} }</script><script>var data = {"y":[1]}; var once = [1]</script>');
+    // The two sibling scripts collapse into one node, as any repeated sibling does: only the count tells them apart.
+    expect(found.map((n) => [Object.keys(n.jsVars ?? {}), n.jsVarsRepeated])).toEqual([[["data", "once"], ["data"]]]);
+    expect(scripts('<script>function a(){ const data = {"x":1} } function b(){ const data = {"y":2} }</script><div><script>var once = [1]</script></div>').map((n) => n.jsVarsRepeated)).toEqual([["data"], undefined]);
+    // Two scripts with one signature collapse; the merged node keeps both names and the marker.
+    const merged = mergeOutlines([{ tag: "script", jsVars: { a: { type: "array" } }, jsVarsRepeated: ["a"] }], [{ tag: "script", jsVars: { a: { type: "array", items: { type: "number" } }, b: { type: "null" } }, jsVarsRepeated: ["b"] }]);
+    expect(merged).toEqual([{ tag: "script", jsVars: { a: { type: "array", items: { type: "number" } }, b: { type: "null" } }, jsVarsRepeated: ["a", "b"] }]);
+    // A name that Object.prototype also has is merged as the variable it is.
+    expect(mergeOutlines([{ tag: "script", jsVars: { toString: { type: "array" as const } } }], [{ tag: "script", jsVars: { a: { type: "null" } } }])[0]!.jsVars).toEqual({ toString: { type: "array" as const }, a: { type: "null" as const } });
+  });
+
+  test("a SPA shell whose only script holds a variable's literal is still no data (#112 leaves outlineHasData alone)", () => {
+    expect(outlineHasData(htmlOutline('<div id="root"></div><script>window.__STATE__ = {"events":[1]}</script>').outline)).toBe(false);
+  });
+
+  test("the fixture's front page outlines its QUERIES literal only: the rest of its script is not JSON (#112)", () => {
+    const found = scripts(accountPage("none"));
+    expect(found.map((n) => Object.keys(n.jsVars ?? {}))).toEqual([["QUERIES"]]);
+  });
+
+  test("the first assignment of a name in a script decides, as at runtime: one that is no JSON leaves no Shape, and every one counts (#112)", () => {
+    // One script: init code's literal comes first, so a jsVar field could never read the later JSON one.
+    expect(scripts('<h1>K</h1><script>function init(){ const data = {el: "#cal"}; } var data = [{"title":"a"}];</script>')).toEqual([]);
+    // Two scripts: the later one's Shape stays, marked repeated, so the draft says to narrow css to it.
+    const found = scripts('<h1>K</h1><script>function init(){ const events = {el: "#cal"}; }</script><script id="cal-js-extra">var events = [{"title":"a","start":"2026-01-01"}];</script>');
+    expect(found.map((n) => [n.id, Object.keys(n.jsVars ?? {}), n.jsVarsRepeated])).toEqual([["cal-js-extra", ["events"], ["events"]]]);
+    // A JSON literal first and another literal after it: the first is what a jsVar field reads.
+    expect(scripts('<script>var data = [1]; function f(){ const data = {a: 1}; }</script>').map((n) => [n.jsVars, n.jsVarsRepeated])).toEqual([[{ data: { type: "array", items: { type: "number" } } }, ["data"]]]);
+  });
+});
+
+describe("WebSockets (#90)", () => {
+  const origin = "https://www.shop.example";
+
+  test("every socket a page opens, on any host, is listed: path redacted like a REST path, query dropped, frames counted, merged once redacted", () => {
+    const r = new CaptureRecorder({ origin });
+    r.plan(req({ url: `${origin}/api/search?query=Fjordkaffe&near=Kaffegrisen` }));
+    const live = r.noteSocket("wss://www.shop.example/live/99812345/stream?token=tok_live_abcdef", `${origin}/app`);
+    r.noteFrame(live, "sent");
+    r.noteFrame(live, "received");
+    r.noteFrame(live, "received");
+    const again = r.noteSocket("wss://www.shop.example/live/12345678/stream", `${origin}/other`);
+    r.noteFrame(again, "received");
+    r.noteFrame(again, "dropped");
+    r.noteSocket("wss://www.shop.example/rooms/Fjordkaffe", `${origin}/app`);
+    r.noteSocket("wss://www.shop.example/rooms/Kaffegrisen", `${origin}/app`);
+    // A chat widget's socket on another host, opened from a page off the site, outside the page's scripts (a Web Worker).
+    r.noteUnrouted(r.noteSocket("wss://widget.chat.example/socket", "https://elsewhere.example/x"));
+    expect(r.sockets()).toEqual([
+      { host: "www.shop.example", path: "/live/:id/stream", pages: ["/app", "/other"], sent: 1, received: 3, dropped: 1 },
+      { host: "www.shop.example", path: "/rooms/:id", pages: ["/app"], sent: 0, received: 0, dropped: 0 },
+      { host: "widget.chat.example", path: "/socket", pages: [], sent: 0, received: 0, dropped: 0, unstopped: true },
+    ]);
+    expect(JSON.stringify(r.sockets())).not.toMatch(/tok_live|99812345|12345678|Fjordkaffe|Kaffegrisen/);
+    // With --write nothing is dropped, so a socket the Capture cannot reach is no exception.
+    const write = new CaptureRecorder({ origin, allowWrite: true });
+    write.noteUnrouted(write.noteSocket("wss://widget.chat.example/socket"));
+    expect(write.sockets()).toEqual([{ host: "widget.chat.example", path: "/socket", pages: [], sent: 0, received: 0, dropped: 0 }]);
+  });
+
+  test("a read Capture drops what a page sends over a WebSocket after a click, key press or submit, until the next page load; not on a login host, not with --write", () => {
+    const r = new CaptureRecorder({ origin, loginHosts: ["auth.partner.net"] });
+    const url = "wss://www.shop.example/live";
+    expect(r.dropsFrame(url, TAB)).toBe(false);
+    r.noteGesture(TAB);
+    expect(r.dropsFrame(url, TAB)).toBe(true);
+    expect(r.dropsFrame("wss://chat.other.net/ws", TAB)).toBe(true);
+    expect(r.dropsFrame("wss://auth.partner.net/ws", TAB)).toBe(false);
+    expect(r.dropsFrame("wss://acme.okta.com/ws", TAB)).toBe(false);
+    r.noteNavigation(TAB);
+    expect(r.dropsFrame(url, TAB)).toBe(false);
+    const write = new CaptureRecorder({ origin, allowWrite: true });
+    write.noteGesture(TAB);
+    expect(write.dropsFrame(url, TAB)).toBe(false);
+  });
+
+  test("gestures count per page: a click in one page drops none of another's frames, and a page load starts over only in its own page (review)", () => {
+    const r = new CaptureRecorder({ origin });
+    const url = "wss://www.shop.example/live";
+    const other = { tab: "second" };
+    r.noteGesture(TAB);
+    expect(r.dropsFrame(url, TAB)).toBe(true);
+    expect(r.dropsFrame(url, other)).toBe(false);
+    r.noteNavigation(other);
+    expect(r.dropsFrame(url, TAB)).toBe(true);
+    // A socket whose page the Capture does not know: any page's click counts.
+    expect(r.dropsFrame(url, undefined)).toBe(true);
+    r.noteNavigation(TAB);
+    expect(r.dropsFrame(url, TAB)).toBe(false);
+    expect(r.dropsFrame(url, undefined)).toBe(false);
+
+    // --write: the write after a click goes through from that page only; another page's load leaves the click standing.
+    const w = new CaptureRecorder({ origin, allowWrite: true });
+    const save = (tab: object | undefined) => req({ url: `${origin}/api/settings`, method: "POST", postData: json({}), headers: { "content-type": "application/json" }, tab });
+    w.noteGesture(TAB);
+    expect(w.shouldAbort(w.plan(save(other))!)).toBe(true);
+    expect(w.shouldAbort(w.plan(save(undefined))!)).toBe(true);
+    w.noteNavigation(other);
+    expect(w.shouldAbort(w.plan(save(TAB))!)).toBe(false);
+  });
+
+  test("a hint when a socket carried frames to the page, and when one was beyond the Capture's reach; none for a socket that carried nothing", () => {
+    const facts = { write: false, operations: [], loginHosts: [], signInHosts: [], suspects: [], blockedElsewhere: [], blockedRequests: [], blockedRedirects: [], explore: false };
+    const socket = { host: "www.shop.example", path: "/_stcore/stream", pages: ["/"], sent: 1, received: 3, dropped: 0 };
+    const hints = captureHints({ ...facts, sockets: [socket] }).filter((h) => h.includes("WebSocket"));
+    expect(hints).toHaveLength(1);
+    expect(hints[0]).toContain("www.shop.example/_stcore/stream");
+    expect(hints[0]).toContain("cannot build Contracts");
+    for (const sockets of [[], [{ ...socket, received: 0 }]]) expect(captureHints({ ...facts, sockets }).join("\n")).not.toContain("WebSocket");
+    const unstopped = captureHints({ ...facts, sockets: [{ ...socket, received: 0, unstopped: true as const }] }).filter((h) => h.includes("WebSocket"));
+    expect(unstopped).toHaveLength(1);
+    expect(unstopped[0]).toContain("unstopped");
+  });
+});
+
+describe("login.tokenRequest (#215)", () => {
+  const origin = "https://www.shop.example";
+  const facts = { write: false, loginHosts: [], signInHosts: ["login.idp.example"], suspects: [], blockedElsewhere: [], blockedRequests: [], blockedRedirects: [], sockets: [], explore: false };
+  const bearer = { authorization: `Bearer ${SECRETS.token}`, "content-type": "application/json" };
+
+  /** A start page that signs in, loads its data over GraphQL, and only then asks who the user is. */
+  function signedInPage() {
+    const r = new CaptureRecorder({ origin, loginHosts: ["login.idp.example"] });
+    const send = (info: RequestInfo, body: unknown = {}) =>
+      r.record(r.plan(info)!, { response: { status: 200, headers: { "content-type": "application/json" }, body: json(body) } });
+    send(req({ url: `${origin}/account`, resourceType: "document" }));
+    send(req({ url: "https://login.idp.example/userinfo", headers: bearer }));
+    send(req({ url: `${origin}/oauth/token`, method: "POST", postData: Buffer.from("grant_type=authorization_code"), headers: { "content-type": "application/x-www-form-urlencoded" } }));
+    send(req({ url: `${origin}/api/session/post-login`, method: "POST", postData: json({}), headers: bearer }));
+    send(req({ url: `${origin}/api/config` }));
+    send(req({ url: `${origin}/graphql`, method: "POST", headers: bearer, postData: json({ operationName: "orders", query: "query orders { orders { id } }" }) }), { data: { orders: [] } });
+    send(req({ url: `${origin}/api/me`, headers: bearer }), { id: SECRETS.customerId });
+    return { operations: r.operations(), sentUrl: (op: OperationShape) => r.sentUrl(op) };
+  }
+
+  test("a tokenRequest that misses the first request carrying an authorization header gets a hint naming that request", () => {
+    const { operations, sentUrl } = signedInPage();
+    const hints = captureHints({ ...facts, operations, sentUrl, tokenRequest: "/api/me" }).filter((h) => h.includes("tokenRequest"));
+    expect(hints).toHaveLength(1);
+    // The first authorized read, not the sign-in steps before it, the login host's call, or the later /api/me.
+    expect(hints[0]).toContain("www.shop.example/graphql");
+    expect(hints[0]).toContain("orders");
+    expect(hints[0]).toContain("reference/add-skill.md");
+    assertNoSecrets(hints[0]!);
+  });
+
+  test("no hint when tokenRequest matches that request (a substring or a RegExp), without a tokenRequest, or when no request carried one", () => {
+    const { operations, sentUrl } = signedInPage();
+    for (const tokenRequest of ["/graphql", /\/graphql$/, undefined])
+      expect(captureHints({ ...facts, operations, sentUrl, tokenRequest }).join("\n")).not.toContain("tokenRequest");
+    const anonymous = operations.map((op) => ({ ...op, request: { ...op.request, headers: {} } }));
+    expect(captureHints({ ...facts, operations: anonymous, sentUrl: () => `${origin}/graphql`, tokenRequest: "/api/me" }).join("\n")).not.toContain("tokenRequest");
+  });
+
+  test("tokenRequest is compared with the request's URL as sent (port, query, an id in its path, http), never written anywhere (review)", () => {
+    const local = "http://127.0.0.1:4311";
+    const r = new CaptureRecorder({ origin: local });
+    for (const url of [`${local}/users/42/token?fields=name`, `${local}/api/me?fields=name`])
+      r.record(r.plan(req({ url, headers: bearer }))!, { response: { status: 200, headers: { "content-type": "application/json" }, body: json({}) } });
+    const operations = r.operations();
+    const hint = (tokenRequest: string | RegExp, sentUrl?: (op: (typeof operations)[number]) => string | undefined) =>
+      captureHints({ ...facts, signInHosts: [], operations, tokenRequest, sentUrl }).filter((h) => h.includes("tokenRequest"));
+    const sentUrl = (op: (typeof operations)[number]) => r.sentUrl(op);
+    for (const tokenRequest of ["/users/42/token", "?fields=", `${local}/users/`, /^http:\/\/127\.0\.0\.1:4311\/users\/\d+\/token/]) expect(hint(tokenRequest, sentUrl)).toEqual([]);
+    expect(hint("/api/me", sentUrl)).toHaveLength(1);
+    // No URL to compare with: no hint rather than a wrong one.
+    expect(hint("/api/me")).toEqual([]);
+    expect(JSON.stringify(operations)).not.toContain("fields=name");
+    expect(JSON.stringify(operations)).not.toContain("/42/");
+  });
+});
+
+describe("--block hint (review, #126)", () => {
+  const facts = { write: false, operations: [], loginHosts: [], signInHosts: [], suspects: [], blockedElsewhere: [], blockedRedirects: [], sockets: [], explore: false };
+
+  test("a request --block aborted gets a hint: the page may have needed it, answer it inside the page with page.route and a reload", () => {
+    const hints = captureHints({ ...facts, blockedRequests: ["GET www.shop.example/api/me"] }).filter((h) => h.includes("blockedRequests"));
+    expect(hints).toHaveLength(1);
+    for (const part of ["page.route(", "fulfill", "page.reload()", "never reaches the site", "reference/add-task.md"]) expect(hints[0]).toContain(part);
+    expect(captureHints({ ...facts, blockedRequests: [] }).join("\n")).not.toContain("blockedRequests");
   });
 });

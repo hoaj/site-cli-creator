@@ -1,8 +1,8 @@
 // HTML Operations (SPEC §6): a page, an HTML fragment, or HTML inside a JSON answer, whose values the
 // Contract picks with CSS selectors (`html.fields`). The picked object is then parsed by `response`
 // like any JSON body, so a changed layout shows up as Drift: a list's container that is gone
-// (`no_match`), inline JSON that no longer parses (`invalid_json`), or, through Zod, a field that is
-// now missing or empty.
+// (`no_match`), inline JSON, or a variable's JSON literal, that no longer parses (`invalid_json`), or,
+// through Zod, a field that is now missing or empty.
 import { selectAll, selectOne } from "css-select";
 import type { AnyNode, Document, Element } from "domhandler";
 import * as DomUtils from "domutils";
@@ -20,6 +20,9 @@ import { ContractError } from "./envelope";
  * - `{ css, lines: true }`: the first match's text split at `<br>` and block boundaries (a newline in the
  *   text, even in `<pre>`, is a space), each line collapsed and trimmed, empty lines left out, as a list;
  *   null when nothing matches (as for text), `[]` when the element is there with no lines;
+ * - `{ css, jsVar }`: the JSON literal (`[…]` or `{…}`) that the first matching script assigns to that variable
+ *   (`var|let|const <name> =`, `window.<name> =`), parsed, for data a CMS plugin writes into a script among other
+ *   code (`let events = [{…}]`); null when no matching script assigns it one (`jsAssignments`);
  * - `{ each, in?, fields }`: a list, one object per element matching `each`, its `fields` picked inside
  *   that element. `in` names the list's container, which must be on the page even when the list is
  *   empty: without it a changed layout would read as an empty list instead of Drift.
@@ -28,8 +31,9 @@ import { ContractError } from "./envelope";
  */
 export type HtmlField =
   | string
-  | { css: string; attr?: string; all?: boolean; json?: boolean; lines?: never }
-  | { css: string; lines: true; attr?: never; all?: never; json?: never }
+  | { css: string; attr?: string; all?: boolean; json?: boolean; lines?: never; jsVar?: never }
+  | { css: string; lines: true; attr?: never; all?: never; json?: never; jsVar?: never }
+  | { css: string; jsVar: string; attr?: never; all?: never; json?: never; lines?: never }
   | { each: string; in?: string; fields: HtmlFields };
 
 export type HtmlFields = Record<string, HtmlField>;
@@ -105,6 +109,7 @@ function pick(scope: Doc | Element, fields: HtmlFields, prefix: string): Record<
     if (typeof field === "string") out[name] = textOf(first(scope, field));
     else if ("each" in field) out[name] = list(scope, field, path);
     else if (field.lines) out[name] = linesOf(first(scope, field.css));
+    else if (field.jsVar !== undefined) out[name] = assigned(scope, field.css, field.jsVar, path);
     else out[name] = value(scope, field, path);
   }
   return out;
@@ -133,6 +138,105 @@ function value(scope: Doc | Element, field: { css: string; attr?: string; all?: 
   };
   if (field.all) return all(scope, field.css).map(read);
   return read(first(scope, field.css));
+}
+
+const JS_NAME = /^[A-Za-z_$][\w$]*$/;
+
+/** The JSON literal the first script matching `css` assigns to `name` (`jsAssignments`), or null when none does. */
+function assigned(scope: Doc | Element, css: string, name: string, path: string): unknown {
+  if (!JS_NAME.test(name)) throw new ContractError(`html.fields: jsVar ${JSON.stringify(name)} is not a JavaScript variable name`);
+  for (const el of all(scope, css)) {
+    const hit = jsAssignments(DomUtils.textContent(el)).find((a) => a.name === name);
+    if (!hit) continue;
+    if (!hit.json) throw new Mismatch(path, "invalid_json");
+    return hit.value;
+  }
+  return null;
+}
+
+export type JsAssignment = { name: string; json: true; value: unknown } | { name: string; json: false };
+
+/**
+ * Each `[…]` or `{…}` literal a script assigns with `var|let|const <name> =` or `window.<name> =`, in order, and
+ * whether it is JSON (then its value). Comments and strings are skipped, between assignments and inside a literal,
+ * so a commented-out or quoted assignment is never read. Not a JavaScript parser: an assignment of anything else
+ * (`= load()`), a bare or member one (`x =`, `obj.x =`) and a regex literal are not recognised. After a literal that
+ * is not JSON the scan goes on right after its `=`, so a literal cut wrong hides no later assignment.
+ */
+export function jsAssignments(script: string): JsAssignment[] {
+  const out: JsAssignment[] = [];
+  const assignment = /(?:var|let|const)\s+([A-Za-z_$][\w$]*)\s*=(?![=>])\s*|window\s*\.\s*([A-Za-z_$][\w$]*)\s*=(?![=>])\s*/y;
+  let i = 0;
+  while (i < script.length) {
+    const past = skipped(script, i);
+    if (past > i) {
+      i = past;
+      continue;
+    }
+    assignment.lastIndex = i;
+    const m = /[\w$.]/.test(script[i - 1] ?? "") ? null : assignment.exec(script);
+    if (!m) {
+      i++;
+      continue;
+    }
+    const at = assignment.lastIndex;
+    const name = (m[1] ?? m[2])!;
+    if (script[at] !== "[" && script[at] !== "{") {
+      i = at;
+      continue;
+    }
+    const end = literalEnd(script, at);
+    try {
+      out.push({ name, json: true, value: JSON.parse(script.slice(at, end)) });
+      i = end;
+    } catch {
+      out.push({ name, json: false });
+      i = at + 1;
+    }
+  }
+  return out;
+}
+
+/** The index past a comment or a string that starts at `i` (an unclosed one runs to the end), or `i` when none does. */
+function skipped(s: string, i: number): number {
+  const c = s[i];
+  if (c === "/" && s[i + 1] === "/") {
+    const nl = s.indexOf("\n", i);
+    return nl === -1 ? s.length : nl;
+  }
+  if (c === "/" && s[i + 1] === "*") {
+    const close = s.indexOf("*/", i + 2);
+    return close === -1 ? s.length : close + 2;
+  }
+  if (c === '"' || c === "'" || c === "`") {
+    for (let j = i + 1; j < s.length; j++) {
+      if (s[j] === "\\") j++;
+      else if (s[j] === c) return j + 1;
+    }
+    return s.length;
+  }
+  return i;
+}
+
+/** The index past the bracket that closes the literal opening at `at`, comments and strings skipped; the text's end when none does. */
+function literalEnd(s: string, at: number): number {
+  let depth = 0;
+  let i = at;
+  while (i < s.length) {
+    const past = skipped(s, i);
+    if (past > i) {
+      i = past;
+      continue;
+    }
+    const c = s[i];
+    if (c === "[" || c === "{") depth++;
+    else if (c === "]" || c === "}") {
+      depth--;
+      if (depth === 0) return i + 1;
+    }
+    i++;
+  }
+  return s.length;
 }
 
 /** A content-type header's media type, without its parameters; "" when there is none. */

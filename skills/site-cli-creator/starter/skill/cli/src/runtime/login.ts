@@ -6,7 +6,7 @@ import { closeContext, launch, launchInMemory, profileState } from "./chrome-con
 import { ContractError } from "./envelope";
 import { ensureProfileDir } from "./session";
 import { htmlMatches } from "./html";
-import { effectiveOrigin, isTest, rebase, signedOutUrl, tokenMatches, type Env, type Site } from "./site";
+import { effectiveOrigin, isTest, rebase, refreshGrant, signedOutUrl, tokenMatches, type Env, type Site } from "./site";
 
 // Where these lived before 0.27.0: a plugin's own code or tests may import them from here.
 export { chromeMissing, closeContext, launch, launchInMemory, profileState, siteCookie, type LaunchOptions, type ProfileState } from "./chrome-context";
@@ -14,7 +14,7 @@ export { chromeMissing, closeContext, launch, launchInMemory, profileState, site
 const REFRESH_TIMEOUT_MS = 30_000;
 /** How long a headless refresh may sit on a login host before it counts as logged out (SSO hops pass through). */
 const LOGIN_HOST_GRACE_MS = 5_000;
-/** How long a finished sign-in waits for the refresh exchange's answer to be read. */
+/** How long a finished sign-in waits for the refresh exchange's answer, and the answers to refresh grants still out, to be read. */
 const KEEP_WAIT_MS = 5_000;
 
 /**
@@ -80,7 +80,9 @@ export async function chromeLogin(site: Site, options: LoginOptions): Promise<Si
   const refresh = login.refresh;
   let kept: Record<string, string> | undefined;
   let exchanged = false;
-  /** The refresh exchange being read, so the sign-in does not end before it is. */
+  /** Refresh grants sent whose answer has not come (failed, cancelled or still out): each may have spent the token (#100). */
+  let unanswered = 0;
+  /** The refresh exchange being read, and the refresh grants' answers, so the sign-in does not end before they are. */
   let keeping: Promise<void> = Promise.resolve();
   try {
     if (refresh?.from && refresh.keep) {
@@ -96,6 +98,15 @@ export async function chromeLogin(site: Site, options: LoginOptions): Promise<Si
             if (Object.keys(record).length) kept = record;
           })
           .catch(() => {}); // a keep that throws keeps nothing (and `exchanged` stops the old record)
+      });
+      context.on("request", (req) => {
+        if (!refreshGrant(site, req.method(), req.url(), requestBody(req))) return;
+        exchanged = true; // sent: whatever comes back, the old record may be spent or its family revoked
+        unanswered++;
+        const answered = req.response().then((res) => {
+          if (res) unanswered--;
+        }, () => {});
+        keeping = keeping.then(() => answered);
       });
     }
     const done = new Promise<Request | null>((resolve) => {
@@ -161,7 +172,7 @@ export async function chromeLogin(site: Site, options: LoginOptions): Promise<Si
       await Promise.race([keeping, new Promise<void>((resolve) => (timer = setTimeout(resolve, KEEP_WAIT_MS)))]);
       clearTimeout(timer);
     }
-    if (kept) return { headers, refresh: kept };
+    if (kept && unanswered === 0) return { headers, refresh: kept };
     return exchanged ? { headers, exchanged: true } : { headers };
   } finally {
     await closeContext(context);

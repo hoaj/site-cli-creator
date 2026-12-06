@@ -86,6 +86,11 @@ describe("doctor", () => {
     expect((await doctor(makeSite(), opts)).transport).toBe("fetch");
   });
 
+  test("bootstrapNeedsChrome needs Chrome, even for auth none with needsChrome false (#103)", async () => {
+    const opts = { env: { SITE_CLI_HOME: home.dir }, exec: fakeExec({}), exists: () => false, platform: "linux" as const };
+    expect((await doctor(makeSite({ bootstrapNeedsChrome: true }), opts)).chrome).toStartWith("not found (looked at /opt/google/chrome/chrome)");
+  });
+
   test("a login skill always needs Chrome, even if needsChrome was left false", async () => {
     const out = await doctor(loginSite({ needsChrome: false }), {
       env: { SITE_CLI_HOME: home.dir },

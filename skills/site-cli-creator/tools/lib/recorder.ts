@@ -10,7 +10,7 @@ import { bodyShape, type BodyShape } from "./body-shape";
 import { graphqlFromBody, graphqlFromSearch, isGraphqlPath, type GraphqlCall } from "./graphql";
 import { embeddedHtml, looksLikeHtml, outlineHasData } from "./html-outline";
 import { LinkedSlugs } from "./linked-slugs";
-import { mergeOperation, type Effect, type OperationShape } from "./operation-shape";
+import { mergeOperation, type Effect, type OperationShape, type SocketEntry } from "./operation-shape";
 import { claimsShape, mediaType, parseJson, queryShape, redactPath, safeDecode, shapeOf, type Shape } from "./shape";
 import { isLoginHostName, isSignInForm, isSignInProviderHost, isSignInRequest, isSignInStep, namesChange } from "./sign-in-steps";
 
@@ -34,6 +34,8 @@ export type RequestInfo = {
   resourceType: string;
   /** The URL of the tab's page when the request was sent (for a page load, the page it loads). */
   page?: string;
+  /** The tab the request was sent from (capture.ts passes its Playwright Page), whose gestures count for it. */
+  tab?: object;
 };
 
 type ResponseInfo = {
@@ -56,6 +58,8 @@ export type Planned = {
   serverAction?: boolean;
   /** As sent, for resolving the links in its answer. In memory only. */
   url: string;
+  /** The tab it was sent from (RequestInfo.tab). */
+  tab?: object;
   /** `host/path` as sent and with the path redacted, for --allow-read and --write-op matching. In memory only. */
   where: string[];
 };
@@ -135,6 +139,19 @@ function httpHost(url: string): string | null {
   }
 }
 
+/** The --block part `url` contains: host (with and without its port), path and query as sent, no scheme; http(s) only. */
+export function blockedBy(url: string, block: readonly string[]): string | undefined {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return undefined;
+  }
+  if (u.protocol !== "http:" && u.protocol !== "https:") return undefined;
+  const where = [u.hostname, u.host].map((h) => `${h}${u.pathname}${u.search}`);
+  return block.find((p) => where.some((w) => w.includes(p)));
+}
+
 type RecorderOptions = {
   origin: string;
   /** Login hosts named in site.ts or with --login-host: their requests are sign-in steps. */
@@ -145,6 +162,8 @@ type RecorderOptions = {
   writeOp?: string;
   /** --allow-read: requests the maintainer declares as reads (a GraphQL operationName, or a part of `host/path`). */
   allowRead?: string[];
+  /** --block: parts of a URL the Capture never requests, on any host. */
+  block?: string[];
 };
 
 export class CaptureRecorder {
@@ -154,11 +173,15 @@ export class CaptureRecorder {
   private readonly allowWrite: boolean;
   private readonly writeOp?: string;
   private readonly allowRead: string[];
+  private readonly block: string[];
   private writeUsed = false;
-  /** The user clicked, typed or submitted in the current page since it loaded. */
-  private gesture = false;
+  /** The tabs the user clicked, typed or submitted in since each one's page loaded. */
+  private readonly gestures = new Set<object>();
   private seq = 0;
-  private readonly ops = new Map<string, { first: number; shape: OperationShape }>();
+  /** Each Operation's shape, and the URL of its first call as sent (memory only). */
+  private readonly ops = new Map<string, { first: number; shape: OperationShape; url: string }>();
+  /** The URL each Operation operations() returned was first sent to: memory only, never in a shape (sentUrl). */
+  private readonly sentUrls = new WeakMap<OperationShape, string>();
   /** Hosts this Capture's tabs loaded a page from (host names only). */
   private readonly pageHosts = new Set<string>();
   /** Values seen in bodies, variables and query strings, as sent. Memory only. */
@@ -169,6 +192,18 @@ export class CaptureRecorder {
   private written: OperationShape[] = [];
   /** Writes aborted on hosts outside the recorded scope: method, host and path, each path redacted so far. */
   private readonly blocked: [method: string, host: string, path: string][] = [];
+  /** Requests --block named, aborted before any other rule: method, host and path, each path redacted so far. */
+  private readonly blockHits: [method: string, host: string, path: string][] = [];
+  /** Redirect hops into a --block URL, which reached the site: as blockHits. */
+  private readonly redirectHits: [method: string, host: string, path: string][] = [];
+  /** WebSockets the pages opened, by host and redacted path, in the order first opened. */
+  private readonly socketsSeen = new Map<string, SocketEntry>();
+  /**
+   * Per host: the single digit 1-9 that every REST call to it starts its path with, followed by another segment (an
+   * API version, `/1/indexes/…`); null once a call had another or none. Two digits are never a version: they may be
+   * a user's id (`/42/orders`) (SPEC §3).
+   */
+  private readonly versions = new Map<string, string | null>();
   /**
    * Hosts other than the origin's that sign-in steps went to (host names only): what site.ts
    * `login.hosts` must list. A sign-in step there, or a page on a host named like a sign-in host.
@@ -182,6 +217,7 @@ export class CaptureRecorder {
     this.allowWrite = opts.allowWrite ?? false;
     this.writeOp = opts.writeOp?.trim() || undefined;
     this.allowRead = (opts.allowRead ?? []).map((p) => p.trim()).filter(Boolean);
+    this.block = opts.block ?? [];
   }
 
   /** Named in site.ts or with --login-host, or a well-known sign-in provider's host. */
@@ -220,9 +256,9 @@ export class CaptureRecorder {
     return onSiteDomain(this.domain, host) || this.isLoginHost(host);
   }
 
-  /** A trusted click, key press or form submit in a page (capture.ts reports them). */
-  noteGesture(): void {
-    this.gesture = true;
+  /** A trusted click, key press or form submit in the page of `tab` (capture.ts reports them). */
+  noteGesture(tab: object): void {
+    this.gestures.add(tab);
   }
 
   /** The page a request came from, redacted like a REST path: `/bills/:id`, or `host/path` off the origin's host. */
@@ -233,9 +269,9 @@ export class CaptureRecorder {
     return [url.hostname === this.originHost ? path : `${url.hostname}${path}`];
   }
 
-  /** A main-frame page load: writes the new page fires on its own come before any gesture again. */
-  noteNavigation(): void {
-    this.gesture = false;
+  /** A main-frame page load in `tab`: writes and frames its new page sends on its own come before any gesture in it again. */
+  noteNavigation(tab: object): void {
+    this.gestures.delete(tab);
   }
 
   private remember(text: string): void {
@@ -252,7 +288,7 @@ export class CaptureRecorder {
 
   /** Splits a request into the Operations it carries, or null when it is out of scope. */
   plan(req: RequestInfo): Planned | null {
-    if (!this.inScope(req.url)) return null;
+    if (!this.inScope(req.url) || blockedBy(req.url, this.block)) return null;
     const method = req.method.toUpperCase();
     if (!RECORDED_RESOURCE_TYPES.has(req.resourceType) && READ_METHODS.has(method)) return null;
     const url = new URL(req.url);
@@ -294,7 +330,7 @@ export class CaptureRecorder {
       declaredLoginHost,
       signInHost: declaredLoginHost || isLoginHostName(host),
     };
-    return gql ? this.planGraphql(sent, gql) : this.planRest(sent, req, contentType, parsed);
+    return { ...(gql ? this.planGraphql(sent, gql) : this.planRest(sent, req, contentType, parsed)), tab: req.tab };
   }
 
   private planGraphql({ method, url, host, where, base, request, declaredLoginHost, signInHost }: Sent, gql: GraphqlCall[]): Planned {
@@ -340,6 +376,8 @@ export class CaptureRecorder {
     parsed: ReturnType<typeof parseJson> | undefined,
   ): Planned {
     const effect: Effect = READ_METHODS.has(method) ? "read" : "write";
+    const version = /^\/([1-9])\/[^/]/.exec(url.pathname)?.[1] ?? null;
+    this.versions.set(host, !this.versions.has(host) || this.versions.get(host) === version ? version : null);
     // Next.js: a server action POSTs to the page itself with a `next-action` header; nothing shows
     // whether it writes. An RSC stream is the page's render, not data.
     const serverAction = effect === "write" && header(headers, "next-action") !== undefined;
@@ -397,15 +435,77 @@ export class CaptureRecorder {
     return false;
   }
 
+  /** Whether --block names the request; capture.ts aborts it before any other rule. Listed in blockedRequests. */
+  blocks(req: Pick<RequestInfo, "method" | "url">): boolean {
+    return this.noteBlock(this.blockHits, req);
+  }
+
+  /** Whether a redirect hop, which Chrome follows before any route sees it, reached a --block URL. Listed in blockedRedirects. */
+  blockedRedirect(req: Pick<RequestInfo, "method" | "url">): boolean {
+    return this.noteBlock(this.redirectHits, req);
+  }
+
+  private noteBlock(hits: [string, string, string][], req: Pick<RequestInfo, "method" | "url">): boolean {
+    if (!blockedBy(req.url, this.block)) return false;
+    const u = new URL(req.url);
+    hits.push([req.method.toUpperCase(), u.hostname, redactPath(u.pathname)]);
+    return true;
+  }
+
+  /**
+   * A page opened a WebSocket, on any host (a read Capture's rule covers every host). Kept as its host and
+   * redacted path (the query, which often carries a token, is dropped) and the page it came from, for
+   * `sockets`. Returns the key noteFrame takes.
+   */
+  noteSocket(url: string, page?: string): string {
+    const u = new URL(url);
+    const path = redactPath(u.pathname);
+    const key = `${u.hostname} ${path}`;
+    const s = this.socketsSeen.get(key) ?? this.socketsSeen.set(key, { host: u.hostname, path, pages: [], sent: 0, received: 0, dropped: 0 }).get(key)!;
+    for (const p of this.pageOf(page)) if (!s.pages.includes(p)) s.pages.push(p);
+    return key;
+  }
+
+  /** One frame over the socket noteSocket returned `key` for: sent to the site, received from it, or dropped. */
+  noteFrame(key: string, way: "sent" | "received" | "dropped"): void {
+    const s = this.socketsSeen.get(key);
+    if (s) s[way]++;
+  }
+
+  /**
+   * The socket was opened outside the page's own scripts (a Web Worker), where dropsFrame cannot act. In a
+   * read Capture it is `unstopped`, and the result is true; with --write nothing is dropped anyway.
+   */
+  noteUnrouted(key: string): boolean {
+    const s = this.socketsSeen.get(key);
+    if (!s || this.allowWrite) return false;
+    s.unstopped = true;
+    return true;
+  }
+
+  /**
+   * Whether a frame the page in `tab` sends over the WebSocket at `url` is dropped: a read Capture drops every
+   * frame sent after the user's click, key press or submit in that page, on any host but a login host, until
+   * its next page load, as a read Task's write would be aborted. Frames a page sends on its own while loading
+   * pass (they subscribe to its data). A socket whose tab is unknown (undefined) counts every page's clicks.
+   * With --write every frame passes.
+   */
+  dropsFrame(url: string, tab: object | undefined): boolean {
+    if (this.allowWrite || !(tab ? this.gestures.has(tab) : this.gestures.size > 0)) return false;
+    return !this.isLoginHost(new URL(url).hostname);
+  }
+
   /**
    * Read Tasks abort every write that is not a sign-in step or named by --allow-read. With
    * --write, one write goes through for real: the one --write-op names, or else the first that
-   * comes after the user clicked, typed or submitted in the page, so writes a page fires on its
-   * own while loading (YouSee's createQuote) are aborted. Every later write is aborted.
+   * comes after the user clicked, typed or submitted in the page that sends it, so writes a page
+   * fires on its own while loading (YouSee's createQuote), in that tab or another, are aborted.
+   * Every later write is aborted.
    */
   shouldAbort(planned: Planned): boolean {
     if (planned.effect !== "write" || planned.loginFlow || planned.allowedRead) return false;
-    if (this.allowWrite && !this.writeUsed && (this.writeOp ? this.matchesWriteOp(planned) : this.gesture)) {
+    const gesture = planned.tab !== undefined && this.gestures.has(planned.tab);
+    if (this.allowWrite && !this.writeUsed && (this.writeOp ? this.matchesWriteOp(planned) : gesture)) {
       this.writeUsed = true;
       this.written = planned.calls.map((c) => c.shape).filter((s) => s.effect === "write");
       return false;
@@ -415,7 +515,9 @@ export class CaptureRecorder {
 
   private matchesWriteOp(planned: Planned): boolean {
     const op = this.writeOp!;
-    return planned.calls.some((c) => c.shape.effect === "write" && c.shape.operation === op) || planned.where.some((w) => w.includes(op));
+    // Also by the name the Capture writes for it (restPath: its host's API version kept, which the plan still names `:id`).
+    const written = (s: OperationShape) => s.kind === "rest" && `${s.method} ${this.restPath(s)}` === op;
+    return planned.calls.some((c) => c.shape.effect === "write" && (c.shape.operation === op || written(c.shape))) || planned.where.some((w) => w.includes(op));
   }
 
   record(planned: Planned, outcome: { response?: ResponseInfo; aborted?: boolean; headers?: Record<string, string> }) {
@@ -474,7 +576,7 @@ export class CaptureRecorder {
           },
         ];
       }
-      this.add(call.key, planned.seq, shape);
+      this.add(call.key, planned.seq, shape, planned.url);
     }
   }
 
@@ -482,14 +584,19 @@ export class CaptureRecorder {
     this.linked.addPage(html, url, (to) => this.inScope(to));
   }
 
-  private add(key: string, seq: number, shape: OperationShape) {
+  private add(key: string, seq: number, shape: OperationShape, url: string) {
     const existing = this.ops.get(key);
     if (!existing) {
-      this.ops.set(key, { first: seq, shape });
+      this.ops.set(key, { first: seq, shape, url });
       return;
     }
-    existing.first = Math.min(existing.first, seq);
+    if (seq < existing.first) Object.assign(existing, { first: seq, url });
     existing.shape = mergeOperation(existing.shape, shape);
+  }
+
+  /** The URL an Operation operations() returned was first sent to, as sent (port, query, ids). For comparing only: never write it. */
+  sentUrl(op: OperationShape): string | undefined {
+    return this.sentUrls.get(op);
   }
 
   /**
@@ -518,35 +625,79 @@ export class CaptureRecorder {
     return this.linked.has(segment);
   }
 
+  /** A REST Operation's path as written: its host's API version kept (`versions`), value-like segments redacted. */
+  private restPath(shape: { host: string; path: string; navigation?: true }): string {
+    const version = this.versions.get(shape.host);
+    const path = version && shape.path.startsWith("/:id/") ? `/${version}${shape.path.slice(4)}` : shape.path;
+    return this.redactValues(path, shape.navigation);
+  }
+
   /** The write that went through with --write, named as its Operation is. */
   get wrote(): string | undefined {
-    const names = this.written.map((s) => (s.kind === "rest" ? `${s.method} ${this.redactValues(s.path)}` : s.operation));
+    const names = this.written.map((s) => (s.kind === "rest" ? `${s.method} ${this.restPath(s)}` : s.operation));
     return names.join(", ") || undefined;
   }
 
   /** Writes aborted on hosts outside the recorded scope (`METHOD host/path`, path redacted), sorted. */
   get blockedElsewhere(): string[] {
-    return [...new Set(this.blocked.map(([method, host, path]) => `${method} ${host}${this.redactValues(path)}`))].sort();
+    return this.listed(this.blocked);
+  }
+
+  /** Requests --block aborted (`METHOD host/path`, path redacted), sorted. */
+  get blockedRequests(): string[] {
+    return this.listed(this.blockHits);
+  }
+
+  /** Redirect hops that reached a --block URL (`METHOD host/path`, path redacted), sorted. */
+  get blockedRedirects(): string[] {
+    return this.listed(this.redirectHits);
+  }
+
+  private listed(hits: [string, string, string][]): string[] {
+    return [...new Set(hits.map(([method, host, path]) => `${method} ${host}${this.redactValues(path)}`))].sort();
+  }
+
+  /** The WebSockets the pages opened, in the order first opened, paths and pages redacted like operations(); merged when they then match. */
+  sockets(): SocketEntry[] {
+    const merged = new Map<string, SocketEntry>();
+    for (const s of this.socketsSeen.values()) {
+      const path = this.redactValues(s.path);
+      const pages = s.pages.map((p) => this.redactValues(p, true));
+      const key = `${s.host} ${path}`;
+      const m = merged.get(key);
+      if (!m) {
+        merged.set(key, { ...s, path, pages: [...new Set(pages)] });
+        continue;
+      }
+      for (const p of pages) if (!m.pages.includes(p)) m.pages.push(p);
+      m.sent += s.sent;
+      m.received += s.received;
+      m.dropped += s.dropped;
+      if (s.unstopped) m.unstopped = true;
+    }
+    return [...merged.values()];
   }
 
   /** Operations in the order the frontend first called them, with value-like path segments redacted. */
   operations(): OperationShape[] {
-    const merged = new Map<string, { first: number; shape: OperationShape }>();
-    for (const [key, { first, shape }] of this.ops) {
+    const merged = new Map<string, { first: number; shape: OperationShape; url: string }>();
+    for (const [key, { first, shape, url }] of this.ops) {
       let k = key;
       let s = shape;
       if (shape.pages) s = { ...s, pages: [...new Set(shape.pages.map((p) => this.redactValues(p, true)))] };
       if (shape.kind === "rest") {
-        const path = this.redactValues(shape.path, shape.navigation);
+        const path = this.restPath(shape);
         if (path !== shape.path) {
           s = { ...s, path, operation: `${shape.method} ${path}` };
           k = `rest ${shape.host} ${shape.method} ${path}`;
         }
       }
       const existing = merged.get(k);
-      if (!existing) merged.set(k, { first, shape: s });
-      else merged.set(k, { first: Math.min(existing.first, first), shape: mergeOperation(existing.shape, s) });
+      if (!existing) merged.set(k, { first, shape: s, url });
+      else merged.set(k, { ...(first < existing.first ? { first, url } : existing), shape: mergeOperation(existing.shape, s) });
     }
-    return [...merged.values()].sort((a, b) => a.first - b.first).map((o) => o.shape);
+    const sorted = [...merged.values()].sort((a, b) => a.first - b.first);
+    for (const o of sorted) this.sentUrls.set(o.shape, o.url);
+    return sorted.map((o) => o.shape);
   }
 }

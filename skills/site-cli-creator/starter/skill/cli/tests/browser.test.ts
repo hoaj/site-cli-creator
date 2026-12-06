@@ -5,11 +5,13 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { z } from "zod";
 import { chromeWriteChecker } from "../src/runtime/check";
-import type { DriftEntry } from "../src/runtime/envelope";
+import { Failure, type DriftEntry } from "../src/runtime/envelope";
 import { chromeLaunchOptions, findChrome } from "../src/runtime/chrome";
+import { pageRequest } from "../src/runtime/chrome-context";
 import { chromeLogin } from "../src/runtime/login";
 import { defineOperation } from "../src/runtime/operation";
 import { selftest } from "../src/runtime/selftest";
+import { SIGN_IN_WALL } from "../src/runtime/site";
 import { profileDir } from "../src/runtime/session";
 import { makeSite, tempHome } from "./helpers";
 
@@ -25,6 +27,15 @@ const page = (script: string) =>
   });
 
 const loginHost = Bun.serve({ port: 0, fetch: () => new Response("<form>sign in</form>", { headers: { "content-type": "text/html" } }) });
+/** A hosted search API on another host, which the site's /events page asks with a key its script holds (#103). */
+const apiHost = Bun.serve({
+  port: 0,
+  fetch(req) {
+    const cors = { "access-control-allow-origin": "*", "access-control-allow-headers": "content-type, x-key", "access-control-allow-methods": "POST" };
+    if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
+    return Response.json({ hits: [] }, { headers: cors });
+  },
+});
 const server = Bun.serve({
   port: 0,
   async fetch(req) {
@@ -45,7 +56,31 @@ const server = Bun.serve({
         .then((t) => fetch("/oauth/token/introspect", { method: "POST" }).then(() => t))
         .then((t) => fetch("/graphql", { method: "POST", headers: { authorization: "Bearer " + t.access_token, "content-type": "application/json" }, body: JSON.stringify({ operationName: "me", query: "query me { me { id } }" }) }));`);
     if (url.pathname === "/oauth/token/introspect") return Response.json({ active: true });
+    // The code exchange as /account-refresh does, then a refresh grant whose answer is still out when the sign-in ends (#100).
+    if (url.pathname === "/account-slow-exchange")
+      return page(`fetch("/oauth/token", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ grant_type: "authorization_code", client_id: "c-1" }) })
+        .then((r) => r.json())
+        .then((t) => {
+          fetch("/oauth/token?slow=1", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ grant_type: "refresh_token", refresh_token: "rt-1" }) }).catch(() => {});
+          return fetch("/graphql", { method: "POST", headers: { authorization: "Bearer " + t.access_token, "content-type": "application/json" }, body: JSON.stringify({ operationName: "me", query: "query me { me { id } }" }) });
+        });`);
+    // A refresh grant the site refuses, then the API call with a token the page already held (#100).
+    if (url.pathname === "/account-refused-exchange")
+      return page(`fetch("/oauth/token?refuse=1", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ grant_type: "refresh_token", refresh_token: "rt-0" }) })
+        .then(() => fetch("/graphql", { method: "POST", headers: { authorization: "Bearer tok-1", "content-type": "application/json" }, body: JSON.stringify({ operationName: "me", query: "query me { me { id } }" }) }));`);
+    if (url.pathname === "/oauth/token" && url.searchParams.has("refuse")) return Response.json({ error: "invalid_grant" }, { status: 400 });
+    if (url.pathname === "/oauth/token" && url.searchParams.has("slow")) await Bun.sleep(8_000);
     if (url.pathname === "/oauth/token") return Response.json({ access_token: "tok-1", refresh_token: "rt-1", expires_in: 300, name: "Kim Secret" });
+    // The page renews its sign-in (a refresh grant, or ?grant= another grant) before the button appears (#100).
+    // ?onfail=<url>: a failed refresh sends the user to that sign-in page, as an OAuth SPA library does.
+    if (url.pathname === "/token-orders")
+      return page(`
+        const save = document.getElementById("save");
+        const query = new URLSearchParams(location.search);
+        save.hidden = true;
+        fetch("/oauth/token", { method: "POST", body: new URLSearchParams({ grant_type: query.get("grant") ?? "refresh_token" }) })
+          .then((r) => { if (r.ok) save.hidden = false; }).catch(() => { if (query.get("onfail")) location.assign(query.get("onfail")); });
+        save.onclick = () => fetch("/api/orders/5", { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "New" }) }).catch(() => {});`);
     if (url.pathname === "/orders")
       return page(`
         document.getElementById("save").onclick = async () => {
@@ -130,6 +165,42 @@ const server = Bun.serve({
     if (url.pathname === "/form-expired") return new Response(`<!doctype html><html><body><form id="signin"></form></body></html>`, { headers: { "content-type": "text/html" } });
     // A valid session that only passes through the sign-in page: it is on it a moment, then goes on to the account.
     if (url.pathname === "/passthrough") return new Response(`<!doctype html><html><body><form id="signin"></form><script>setTimeout(() => (location.href = "/account"), 1200)</script></body></html>`, { headers: { "content-type": "text/html" } });
+    if (url.pathname === "/events")
+      return page(`fetch("${apiHost.url.origin}/1/indexes/events/query", { method: "POST", headers: { "x-key": "k-1", "content-type": "application/json" }, body: JSON.stringify({ query: "" }) });`);
+    if (url.pathname === "/walled") return new Response("<!doctype html><title>Just a moment...</title>", { status: 403, headers: { "content-type": "text/html", "cf-mitigated": "challenge" } });
+    // A page that loads slowly and sends the API request a while after it loaded (review).
+    if (url.pathname === "/slow-events") {
+      await Bun.sleep(1_200);
+      return page(`setTimeout(() => fetch("${apiHost.url.origin}/1/indexes/events/query", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }), 1200);`);
+    }
+    // Requests site.never forbids, sent by a page itself (?do=post), through a redirect of its fetch (?do=hop), or as its own redirect (/to-place) (review).
+    if (url.pathname === "/hop-place" || url.pathname === "/to-place") return Response.redirect(`${url.origin}/api/order/place`, 302);
+    if (url.pathname === "/never-events")
+      return page(url.searchParams.get("do") === "hop"
+        ? `fetch("/hop-place").catch(() => {});`
+        : `fetch("/api/order/place", { method: "POST", body: "{}" }).catch(() => {}); setTimeout(() => fetch("${apiHost.url.origin}/1/indexes/events/query", { method: "POST", body: "{}" }), 300);`);
+    // A Save that first reads through a GET that redirects to a request site.never forbids (review).
+    if (url.pathname === "/hop-orders")
+      return page(`
+        document.getElementById("save").onclick = () => fetch("/hop-place").catch(() => {})
+          .then(() => fetch("/api/orders/5", { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "New" }) })).catch(() => {});`);
+    // A public page whose data call is redirected to the site's sign-in page, so its Save never appears (#217, review).
+    if (url.pathname === "/walled-data")
+      return page(`
+        const save = document.getElementById("save");
+        save.hidden = true;
+        fetch("/walled-api").then((r) => r.json()).then(() => { save.hidden = false; }).catch(() => {});
+        save.onclick = () => fetch("/api/orders/5", { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "New" }) }).catch(() => {});`);
+    if (url.pathname === "/walled-api") return Response.redirect(`${url.origin}/login`, 302);
+    // A page whose avatar 302s an anonymous visitor to /login, as a header widget does on every load, and whose Save
+    // the site renamed: the trigger's step waits in vain, whatever the avatar did (#217, review).
+    if (url.pathname === "/avatar-renamed")
+      return page(`
+        const img = document.createElement("img");
+        img.src = "/account/avatar";
+        document.body.append(img);
+        document.getElementById("save").id = "store";`);
+    if (url.pathname === "/account/avatar") return Response.redirect(`${url.origin}/login`, 302);
     if (url.pathname === "/graphql") {
       if (req.method === "POST") graphqlReceived.push((await req.clone().json().catch(() => ({}))).operationName ?? "?");
       return Response.json({ data: { ok: true } });
@@ -141,6 +212,7 @@ const server = Bun.serve({
 afterAll(() => {
   server.stop(true);
   loginHost.stop(true);
+  apiHost.stop(true);
   home.cleanup();
 });
 
@@ -201,6 +273,32 @@ describe.skipIf(skip)("Chrome", () => {
     };
     const signedIn = await chromeLogin(s, { headless: true, env: { SITE_CLI_HOME: home.dir } });
     expect(signedIn?.refresh).toEqual({ token: "rt-1" });
+  }, 60_000);
+
+  /** login.refresh as a site whose sign-in trades for a refresh token configures it: keep picks the token from the answer. */
+  const keepToken = {
+    from: "/oauth/token",
+    keep: ({ response }: { response: unknown }): Record<string, string> => {
+      const token = (response as any)?.refresh_token;
+      return token ? { token: String(token) } : {};
+    },
+    renew: async () => null,
+  };
+
+  test("a sign-in whose refresh grant to login.refresh.from is still unanswered when it ends keeps no record (#100)", async () => {
+    const s = site();
+    s.login!.startUrl = `${server.url.origin}/account-slow-exchange`;
+    s.login!.refresh = keepToken;
+    const signedIn = await chromeLogin(s, { headless: true, env: { SITE_CLI_HOME: home.dir } });
+    expect(signedIn).toEqual({ headers: { authorization: "Bearer tok-1", cookie: "sid=abc" }, exchanged: true });
+  }, 60_000);
+
+  test("a refresh grant to login.refresh.from answered with an error counts as an exchange: the old record is not kept (#100)", async () => {
+    const s = site();
+    s.login!.startUrl = `${server.url.origin}/account-refused-exchange`;
+    s.login!.refresh = keepToken;
+    const signedIn = await chromeLogin(s, { headless: true, env: { SITE_CLI_HOME: home.dir } });
+    expect(signedIn).toEqual({ headers: { authorization: "Bearer tok-1", cookie: "sid=abc" }, exchanged: true });
   }, 60_000);
 
   test("login --from-profile writes no cookie into the CLI's own profile: nothing but session.json (review)", async () => {
@@ -295,6 +393,71 @@ describe.skipIf(skip)("Chrome", () => {
     }, 60_000);
   });
 
+  test("check --writes on auth none: a trigger that lands on a signInWall path or shows its selector is blocked sign-in-wall, not trigger Drift; a pass-through is Drift (#217)", async () => {
+    const env = { SITE_CLI_HOME: home.dir };
+    const wall = (signInWall?: { paths?: string[]; selector?: string }) => makeSite({ origin: server.url.origin, ...(signInWall && { signInWall }) });
+    const at = (path: string) =>
+      rename(async (p) => {
+        await p.goto(path);
+        await p.click("#save", { timeout: 500 });
+      });
+    for (const [signInWall, path] of [[{ paths: ["/login"] }, "/expired"], [{ selector: "form#signin" }, "/form-expired"]] as const) {
+      const err = await chromeWriteChecker(wall(signInWall as { paths?: string[]; selector?: string }), env)([at(path)], []).catch((e) => e);
+      expect([path, err instanceof Failure, err?.kind, err?.details?.blocked]).toEqual([path, true, "network", SIGN_IN_WALL]);
+      expect(err.message).toContain("even from Chrome");
+    }
+    // Without signInWall the same page is trigger Drift, and so is a page that only passes through the wall.
+    expect(((await chromeWriteChecker(wall(), env)([at("/expired")], [])).get("PATCH /api/orders/:orderId") as DriftEntry).diff[0]!.code).toBe("TimeoutError");
+    const through = rename(async (p) => {
+      await p.goto("/login?forward=1");
+      await p.waitForURL("**/orders");
+      await p.click("#gone", { timeout: 500 });
+    });
+    expect(((await chromeWriteChecker(wall({ paths: ["/login"] }), env)([through], [])).get("PATCH /api/orders/:orderId") as DriftEntry).fingerprint).toContain(":trigger:");
+  }, 90_000);
+
+  test("check --writes on auth none: a signInWall path is read on the page's own origin, as pageRequest reads it, when the CLI's origin is an API on another host (#217, review)", async () => {
+    const env = { SITE_CLI_HOME: home.dir };
+    const op = rename(async (p) => {
+      await p.goto(`${server.url.origin}/expired`);
+      await p.click("#save", { timeout: 500 });
+    });
+    const err = await chromeWriteChecker(makeSite({ origin: apiHost.url.origin, signInWall: { paths: ["/login"] } }), env)([op], []).catch((e) => e);
+    expect([err instanceof Failure, err?.kind, err?.details?.blocked]).toEqual([true, "network", SIGN_IN_WALL]);
+  }, 60_000);
+
+  /** The read Operation /walled-data loads its Save from: plain check would report it as blocked sign-in-wall. */
+  const walledRead = defineOperation({
+    name: "GET /walled-api",
+    effect: "read",
+    rest: { method: "GET", path: "/walled-api" },
+    variables: z.object({}),
+    response: z.object({ ok: z.boolean() }),
+  });
+
+  test("check --writes on auth none: a trigger whose page's read Operation is redirected to a signInWall path is blocked sign-in-wall, not trigger Drift (#217, review)", async () => {
+    const env = { SITE_CLI_HOME: home.dir };
+    const op = rename(async (p) => {
+      await p.goto("/walled-data");
+      await p.click("#save", { timeout: 1_000 });
+    });
+    const err = await chromeWriteChecker(makeSite({ origin: server.url.origin, signInWall: { paths: ["/login"] } }), env)([op], [walledRead]).catch((e) => e);
+    expect([err instanceof Failure, err?.kind, err?.details?.blocked]).toEqual([true, "network", SIGN_IN_WALL]);
+    // Without signInWall it is trigger Drift.
+    expect(((await chromeWriteChecker(makeSite({ origin: server.url.origin }), env)([op], [walledRead])).get(op.name) as DriftEntry).diff[0]!.code).toBe("TimeoutError");
+  }, 60_000);
+
+  test("check --writes on auth none: a page request that is none of the skill's Operations redirected to a signInWall path leaves a trigger that fails trigger Drift (#217, review)", async () => {
+    const env = { SITE_CLI_HOME: home.dir };
+    const s = makeSite({ origin: server.url.origin, signInWall: { paths: ["/login"] } });
+    // The avatar 302s to /login on every load; the Save the trigger waits for was renamed: that is the site's change.
+    const op = rename(async (p) => {
+      await p.goto("/avatar-renamed");
+      await p.click("#save", { timeout: 1_000 });
+    });
+    expect(((await chromeWriteChecker(s, env)([op], [walledRead])).get(op.name) as DriftEntry).diff[0]!.code).toBe("TimeoutError");
+  }, 60_000);
+
   test("check --writes intercepts the write, compares its shape and aborts every write", async () => {
     received.length = 0;
     const s = makeSite({ origin: server.url.origin });
@@ -363,6 +526,66 @@ describe.skipIf(skip)("Chrome", () => {
     expect(received.filter((r) => r.startsWith("PATCH") || r === "POST /api/track")).toEqual([]);
   }, 90_000);
 
+  test("check --writes aborts the page's refresh grant on the CLI's own profile although readOnlyRequests lists it, and ends as session; a code exchange passes, and a seeded check lets it through (#100)", async () => {
+    const env = { SITE_CLI_HOME: home.dir };
+    const login = { startUrl: `${server.url.origin}/account`, hosts: [loginHost.url.host], tokenRequest: "/api/token", refresh: { from: "/oauth/token", keep: () => ({}), renew: async () => null } };
+    const s = makeSite({ origin: server.url.origin, auth: "login", needsChrome: true, login, readOnlyRequests: ["/oauth/token"] });
+    const on = (path: string) =>
+      rename(async (p) => {
+        await p.goto(path);
+        await p.click("#save", { timeout: 3_000 });
+      });
+    received.length = 0;
+    const refused = await chromeWriteChecker(s, env)([on("/token-orders")], []).catch((e) => e);
+    expect(refused).toBeInstanceOf(Failure);
+    expect(refused.kind).toBe("session");
+    expect(refused.message).toContain("login.refresh.from");
+    expect(refused.message).toContain("--from-profile");
+    expect(received).not.toContain("POST /oauth/token");
+
+    // Another grant (a code exchange) starts a new token family: it passes, and the write is checked.
+    received.length = 0;
+    expect((await chromeWriteChecker(s, env)([on("/token-orders?grant=authorization_code")], [])).get("PATCH /api/orders/:orderId")).toBeNull();
+    expect(received).toContain("POST /oauth/token");
+
+    // A trigger that fails with no refresh grant refused is trigger Drift, as ever.
+    const missing = rename(async (p) => {
+      await p.goto("/orders");
+      await p.click("#missing", { timeout: 1_000 });
+    });
+    expect(((await chromeWriteChecker(s, env)([missing], [])).get(missing.name) as DriftEntry).diff[0]!.code).toBe("TimeoutError");
+
+    // Seeded from another profile (login --from-profile), the CLI's record is a family of its own: the refresh passes.
+    const source = tempHome();
+    try {
+      received.length = 0;
+      expect((await chromeWriteChecker(s, env, source.dir)([on("/token-orders")], [])).get("PATCH /api/orders/:orderId")).toBeNull();
+      expect(received).toContain("POST /oauth/token");
+    } finally {
+      source.cleanup();
+    }
+    expect(received.filter((r) => r.startsWith("PATCH"))).toEqual([]);
+  }, 120_000);
+
+  test("check --writes whose aborted refresh grant sends the page to a sign-in page (a login host or login.paths) still names login --from-profile (#100)", async () => {
+    const env = { SITE_CLI_HOME: home.dir };
+    const login = { startUrl: `${server.url.origin}/account`, hosts: [loginHost.url.host], paths: ["/login"], tokenRequest: "/api/token", refresh: { from: "/oauth/token", keep: () => ({}), renew: async () => null } };
+    const s = makeSite({ origin: server.url.origin, auth: "login", needsChrome: true, login });
+    for (const onfail of [`${loginHost.url.origin}/login`, "/login"]) {
+      const trigger = rename(async (p) => {
+        await p.goto(`/token-orders?onfail=${encodeURIComponent(onfail)}`);
+        await p.click("#save", { timeout: 3_000 });
+      });
+      received.length = 0;
+      const refused = await chromeWriteChecker(s, env)([trigger], []).catch((e) => e);
+      expect(refused).toBeInstanceOf(Failure);
+      expect(refused.kind).toBe("session");
+      expect(refused.message).toContain("login.refresh.from");
+      expect(refused.message).toContain("--from-profile");
+      expect(received).not.toContain("POST /oauth/token");
+    }
+  }, 120_000);
+
   test("check --writes aborts and reports a trigger's request site.never forbids, although readOnlyRequests and a query would let it through (#101)", async () => {
     received.length = 0;
     graphqlReceived.length = 0;
@@ -426,6 +649,22 @@ describe.skipIf(skip)("Chrome", () => {
     expect(warnings).toHaveLength(1);
   }, 90_000);
 
+  test("check --writes aborts a redirect hop site.never forbids, which Chrome follows before any route sees it (#103, review)", async () => {
+    received.length = 0;
+    const s = makeSite({ origin: server.url.origin, never: [{ path: "/api/order/place*", why: "Placing an order" }] });
+    const op = rename(async (p) => {
+      await p.goto("/hop-orders");
+      await p.click("#save");
+    });
+    const { out, warnings } = await checkWithWarnings(s, op);
+    expect(out.get(op.name)).toBeNull();
+    expect(warnings).toEqual([
+      "PATCH /api/orders/:orderId's trigger sent a request site.never forbids (/api/order/place*: Placing an order); it was aborted. Change the trigger so it stops before that request.",
+    ]);
+    expect(received).toContain("GET /hop-place");
+    expect(received.filter((r) => r.endsWith("/api/order/place") || r.startsWith("PATCH"))).toEqual([]);
+  }, 60_000);
+
   test("check --writes reads a form post by its content-type: a form Contract passes, a JSON one drifts", async () => {
     received.length = 0;
     const s = makeSite({ origin: server.url.origin });
@@ -474,4 +713,57 @@ describe.skipIf(skip)("Chrome", () => {
     expect(received).toContain("GET /sw.js");
     expect(received.filter((r) => r.startsWith("PATCH"))).toEqual([]);
   }, 90_000);
+
+  describe("bootstrap's ctx.pageRequest (#103)", () => {
+    const env = { SITE_CLI_HOME: home.dir };
+    const s = () => makeSite({ origin: apiHost.url.origin, bootstrapNeedsChrome: true });
+
+    test("pageRequest returns the first request a page's script sends to another host, the headers its script set included", async () => {
+      const seen = await pageRequest(s(), env, `${server.url.origin}/events`, "/1/indexes/");
+      expect("request" in seen).toBe(true);
+      const r = (seen as { request: { url: string; headers: Record<string, string>; body?: string } }).request;
+      expect(r.url).toBe(`${apiHost.url.origin}/1/indexes/events/query`);
+      expect(r.headers["x-key"]).toBe("k-1");
+      expect(r.body).toBe(JSON.stringify({ query: "" }));
+    }, 60_000);
+
+    test("pageRequest on a page that sends no matching request: none", async () => {
+      expect(await pageRequest(s(), env, `${server.url.origin}/contains`, "/1/indexes/", 1_000)).toEqual({ none: true });
+    }, 60_000);
+
+    test("pageRequest on a page a bot wall answered, with no matching request: blocked", async () => {
+      expect(await pageRequest(s(), env, `${server.url.origin}/walled`, "/1/indexes/", 1_000)).toEqual({ blocked: "cloudflare" });
+    }, 60_000);
+
+    test("pageRequest on a page that ends on site.signInWall, with no matching request: blocked sign-in-wall (#213)", async () => {
+      // The page is on the site, not on the API origin: its sign-in paths are read on the page's own origin.
+      const wall = (signInWall: { paths?: string[]; selector?: string }) => makeSite({ origin: apiHost.url.origin, bootstrapNeedsChrome: true, signInWall });
+      expect(await pageRequest(wall({ paths: ["/login"] }), env, `${server.url.origin}/expired`, "/1/indexes/", 1_000)).toEqual({ blocked: SIGN_IN_WALL });
+      expect(await pageRequest(wall({ selector: "form#f" }), env, `${server.url.origin}/contains`, "/1/indexes/", 1_000)).toEqual({ blocked: SIGN_IN_WALL });
+      expect(await pageRequest(s(), env, `${server.url.origin}/expired`, "/1/indexes/", 1_000)).toEqual({ none: true });
+    }, 60_000);
+
+    test("pageRequest never returns the page's own document request, though its URL matches (review)", async () => {
+      const seen = await pageRequest(s(), env, `${server.url.origin}/events?next=/1/indexes/`, "/1/indexes/");
+      expect((seen as { request: { url: string } }).request?.url).toBe(`${apiHost.url.origin}/1/indexes/events/query`);
+    }, 60_000);
+
+    test("pageRequest gives the page its whole time to load, then the request its whole time (review)", async () => {
+      const seen = await pageRequest(s(), env, `${server.url.origin}/slow-events`, "/1/indexes/", 2_000);
+      expect((seen as { request: { url: string } }).request?.url).toBe(`${apiHost.url.origin}/1/indexes/events/query`);
+    }, 60_000);
+
+    test("pageRequest aborts every request site.never forbids, a redirect hop and the page's own redirect included, and reports the rule (review)", async () => {
+      const rule = { path: "/api/order/place*", why: "Placing an order" };
+      const never = makeSite({ origin: apiHost.url.origin, bootstrapNeedsChrome: true, never: [rule] });
+      received.length = 0;
+      // The page's own POST, though the page then sends the matching request.
+      expect(await pageRequest(never, env, `${server.url.origin}/never-events?do=post`, "/1/indexes/", 1_500)).toEqual({ never: rule });
+      expect(await pageRequest(never, env, `${server.url.origin}/never-events?do=hop`, "/1/indexes/", 1_500)).toEqual({ never: rule });
+      expect(await pageRequest(never, env, `${server.url.origin}/to-place`, "/1/indexes/", 1_500)).toEqual({ never: rule });
+      expect(received).toContain("GET /hop-place");
+      expect(received).toContain("GET /to-place");
+      expect(received.filter((r) => r.endsWith("/api/order/place"))).toEqual([]);
+    }, 60_000);
+  });
 });

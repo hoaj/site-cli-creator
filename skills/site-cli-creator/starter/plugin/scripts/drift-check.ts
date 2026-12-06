@@ -1,4 +1,4 @@
-// bun scripts/drift-check.ts [--root .] [--repo <owner/name>] [--run-url <url>] [--dry-run]
+// bun scripts/drift-check.ts [--root .] [--repo <owner/name>] [--run-url <url>] [--walls <file>] [--dry-run]
 //
 // The daily drift check (.github/workflows/drift-check.yml, site-cli-creator's SPEC §10). For every CLI skill in
 // skills/*: install the released binary with the skill's own install.sh, run its read-only
@@ -11,16 +11,18 @@
 //                     while its fix is not released yet)
 //   exit 1/2 (error)  "check: <plugin>:<skill>: the daily check failed (<kind>)", label bug
 //   exit 4 (session)  "ci-session: <plugin>:<skill>: …", label ci-session: the CI session expired
-//   exit 5 (network)  reported in the run's summary only
+//   exit 5 (network)  reported in the run's summary only; a sign-in wall (blocked "sign-in-wall") too, until it
+//                     has been seen on every run for a day (--walls keeps since when; --dry-run leaves it as it was): then
+//                     "check: <plugin>:<skill>: the daily check failed (sign-in-wall)", label bug
 //
 // A skill whose site.ts says `dailyCheck: false` (the maintainer's answer when add-skill asked) is left out.
 // A login skill is checked only when the secret SESSION_<PLUGIN>_<SKILL> holds its session.json
 // (raw JSON or base64); the workflow passes it by name, with ACCOUNT_<PLUGIN>_<SKILL>. Without it the skill is
 // skipped with a notice, and one the workflow does not pass is an error. The check's output carries shapes and type names only, never site values,
 // and this script prints none of it beyond the Fingerprints and type-only diffs the issues hold.
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { flag } from "./run";
 import { compareVersions } from "./versions";
 
@@ -109,8 +111,8 @@ export function classify(code: number, stdout: string): Outcome {
   if (code === TIMED_OUT && !err) return { result: "error", detail: "check timed out", drifts: [], kind: "timeout" };
   if (code === KILLED && !err) return { result: "error", detail: "check was killed by a signal", drifts: [], kind: "crash" };
   // A signed-out site's sign-in wall (site.signInWall) comes and goes with how much the runner's address has asked:
-  // a day the site did not answer, which a later day's check makes up for.
-  if (err?.blocked === "sign-in-wall") return { result: "network", detail: "the site showed the runner its sign-in page", drifts: [], kind: "network" };
+  // a day the site did not answer, which a later day's check makes up for, unless it lasts (lastingWall).
+  if (err?.blocked === "sign-in-wall") return { result: "network", detail: "the site showed the runner its sign-in page", drifts: [], kind: "sign-in-wall" };
   // The site refuses the runner (a bot wall, a blocked datacenter address): every day the same, so it is filed once.
   if (err?.blocked) return { result: "error", detail: "the site blocks the runner", drifts: [], kind: "blocked" };
   const kind: string = err?.kind ?? (code === 3 ? "drift" : code === 4 ? "session" : code === 5 ? "network" : "bug");
@@ -127,6 +129,25 @@ export function classify(code: number, stdout: string): Outcome {
   if (kind === "session") return { result: "session", detail: "the CI session is signed out or expired", drifts: [], kind };
   if (kind === "network") return { result: "network", detail: "the site did not answer", drifts: [], kind };
   return { result: "error", detail: `check failed (${kind}, exit ${code})`, drifts: [], kind };
+}
+
+/** How long a sign-in wall must have been seen, on every run, before it is filed: a day, less the schedule's delays. */
+export const WALL_LASTS_MS = 20 * 3600 * 1000;
+
+/**
+ * A sign-in wall seen on every run for WALL_LASTS_MS is no busy address but a site that now wants a sign-in for the
+ * content (SPEC §10): an error, filed once. `walls` holds, per `<plugin>:<skill>`, when the wall was first seen in an
+ * unbroken row of walled runs (drift-check.yml keeps the file between runs); any other outcome ends the row.
+ */
+export function lastingWall(s: Skill, o: Outcome, walls: Record<string, string>, now = Date.now()): Outcome {
+  const key = `${s.plugin}:${s.skill}`;
+  if (o.kind !== "sign-in-wall") {
+    delete walls[key];
+    return o;
+  }
+  walls[key] ??= new Date(now).toISOString();
+  if (now - Date.parse(walls[key]) < WALL_LASTS_MS) return o;
+  return { result: "error", detail: `the site has shown the runner its sign-in page on every run since ${walls[key]}`, drifts: [], kind: "sign-in-wall" };
 }
 
 export const errorTitle = (s: Skill, kind: string) => `check: ${s.plugin}:${s.skill}: the daily check failed (${kind})`;
@@ -210,7 +231,9 @@ export function planIssues(s: Skill, o: Outcome, open: Issue[], runUrl: string |
     const title = errorTitle(s, o.kind ?? "bug");
     const blocked = o.kind === "blocked"
       ? ` The site refuses requests from the CI runner (a bot wall or a blocked address), which no Contract change fixes: set \`dailyCheck: false\` in \`skills/${s.skill}/cli/src/site.ts\` to leave the skill out, or try \`transport: "browser"\` there if Chrome gets through.`
-      : "";
+      : o.kind === "sign-in-wall"
+        ? ` ${o.detail[0]!.toUpperCase()}${o.detail.slice(1)} (\`site.signInWall\`): a wall for a busy address would have let a run through by now, so the site may now want a sign-in for that content. Handle it as a \`blocked:sign-in-wall\` issue in site-cli-creator's \`fix\` mode.`
+        : "";
     // Its check would pass locally: only the CI session is wrong, and `detail` says how (names, never a value).
     const what = o.kind === "secret"
       ? `The daily check of \`${s.plugin}\` ${s.version}, skill \`${s.skill}\`, has no session to run with: ${o.detail} (README: Daily drift check).`
@@ -350,10 +373,21 @@ export function fileIssues(plans: IssuePlan[], repo: string, exec: Exec, dryRun:
   return numbers;
 }
 
+/** The --walls file, or none when it is missing or does not parse (a run cancelled while writing it): a new row starts. */
+function readWalls(file: string): Record<string, string> {
+  try {
+    const walls: unknown = JSON.parse(readFileSync(file, "utf8"));
+    if (walls && typeof walls === "object" && !Array.isArray(walls)) return walls as Record<string, string>;
+  } catch {}
+  return {};
+}
+
 export function main(argv: string[], exec: Exec = realExec, env: Record<string, string | undefined> = process.env): number {
   const root = flag(argv, "--root") ?? ".";
   const repo = flag(argv, "--repo") ?? env.GITHUB_REPOSITORY ?? "__REPO__";
   const runUrl = flag(argv, "--run-url");
+  const wallsFile = flag(argv, "--walls");
+  const walls = wallsFile ? readWalls(wallsFile) : {};
   const dryRun = argv.includes("--dry-run");
   const secrets: Record<string, string> = {};
   for (const [k, v] of Object.entries(env)) if ((k.startsWith("SESSION_") || k.startsWith("ACCOUNT_")) && v) secrets[k] = v;
@@ -374,6 +408,11 @@ export function main(argv: string[], exec: Exec = realExec, env: Record<string, 
     } catch (e) {
       // One skill's crash (a binary install.sh did not leave) must not stop the others.
       o = { result: "error", detail: `check could not run: ${(e as Error).message}`.slice(0, 300), drifts: [], kind: "crash" };
+    }
+    o = lastingWall(s, o, walls);
+    if (wallsFile && !dryRun) {
+      mkdirSync(dirname(wallsFile), { recursive: true });
+      writeFileSync(wallsFile, JSON.stringify(walls));
     }
     if (o.result === "install" || o.kind === "crash" || o.kind === "secret" || (o.unfiled ?? 0) > 0) red = true;
     console.error(`  ${o.result}: ${o.detail}`);

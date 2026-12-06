@@ -12,9 +12,9 @@ import type { z } from "zod";
 import { copyExpected, fillTokens, OPERATION_NAMES } from "../fixtures/expected/copy";
 import { findChrome } from "../starter/skill/cli/src/runtime/chrome";
 import { extractHtml } from "../starter/skill/cli/src/runtime/html";
-import { ACCOUNT, INVOICES, NOTICES, USER } from "../fixtures/site/data";
+import { ACCOUNT, CALENDAR_EVENTS, EVENTS, INVOICES, NOTICES, SEARCH_KEY, USER } from "../fixtures/site/data";
 import { loginOriginFor } from "../fixtures/site/hosts";
-import { noticesPage } from "../fixtures/site/pages";
+import { calendarPage, noticesPage } from "../fixtures/site/pages";
 import { DRIFTS, startFixtureSite, whileDrifted, type Drift, type FixtureSite } from "../fixtures/site/server";
 import { Client } from "../starter/skill/cli/src/runtime/call";
 import type { Site } from "../starter/skill/cli/src/runtime/site";
@@ -209,6 +209,28 @@ describe("fixture site, auth none", () => {
     const want = { ok: true as const, value: { notices: NOTICES.map((n) => ({ streets: n.streets })) } };
     expect(streets("list", "li.notice", "p.streets")).toEqual(want);
     expect(streets("moved", "div.card", "span.road-list")).toEqual(want);
+  });
+
+  test("the events page holds no event or key; its search API on the other host answers only with the key (#103)", async () => {
+    const page = await (await fetch(`${site.url}/events`)).text();
+    for (const e of EVENTS) expect(page).not.toContain(e.title);
+    expect(page).not.toContain(SEARCH_KEY);
+    expect(page).toContain(`${site.loginUrl}/1/indexes/events/query`);
+    const search = (key?: string) =>
+      fetch(`${site.loginUrl}/1/indexes/events/query`, { method: "POST", headers: { "content-type": "application/json", ...(key && { "x-search-key": key }) }, body: JSON.stringify({ query: "" }) });
+    expect((await search()).status).toBe(403);
+    expect((await search("wrong")).status).toBe(403);
+    const found = await search(SEARCH_KEY);
+    expect(found.status).toBe(200);
+    expect(((await found.json()) as { hits: unknown[] }).hits).toEqual(EVENTS);
+    const preflight = await fetch(`${site.loginUrl}/1/indexes/events/query`, { method: "OPTIONS" });
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get("access-control-allow-origin")).toBe(site.url);
+    expect(preflight.headers.get("access-control-allow-headers")).toContain("x-search-key");
+  });
+
+  test("the calendar page assigns its events to a variable in an inline script, among other code (#112)", () => {
+    expect(extractHtml(calendarPage(CALENDAR_EVENTS), { events: { css: "script", jsVar: "calendarEvents" } })).toEqual({ ok: true, value: { events: CALENDAR_EVENTS } });
   });
 
   test("there is no login in public mode, on either host", async () => {
@@ -598,11 +620,28 @@ describe("drift switches", () => {
     expect(((await one.json()) as any).errors).toEqual({ id: "This value is not accepted." });
   });
 
+  for (const auth of ["none", "login"] as const) {
+    test(`GET /calendar is public (auth ${auth}); js-var-renamed assigns its events to another variable (#112)`, async () => {
+      const site = startFixtureSite({ auth });
+      sites.push(site);
+      const read = async (jsVar: string) => {
+        const res = await fetch(`${site.url}/calendar`, { redirect: "manual" });
+        expect(res.status).toBe(200);
+        return extractHtml(await res.text(), { events: { css: "script", jsVar } });
+      };
+      expect(await read("calendarEvents")).toEqual({ ok: true, value: { events: CALENDAR_EVENTS } });
+      await whileDrifted(site, "js-var-renamed", async () => {
+        expect(await read("calendarEvents")).toEqual({ ok: true, value: { events: null } });
+        expect(await read("events")).toEqual({ ok: true, value: { events: CALENDAR_EVENTS } });
+      });
+    });
+  }
+
   test("unknown switches are refused", () => {
     const site = startFixtureSite({ auth: "none" });
     sites.push(site);
     expect(() => site.setDrift("nope" as Drift)).toThrow(/unknown drift/);
-    expect(DRIFTS.length).toBe(16);
+    expect(DRIFTS.length).toBe(17);
   });
 });
 
@@ -1171,6 +1210,19 @@ describe.skipIf(!HAS_CHROME)("frontend in headless Chrome", () => {
         rmSync(x.dir, { recursive: true, force: true });
       }
     });
+
+  test("the events page's script asks the search API with the key it builds, and lists the events (#103)", () =>
+    withSite({ auth: "none" }, async (site) => {
+      const context = await browser.newContext();
+      try {
+        const page = await context.newPage();
+        const [request] = await Promise.all([page.waitForRequest((r) => r.url().endsWith("/1/indexes/events/query")), page.goto(`${site.url}/events`)]);
+        expect(request.headers()["x-search-key"]).toBe(SEARCH_KEY);
+        await page.waitForFunction((n) => document.querySelectorAll("#events li").length === n, EVENTS.length, { timeout: 10_000 });
+      } finally {
+        await context.close();
+      }
+    }), 30_000);
 
   /** Adds a note in the page's form; the request that sent it. */
   const submitNote = async (page: Page, text: string) => {

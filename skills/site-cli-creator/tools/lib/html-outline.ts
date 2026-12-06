@@ -5,7 +5,7 @@
 // marked `many`, so a page of 500 events is one item's outline.
 import type { AnyNode, Element } from "domhandler";
 import * as DomUtils from "domutils";
-import { parseHtml } from "../../starter/skill/cli/src/runtime/html";
+import { jsAssignments, parseHtml } from "../../starter/skill/cli/src/runtime/html";
 import { isIdLike, isValueLikeKey, mergeOptional, shapeOf, type Shape } from "./shape";
 
 export type HtmlNode = {
@@ -24,6 +24,13 @@ export type HtmlNode = {
   many?: true;
   /** Inline JSON (`<script type="application/ld+json">`, `application/json`): its Shape. */
   json?: Shape;
+  /**
+   * Each JSON literal an inline script assigns to a variable (`let events = […]`, `window.state = {…}`): the
+   * variable's name (site code) and the literal's Shape. A `{ css: "script", jsVar: "<name>" }` field reads it.
+   */
+  jsVars?: Record<string, Shape>;
+  /** Names in jsVars that the page assigns a literal (`[…]` or `{…}`, JSON or not) to more than once (two scripts, or two functions of one script): a jsVar field reads the first script's first. */
+  jsVarsRepeated?: string[];
   children?: HtmlNode[];
 };
 
@@ -69,6 +76,8 @@ export function looksLikeHtml(text: string): boolean {
 /** The outline of `html`. */
 export function htmlOutline(html: string): HtmlOutline {
   const doc = parseHtml(html);
+  // How often the page assigns each variable a literal (JSON or not), before scripts collapse into one node.
+  const assigned = new Map<string, number>();
   let count = 0;
   let truncated = false;
   // Siblings collapse as they are walked, and `count` holds the nodes left after it, so a list of 500 items costs
@@ -97,12 +106,12 @@ export function htmlOutline(html: string): HtmlOutline {
       const name = el.name.toLowerCase();
       if (DROPPED.has(name)) continue;
       if (name === "script") {
-        const json = inlineJson(el);
-        if (json) add(json);
+        const script = scriptNode(el, assigned);
+        if (script) add(script);
         continue;
       }
       if (name === "head") {
-        for (const n of walk(el.children as Node[], depth)) add(n); // only its inline JSON survives
+        for (const n of walk(el.children as Node[], depth)) add(n); // only its inline JSON and script literals survive
         continue;
       }
       if (count >= MAX_NODES || depth > MAX_DEPTH) {
@@ -130,7 +139,7 @@ export function htmlOutline(html: string): HtmlOutline {
     count -= before - sizeOf(grouped);
     return grouped;
   };
-  const outline = walk(doc.children as Node[], 0);
+  const outline = markRepeated(walk(doc.children as Node[], 0), assigned);
   // <html><body> wrap every page: start the outline at what is inside them.
   const unwrapped = unwrap(outline);
   return truncated ? { outline: unwrapped, truncated: true } : { outline: unwrapped };
@@ -184,9 +193,26 @@ function describe(el: Element): Omit<HtmlNode, "tag"> {
   return out;
 }
 
-function inlineJson(el: Element): HtmlNode | null {
+/**
+ * A script's node: inline JSON's Shape, or the Shapes of the JSON literals an inline script assigns to variables
+ * (`jsAssignments`); null for any other script. As at runtime, a name's first assignment in the script decides: one
+ * that is no JSON leaves the name out, since a jsVar field could never read a later one there. Every assignment
+ * counts in `assigned`, JSON or not, so an earlier script's marks the name repeated. A name with data in it, and
+ * `__proto__` (which a drafted object key would turn into a prototype), are left out.
+ */
+function scriptNode(el: Element, assigned: Map<string, number>): HtmlNode | null {
   const type = (el.attribs?.type ?? "").toLowerCase();
-  if (!type.includes("json")) return null;
+  if (!type.includes("json")) {
+    if (el.attribs?.src !== undefined) return null;
+    const first = new Map<string, Shape | null>();
+    for (const a of jsAssignments(DomUtils.textContent(el))) {
+      if (a.name === "__proto__" || isValueLikeKey(a.name)) continue;
+      assigned.set(a.name, (assigned.get(a.name) ?? 0) + 1);
+      if (!first.has(a.name)) first.set(a.name, a.json ? shapeOf(a.value) : null);
+    }
+    const jsVars = [...first].filter((e): e is [string, Shape] => e[1] !== null);
+    return jsVars.length ? { tag: "script", ...describe(el), jsVars: Object.fromEntries(jsVars) } : null;
+  }
   const node: HtmlNode = { tag: "script", ...describe(el) };
   try {
     const value: unknown = JSON.parse(DomUtils.textContent(el));
@@ -195,6 +221,15 @@ function inlineJson(el: Element): HtmlNode | null {
     node.text = true;
   }
   return node;
+}
+
+/** Marks each script node whose jsVars hold a name the page assigned more than once (`jsVarsRepeated`). */
+function markRepeated(nodes: HtmlNode[], assigned: Map<string, number>): HtmlNode[] {
+  return nodes.map((n) => {
+    const repeated = Object.keys(n.jsVars ?? {}).filter((name) => (assigned.get(name) ?? 0) > 1).sort();
+    const children = n.children ? markRepeated(n.children, assigned) : undefined;
+    return { ...n, ...(children ? { children } : {}), ...(repeated.length ? { jsVarsRepeated: repeated } : {}) };
+  });
 }
 
 /**
@@ -239,6 +274,11 @@ export function mergeNode(a: HtmlNode, b: HtmlNode): HtmlNode {
   const attrs = [...new Set([...(a.attrs ?? []), ...(b.attrs ?? [])])].sort();
   const children = mergeOutlines(a.children ?? [], b.children ?? []);
   const json = mergeOptional(a.json, b.json);
+  const names = [...new Set([...Object.keys(a.jsVars ?? {}), ...Object.keys(b.jsVars ?? {})])];
+  // Own keys only: a variable named toString must not read Object.prototype's.
+  const own = (vars: Record<string, Shape> | undefined, name: string) => (vars && Object.hasOwn(vars, name) ? vars[name] : undefined);
+  const jsVars = Object.fromEntries(names.map((name) => [name, mergeOptional(own(a.jsVars, name), own(b.jsVars, name))!]));
+  const jsVarsRepeated = [...new Set([...(a.jsVarsRepeated ?? []), ...(b.jsVarsRepeated ?? [])])].sort();
   // One id on every observation is the element's; ids that differ are the items' own (data).
   const id = a.id === b.id ? a.id : a.id !== undefined || b.id !== undefined ? ":id" : undefined;
   return {
@@ -250,6 +290,8 @@ export function mergeNode(a: HtmlNode, b: HtmlNode): HtmlNode {
     ...(a.text || b.text ? { text: true as const } : {}),
     ...(a.many || b.many ? { many: true as const } : {}),
     ...(json ? { json } : {}),
+    ...(names.length ? { jsVars } : {}),
+    ...(jsVarsRepeated.length ? { jsVarsRepeated } : {}),
     ...(children.length ? { children } : {}),
   };
 }

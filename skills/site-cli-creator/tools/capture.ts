@@ -1,40 +1,41 @@
 #!/usr/bin/env bun
 // bun tools/capture.ts --skill-dir <dir> --task <slug> | --explore --url <start> [--write] [--write-op <op>]
-//   [--allow-read <op>]... [--script <file.ts>] [--profile <dir>] [--headless] [--origin <url>] [--login-host <host>]...
+//   [--allow-read <op>]... [--block <part>]... [--script <file.ts>] [--profile <dir>] [--headless] [--origin <url>] [--login-host <host>]...
 // The Capture tool (SPEC §3 step 2): drives Chrome while the user performs one
 // Task and writes shapes only to <skill>/captures/<task>/. Raw traffic stays in
 // memory and is never written anywhere. A read Task aborts every write on every
-// host except sign-in steps; --write lets the Task's one write through. --explore
+// host except sign-in steps, and drops what a page sends over a WebSocket after a
+// click, key press or submit; --write lets the Task's one write through. --explore
 // records a read-only walk through the site before the Tasks are known, into
 // <skill>/captures/explore/, with the Operations each page called.
 
-import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import type { BrowserContext, Page, Request } from "playwright-core";
+import type { BrowserContext, Page, Request, WebSocketRoute } from "playwright-core";
 import { parseFlags, requireKebab } from "./lib/args";
-import { captureHints } from "./lib/capture-hints";
+import { BLOCKED_HINT, captureHints } from "./lib/capture-hints";
 import { writeJson } from "./lib/manifests";
 import { slugHint } from "./lib/linked-slugs";
 import { EXPLORE, markers, shapeFileNames, type CaptureEntry } from "./lib/operation-shape";
 import { fail, firstLine, progress, runTool } from "./lib/output";
 import { toolCommand } from "./lib/paths";
-import { CaptureRecorder, type Planned } from "./lib/recorder";
+import { blockedBy, CaptureRecorder, type Planned } from "./lib/recorder";
 import { LoadLog, pageAnswer, refusedPage, type PageAnswer } from "./lib/refused-page";
 import { parseHttpUrl, parseOrigin } from "./lib/scaffold";
-import { redactPath } from "./lib/shape";
+import { parseJson, redactPath } from "./lib/shape";
 import { loginHostName } from "../starter/skill/cli/src/runtime/site";
 
 const USAGE =
-  "bun tools/capture.ts --skill-dir <dir> --task <slug> | --explore --url <start> [--write] [--write-op <op>] [--allow-read <op>] [--script <file.ts>] [--profile <dir>] [--headless] [--origin <url>] [--login-host <host>]";
+  "bun tools/capture.ts --skill-dir <dir> --task <slug> | --explore --url <start> [--write] [--write-op <op>] [--allow-read <op>] [--block <part>] [--script <file.ts>] [--profile <dir>] [--headless] [--origin <url>] [--login-host <host>]";
 
 const NOTES = [
-  "--script <file.ts> must `export default async (page) => { ... }` (page is a Playwright Page). The tool has already opened --url (and followed its redirects, to a login host too) when the function is called; the Capture stops when it resolves. Drive the page with real input (page.click, page.fill, page.press, locators), not element.click() inside page.evaluate: --write counts only real clicks, key presses and submits.",
+  "--script <file.ts> must `export default async (page) => { ... }` (page is a Playwright Page). The tool has already opened --url (and followed its redirects, to a login host too) when the function is called; the Capture stops when it resolves. Drive the page with real input (page.click, page.fill, page.press, locators), not element.click() inside page.evaluate: --write counts only real clicks, key presses and submits. A guard the page needs from its first load on (URLs it must never request) is --block, not a page.route in the script. A blocked URL the page's own scripts need can be answered inside the page: page.route(<url>, (r) => r.fulfill(...)), then page.reload(); the request never reaches the site.",
   "Without --script, Chrome opens headed: the user performs the Task, then closes the Task window or presses Enter in the terminal. The Capture ends when no window on the site is left open (windows on other sites, such as a shop the page opened, close with it); a tab the site opened on its own hosts keeps it going. SIGINT or SIGTERM (kill -INT <pid>; stderr prints the pid) is a clean stop that still writes the Capture: use it to end a Capture you run in the background.",
   "--explore records no Task: the user walks through every page worth a command (submitting a form only to show a write; every write is aborted), and the Capture goes to <skill-dir>/captures/explore/ with the Operations each page called (pages). split-capture.ts then copies each chosen read Task's Operations into its own captures/<task>/.",
   "Hosts are host names without scheme or port (login.example.com).",
-  "The profile (~/.site-cli-creator/profile/ by default) keeps cookies between Captures; pass --profile <empty dir> to see a site set its cookies from scratch.",
+  "The profile (~/.site-cli-creator/profile/ by default) keeps cookies between Captures; pass --profile <empty dir> to see a site set its cookies from scratch. The Capture turns off page preloading in the profile it uses, and it stays off.",
 ];
 
 const SETTLE_MS = 5_000;
@@ -68,20 +69,23 @@ function pageSummary(entries: CaptureEntry[]): PageSummary[] {
   return [...pages.values()].map(({ path, document, operations }) => ({ path, ...(document ? { document } : {}), operations }));
 }
 
-type SiteHints = { origin?: string; loginHosts: string[] };
+type SiteHints = { origin?: string; loginHosts: string[]; tokenRequest?: string | RegExp };
 
-/** Origin and login hosts from the skill's site.ts, when it can be loaded. */
+/** Origin, login hosts and a login skill's tokenRequest from the skill's site.ts, when it can be loaded. */
 async function siteHints(skillDir: string): Promise<SiteHints> {
   const file = join(skillDir, "cli", "src", "site.ts");
   if (!existsSync(file)) return { loginHosts: [] };
   try {
     const site = (await import(pathToFileURL(file).href)).default as {
       origin?: unknown;
-      login?: { hosts?: unknown };
+      auth?: unknown;
+      login?: { hosts?: unknown; tokenRequest?: unknown };
     };
     const hosts = Array.isArray(site?.login?.hosts) ? site.login.hosts.filter((h): h is string => typeof h === "string") : [];
     const origin = typeof site?.origin === "string" && /^https?:\/\//.test(site.origin) ? site.origin : undefined;
-    return { origin, loginHosts: hosts };
+    const token = site?.login?.tokenRequest;
+    const tokenRequest = site?.auth === "login" && (typeof token === "string" || token instanceof RegExp) ? token : undefined;
+    return { origin, loginHosts: hosts, ...(tokenRequest !== undefined ? { tokenRequest } : {}) };
   } catch (error) {
     progress(`site.ts not loaded (${(error as Error).message}); using --url's origin`);
     return { loginHosts: [] };
@@ -92,6 +96,21 @@ async function launch(profile: string, headless: boolean): Promise<BrowserContex
   // Loaded only here: --help and a bad flag need no Playwright.
   const { chromium } = await import("playwright-core");
   mkdirSync(profile, { recursive: true, mode: 0o700 });
+  // Preloading off (#126): Chrome makes Speculation Rules prefetches and prerenders itself, where no route can
+  // abort them (--block, a read Task's writes), so the profile's "Preload pages" setting is "no preloading".
+  // A Preferences file that is no JSON object goes to Preferences.bad, as Chrome itself moves it, and the profile
+  // starts from empty settings.
+  const prefsFile = join(profile, "Default", "Preferences");
+  let prefs: { net?: Record<string, unknown> } = {};
+  if (existsSync(prefsFile)) {
+    const read = parseJson(readFileSync(prefsFile, "utf8"));
+    if (read.ok && read.value && typeof read.value === "object" && !Array.isArray(read.value)) prefs = read.value;
+    else {
+      renameSync(prefsFile, `${prefsFile}.bad`);
+      progress(`${prefsFile} is no JSON object: moved to Preferences.bad, as Chrome does with such a file, and the profile starts from empty settings`);
+    }
+  }
+  writeJson(prefsFile, { ...prefs, net: { ...prefs.net, network_prediction_options: 2 } });
   const executablePath = process.env.SITE_CLI_CHROME;
   try {
     return await chromium.launchPersistentContext(profile, {
@@ -99,6 +118,8 @@ async function launch(profile: string, headless: boolean): Promise<BrowserContex
       headless,
       viewport: headless ? undefined : null,
       serviceWorkers: "block",
+      // No SharedWorkers (#90): neither routeWebSocket nor page.on("websocket") sees a socket one opens.
+      args: ["--disable-shared-workers"],
       // SIGINT and SIGTERM stop the Capture cleanly (watchStop): the browser closes after the shapes are written.
       handleSIGINT: false,
       handleSIGTERM: false,
@@ -198,11 +219,15 @@ async function loadScript(file: string): Promise<(page: Page) => Promise<void>> 
 /**
  * A page load's answer, read from the moment it answers. The body stays in memory. A challenge whose script
  * reloads at once can still lose its body before Chromium gives it: that load is `unread`, unknown (#162).
+ * When its headers already name the wall, the body is not awaited: one whose page load never finishes never
+ * comes, and the calls that page sent are still the wall's (#219).
  */
 async function readPageAnswer(req: Request): Promise<PageAnswer | undefined> {
   const response = await req.response();
   if (!response) return undefined;
   const headers = await response.headersArray();
+  const byHeaders = pageAnswer(response.status(), headers, undefined);
+  if (byHeaders.blocked) return byHeaders;
   const body = (await response.body().catch(() => undefined))?.toString("utf8");
   return pageAnswer(response.status(), headers, body);
 }
@@ -225,9 +250,11 @@ type Options = {
   script?: (page: Page) => Promise<void>;
   origin: string;
   loginHosts: string[];
+  tokenRequest?: string | RegExp;
   write: boolean;
   writeOp?: string;
   allowRead: string[];
+  block: string[];
   profile: string;
   headless: boolean;
 };
@@ -253,10 +280,18 @@ async function parseOptions(argv: string[]): Promise<Options> {
         multiple: true,
         help: "a non-GET request that only reads (a POST search, a persisted GraphQL query), as a GraphQL operationName or a part of host/path: it goes through instead of being aborted",
       },
+      block: {
+        type: "string",
+        multiple: true,
+        help: "a part of a URL the Capture never requests (host/path?query, no scheme: /api/, .json, ?format=), on any host and from the first page load on: aborted before any other rule, not recorded, listed in blockedRequests (robots.txt Disallow rules, without * or $)",
+      },
       script: { type: "string", help: "a module that drives the page instead of a person (see notes)" },
-      profile: { type: "string", help: "Chrome profile dir (default ~/.site-cli-creator/profile/)" },
+      profile: {
+        type: "string",
+        help: "Chrome profile dir (default ~/.site-cli-creator/profile/); the Capture turns off page preloading in it (Chrome's Preload pages setting), so --block and a read Task's aborts hold",
+      },
       headless: { type: "boolean", help: "no visible window; only useful with --script" },
-      origin: { type: "string", help: "record calls to this origin instead of site.ts's origin (an API on another host)" },
+      origin: { type: "string", help: "record calls to this origin instead of site.ts's, for this Capture only (an API on another domain is a CLI skill of its own: add-skill --origin, reference/contracts.md, API on another host)" },
       "login-host": { type: "string", multiple: true, help: "a login host not yet in site.ts; its requests are sign-in steps" },
     },
     USAGE,
@@ -272,6 +307,12 @@ async function parseOptions(argv: string[]): Promise<Options> {
   const task = explore ? EXPLORE : requireKebab("task", values.task as string);
   if (!explore && task === EXPLORE) fail(`the slug "${EXPLORE}" is reserved for --explore: name the Task (subscription-show)`);
   const startUrl = parseHttpUrl(values.url, "url").href;
+  const block = values.block.map((p) => p.trim().replace(/^https?:\/\//, ""));
+  if (block.some((p) => !p)) fail("--block needs a part of a URL (/api/, .json, ?format=)");
+  const pattern = block.find((p) => p.includes("*") || p.endsWith("$"));
+  if (pattern) fail(`--block ${pattern} is a robots.txt pattern, not a part of a URL: drop the * and a trailing $ (for /*?format= pass ?format=, for /*.json$ pass .json)`);
+  const hit = blockedBy(startUrl, block);
+  if (hit) fail(`--url matches --block ${hit}: the Capture could never open its start page`);
   const script = values.script ? await loadScript(values.script) : undefined;
 
   const site = await siteHints(skillDir);
@@ -286,9 +327,11 @@ async function parseOptions(argv: string[]): Promise<Options> {
     script,
     origin,
     loginHosts,
+    tokenRequest: site.tokenRequest,
     write: values.write,
     writeOp: values["write-op"],
     allowRead: values["allow-read"],
+    block,
     profile: resolve(values.profile ?? join(homedir(), ".site-cli-creator", "profile")),
     headless: values.headless,
   };
@@ -326,6 +369,8 @@ type Recording = {
   loadLog: LoadLog;
   /** Hosts a write was aborted on that may be sign-in hosts (recorder.signInSuspect), each named on stderr once. */
   suspects: ReadonlySet<string>;
+  /** Prints `<line>, N times in all` for each line `once` printed that came again (#90). */
+  repeats(): void;
   /** Waits for the requests still under way, up to SETTLE_MS, and records nothing more after that. */
   settle(): Promise<void>;
 };
@@ -348,6 +393,13 @@ async function attachRecorder(context: BrowserContext, recorder: CaptureRecorder
   const tabAnswers = new WeakMap<Page, Promise<PageAnswer | undefined>>();
   /** The answer of the page load each call was sent from (#159). */
   const sentFrom = new WeakMap<Request, Promise<PageAnswer | undefined>>();
+  /** How often each line `once` printed came: one a page sends again and again (an analytics POST) is printed once, then counted (#90). */
+  const said = new Map<string, number>();
+  const once = (line: string) => {
+    const n = (said.get(line) ?? 0) + 1;
+    said.set(line, n);
+    if (n === 1) progress(line);
+  };
   const planOf = (req: Request): Planned | null => {
     if (!plans.has(req)) {
       plans.set(
@@ -359,6 +411,7 @@ async function attachRecorder(context: BrowserContext, recorder: CaptureRecorder
           postData: req.postDataBuffer(),
           resourceType: req.resourceType(),
           page: pageUrl(req),
+          tab: tabOf(req),
         }),
       );
     }
@@ -373,9 +426,9 @@ async function attachRecorder(context: BrowserContext, recorder: CaptureRecorder
     p.finally(() => pending.delete(p));
   };
 
-  // --write lets through the first write after a real click, key press or submit in the page;
-  // a new main-frame document starts over, so writes a page fires on its own while loading are aborted.
-  await context.exposeBinding("__siteCliGesture", () => recorder.noteGesture());
+  // --write lets through the first write after a real click, key press or submit in the page that sends it;
+  // a new main-frame document starts that tab over, so writes a page fires on its own while loading are aborted.
+  await context.exposeBinding("__siteCliGesture", (source) => recorder.noteGesture(source.page));
   await context.addInitScript(() => {
     for (const type of ["pointerdown", "keydown", "submit"]) {
       addEventListener(
@@ -388,6 +441,9 @@ async function attachRecorder(context: BrowserContext, recorder: CaptureRecorder
     }
   });
   context.on("request", (req) => {
+    if (req.redirectedFrom() && recorder.blockedRedirect({ method: req.method(), url: req.url() })) {
+      once(`a redirect reached a --block URL, which Chrome follows before the tool can abort it: ${req.method()} ${new URL(req.url()).hostname}`);
+    }
     // Here, not in the route handler: a page load that follows a redirect (a site handing sign-in to its
     // login host) never reaches the route handler, and a write aborted there later is a sign-in suspect.
     if (isPageLoad(req)) recorder.notePageHost(req.url());
@@ -415,13 +471,18 @@ async function attachRecorder(context: BrowserContext, recorder: CaptureRecorder
     const plan = planOf(req);
     let abort = false;
     const elsewhere = { method: req.method(), url: req.url(), resourceType: req.resourceType(), headers: req.headers(), postData: req.postDataBuffer() };
-    if (!plan && !recorder.allowElsewhere(elsewhere)) {
-      progress(`aborted write outside the recorded hosts: ${req.method()} ${new URL(req.url()).hostname} (not recorded)`);
+    const blocked = recorder.blocks(elsewhere);
+    if (blocked) {
+      const u = new URL(req.url());
+      once(`aborted --block request: ${req.method()} ${u.hostname}${recorder.redactValues(redactPath(u.pathname))} (not recorded)`);
+      abort = true;
+    } else if (!plan && !recorder.allowElsewhere(elsewhere)) {
+      once(`aborted write outside the recorded hosts: ${req.method()} ${new URL(req.url()).hostname} (not recorded)`);
       abort = true;
     } else if (plan && recorder.shouldAbort(plan)) {
       aborted.add(req);
       const names = plan.calls.map((c) => c.shape.operation).join(", ");
-      progress(`aborted write: ${names}`);
+      once(`aborted write: ${names}`);
       // A read Task aborts Next.js server actions too, and the page may show an error: say why at once.
       const path = plan.calls[0]?.shape.path;
       if (plan.serverAction && path && !hintedActions.has(path)) {
@@ -434,7 +495,7 @@ async function attachRecorder(context: BrowserContext, recorder: CaptureRecorder
       progress(`${what}: ${plan.calls.map((c) => c.shape.operation).join(", ")}`);
     }
     // A sign-in that stalls on an aborted write retries until the user gives up: name the flag now, not only in the final JSON.
-    const suspect = abort ? recorder.signInSuspect(req.url()) : undefined;
+    const suspect = abort && !blocked ? recorder.signInSuspect(req.url()) : undefined;
     if (suspect && !suspects.has(suspect)) {
       suspects.add(suspect);
       progress(
@@ -442,10 +503,47 @@ async function attachRecorder(context: BrowserContext, recorder: CaptureRecorder
       );
     }
     // Decided first: a form POST is both the user's write and a page load.
-    if (isPageLoad(req)) recorder.noteNavigation();
+    const tab = isPageLoad(req) ? tabOf(req) : undefined;
+    if (tab) recorder.noteNavigation(tab);
     if (abort) await route.abort("blockedbyclient").catch(() => {});
     else await route.continue().catch(() => {});
   });
+  // WebSockets (#90): every socket a page's scripts open is routed through here, so a read Capture can drop
+  // the frames sent after a click, key press or submit in that page. Each page gets its own route, which Playwright
+  // tries before the context's, so a frame is judged by its own page's clicks; the context's route catches a socket
+  // a page opens before its own route is in place (a popup's first load) and counts every page's clicks. The
+  // routing runs inside the page, so a Web Worker's socket escapes it: page.on("websocket") sees every socket of a
+  // page and its Web Workers (Chrome runs no Service or SharedWorker here, launch()), counts the frames on the wire
+  // and names the sockets no route saw. A route always comes first: the socket it opens is the one page.on sees.
+  const routed = new Map<string, number>();
+  const routeSocket = (tab: Page | undefined) => (ws: WebSocketRoute) => {
+    const url = ws.url();
+    const key = recorder.noteSocket(url);
+    const host = new URL(url).hostname;
+    routed.set(url, (routed.get(url) ?? 0) + 1);
+    const server = ws.connectToServer();
+    ws.onMessage((message) => {
+      if (!recorder.dropsFrame(url, tab)) return server.send(message);
+      recorder.noteFrame(key, "dropped");
+      once(`dropped WebSocket frame on ${host}: sent after a click, key press or submit (not recorded); every frame the page sends is dropped until the next page load, so a socket that needs keepalives may close`);
+    });
+  };
+  await context.routeWebSocket(() => true, routeSocket(undefined));
+  const routeTab = (tab: Page) => tab.routeWebSocket(() => true, routeSocket(tab)).catch(() => {});
+  await Promise.all(context.pages().map(routeTab));
+  context.on("page", routeTab);
+  const watchSockets = (page: Page) =>
+    page.on("websocket", (ws) => {
+      const url = ws.url();
+      const key = recorder.noteSocket(url, page.url());
+      const n = routed.get(url) ?? 0;
+      if (n > 0) routed.set(url, n - 1);
+      else if (recorder.noteUnrouted(key)) once(`WebSocket on ${new URL(url).hostname} opened outside the page's own scripts (a Web Worker): its frames are not stopped`);
+      ws.on("framesent", () => recorder.noteFrame(key, "sent"));
+      ws.on("framereceived", () => recorder.noteFrame(key, "received"));
+    });
+  for (const p of context.pages()) watchSockets(p);
+  context.on("page", watchSockets);
   context.on("requestfinished", (req) => {
     const plan = planOf(req);
     const answer = pageAnswers.get(req);
@@ -471,6 +569,9 @@ async function attachRecorder(context: BrowserContext, recorder: CaptureRecorder
   return {
     loadLog,
     suspects,
+    repeats() {
+      for (const [line, n] of said) if (n > 1) progress(`${line}, ${n} times in all`);
+    },
     async settle() {
       // fetch() resolves on headers, so a script can end before its bodies arrive.
       const deadline = Date.now() + SETTLE_MS;
@@ -523,7 +624,7 @@ async function drive(page: Page, stop: Stop, { startUrl, script, explore }: Opti
 await runTool(async () => {
   const options = await parseOptions(process.argv.slice(2));
   const { skillDir, explore, task, startUrl, origin, loginHosts } = options;
-  const recorder = new CaptureRecorder({ origin, loginHosts, allowWrite: options.write, writeOp: options.writeOp, allowRead: options.allowRead });
+  const recorder = new CaptureRecorder({ origin, loginHosts, allowWrite: options.write, writeOp: options.writeOp, allowRead: options.allowRead, block: options.block });
   const context = await launch(options.profile, options.headless);
   const recording = await attachRecorder(context, recorder);
   const page = context.pages()[0] ?? (await context.newPage());
@@ -537,6 +638,7 @@ await runTool(async () => {
   await recording.settle();
   await context.close().catch(() => {});
   process.stdin.pause();
+  recording.repeats();
 
   const operations = recorder.operations();
   const dir = join(skillDir, "captures", task);
@@ -545,17 +647,25 @@ await runTool(async () => {
   const suspectNote = suspects.length
     ? ` A write was aborted on ${suspects.join(", ")}, which the sign-in may go through: if signing in stalled, capture again with ${suspects.map((h) => `--login-host ${h}`).join(" ")}.`
     : "";
+  // A --script that failed may have waited for data a --block'ed request held back: its error carries the hint.
+  const { blockedRequests, blockedElsewhere } = recorder;
+  const blockNote = scriptError && blockedRequests.length ? ` ${BLOCKED_HINT}` : "";
+  const blocked = blockNote ? { blockedRequests } : undefined;
   const refusal = recording.loadLog.refusal();
-  // A refused Capture never replaces an earlier Capture of the Task (#158): it keeps it and fails, also when earlier
-  // page loads or calls had data (#160): the Task's data may have been on the refused page. Without an earlier
-  // Capture, one with earlier data is written as usual, with the refusal as a note.
-  const kept = refusal !== undefined && captureFiles(dir).length > 0;
+  // A refused or failed Capture never replaces an earlier Capture of the Task: it keeps it and fails. Refused (#158),
+  // also when earlier page loads or calls had data (#160): the Task's data may have been on the refused page. Failed
+  // (#214): a --script that failed stopped partway, so its shapes may lack the Task's other Operations. Without an
+  // earlier Capture, it is written as usual (refused with earlier data: the refusal as a note; failed: then exit 1).
+  const kept = (refusal !== undefined || scriptError !== undefined) && captureFiles(dir).length > 0;
   const refused = refusal ? refusedPage(refusal, options.headless, kept) : undefined;
   const refusedNote = refused ? ` ${refused}` : "";
   const why = scriptError ? `--script failed: ${firstLine(scriptError.message)}; ` : "";
   // No refusedNote here: every page load the refusal rule reads is also recorded as an Operation (#163).
-  if (operations.length === 0) fail(`${why}no calls to ${origin} were recorded, so ${dir} was left as it was.${suspectNote}`);
-  if (kept) fail(`${why}the earlier Capture in ${dir} was kept as it was: this Capture's page load was refused (below), and a refused Capture never replaces an earlier one.${suspectNote}${refusedNote}`);
+  if (operations.length === 0) fail(`${why}no calls to ${origin} were recorded, so ${dir} was left as it was.${suspectNote}${blockNote}`, blocked);
+  const because = refusal
+    ? "this Capture's page load was refused (below), and a refused Capture never replaces an earlier one"
+    : "its --script failed, and a failed Capture never replaces an earlier one: it may have stopped before some of the Task's calls";
+  if (kept) fail(`${why}the earlier Capture in ${dir} was kept as it was: ${because}.${suspectNote}${refusedNote}${blockNote}`, blocked);
   const files = shapeFileNames(operations, new URL(origin).hostname);
   mkdirSync(dir, { recursive: true });
   clearPreviousCapture(dir);
@@ -577,6 +687,7 @@ await runTool(async () => {
     aborted: op.aborted,
   }));
   const pages = explore ? pageSummary(entries) : undefined;
+  const sockets = recorder.sockets();
   const index = {
     task,
     ...(explore ? { explore: true } : {}),
@@ -585,12 +696,12 @@ await runTool(async () => {
     ...(recorder.wrote ? { wrote: recorder.wrote } : {}),
     ...(signInHosts.length ? { loginHosts: signInHosts } : {}),
     ...(pages ? { pages } : {}),
+    ...(sockets.length ? { sockets } : {}),
     operations: entries,
   };
   writeJson(join(dir, "index.json"), index);
 
-  if (scriptError) fail(`--script failed: ${firstLine(scriptError.message)} (shapes so far written to ${dir}).${suspectNote}${refusedNote}`);
-  const { blockedElsewhere } = recorder;
+  if (scriptError) fail(`--script failed: ${firstLine(scriptError.message)} (shapes so far written to ${dir}).${suspectNote}${refusedNote}${blockNote}`, blocked);
   const hints = captureHints({
     refused,
     write: options.write,
@@ -602,7 +713,12 @@ await runTool(async () => {
     signInHosts,
     suspects,
     blockedElsewhere,
+    blockedRequests,
+    blockedRedirects: recorder.blockedRedirects,
+    sockets,
     explore,
+    tokenRequest: options.tokenRequest,
+    sentUrl: (op) => recorder.sentUrl(op),
   });
   return {
     task,
@@ -613,7 +729,9 @@ await runTool(async () => {
     ...(recorder.wrote ? { wrote: recorder.wrote } : {}),
     operations: index.operations.map(({ kind: _kind, method: _method, host: _host, path: _path, seen: _seen, pages: _pages, ...op }) => op),
     ...(pages ? { pages } : {}),
+    ...(sockets.length ? { sockets } : {}),
     ...(signInHosts.length ? { loginHosts: signInHosts } : {}),
+    ...(blockedRequests.length ? { blockedRequests } : {}),
     ...(blockedElsewhere.length ? { blockedElsewhere } : {}),
     ...(hints.length ? { hints } : {}),
     ...(explore ? { next: `${toolCommand("split-capture")} --skill-dir ${skillDir} --task <slug> --op <operation>` } : {}),

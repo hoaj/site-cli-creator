@@ -482,7 +482,7 @@ describe.skipIf(!realStarterReady)("against the real Starter code", () => {
     const env = { STARTER_DIR: REAL_STARTER };
     expect(run(NEW, newArgs(dir, ["--no-labels"]), env).code).toBe(0);
     // The generator's own run already drives Chrome through the Starter's browser tests, so the nested
-    // suites skip them. With SITE_CLI_FULL_GENERATED=1 (CI sets it on main and on manual runs) they run too,
+    // suites skip them. With SITE_CLI_FULL_GENERATED=1 (the generator's CI sets it on every run) they run too,
     // as in the plugin's CI: scripts/browser-tests.ts, once for the runtime both skills have. cleanEnv() strips SITE_CLI_*.
     const full = process.env.SITE_CLI_FULL_GENERATED === "1";
     const sh = (cmd: string[], cwd: string, extra: Record<string, string> = {}) => {

@@ -72,7 +72,7 @@ Run from anywhere; paths are absolute or relative to the shell's directory. Ever
 ```sh
 bun <gen>/tools/new.ts --dir <path> | --into <repo root> --plugin <name> --repo <owner/name> --description "<text>" --maintainer <login> [--no-labels] [--skip-checks]
 bun <gen>/tools/add-skill.ts --dir <plugin> --skill <name> --origin <url> --auth login|none --daily-check on|off
-bun <gen>/tools/capture.ts --skill-dir <skill> --task <slug> | --explore --url <start> [--write] [--write-op <op>] [--allow-read <op>] [--script <file.ts>] [--profile <dir>] [--headless] [--origin <url>] [--login-host <host>]
+bun <gen>/tools/capture.ts --skill-dir <skill> --task <slug> | --explore --url <start> [--write] [--write-op <op>] [--allow-read <op>] [--block <part>] [--script <file.ts>] [--profile <dir>] [--headless] [--origin <url>] [--login-host <host>]
 bun <gen>/tools/split-capture.ts --skill-dir <skill> --task <slug> --op <operation> [--op <operation>]... [--start-path <path>]
 bun <gen>/tools/draft-contract.ts <skill>/captures/<task>/<operation>.shape.json [--name <op>] [--out <file.ts>]
 bun <gen>/tools/regen.ts --skill-dir <skill>
@@ -80,7 +80,7 @@ bun <gen>/tools/upgrade.ts --dir <plugin> [--starters <folder>]
 ```
 
 - `new.ts --skip-checks` skips the maintainer requirement checks; only tests and CI use it.
-- `capture.ts` records calls to the origin in `site.ts`; `--origin <url>` names another API origin and `--login-host <host>` (repeatable; a host name, no port) a login host not yet in `site.ts`. When nothing was recorded it fails and leaves an earlier Capture of that Task untouched. Its flags for writes, reads sent as POST and unattended Captures (`--script`: a module whose default export gets the Playwright page) are in [reference/add-task.md](reference/add-task.md) step 2.
+- `capture.ts` records calls to the origin in `site.ts`; `--origin <url>` records another origin for one Capture (an API on another domain is a CLI skill of its own: [reference/contracts.md](reference/contracts.md#api-on-another-host)) and `--login-host <host>` (repeatable; a host name, no port) a login host not yet in `site.ts`. When nothing was recorded it fails and leaves an earlier Capture of that Task untouched. Its flags for writes, reads sent as POST and unattended Captures (`--script`: a module whose default export gets the Playwright page) are in [reference/add-task.md](reference/add-task.md) step 2.
 - `capture.ts --explore` records a read-only walk through the site into `captures/explore/`, grouped by page; `split-capture.ts` copies one chosen Task's Operations from it into `captures/<slug>/` ([reference/explore.md](reference/explore.md)).
 - Operations the Capture marks `html: true` answered HTML (a page load, a fragment, HTML inside JSON). When no JSON call carries a Task's data, they are HTML Operations: [reference/contracts.md](reference/contracts.md#html-operations).
 - Operations the Capture marks `loginFlow: true` are sign-in steps (token request, post-login). They go into `site.ts` (`login.tokenRequest`, `postLogin`, `readOnlyRequests`), never into `operations/`.

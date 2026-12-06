@@ -2,7 +2,8 @@
 // account" with a GraphQL endpoint, REST invoices, an HTML frontend, a login
 // mode (session cookie + bearer, both required, sign-in on a separate login
 // host) and a public mode (CSRF cookie mirrored in a header), plus switches
-// that simulate Drift and outages.
+// that simulate Drift and outages. In public mode, /events asks a hosted search
+// API on the second host name with a key its script builds (#103).
 //
 //   bun fixtures/site/server.ts --auth login|none [--port N] [--drift <name>] [--anonymous]
 //
@@ -15,9 +16,9 @@
 // change keeps its users' sessions): curl -X POST "http://127.0.0.1:<port>/__drift?name=type-change"
 
 import { checkVariables, execute, GraphQLFailure, parse, validate, type GraphQLError } from "./graphql";
-import { ACCOUNT, buildSchema, INVOICES, newStore, NOTICES, SUBSCRIPTIONS, USER, type Note } from "./data";
+import { ACCOUNT, buildSchema, CALENDAR_EVENTS, EVENTS, INVOICES, newStore, NOTICES, SEARCH_KEY, SUBSCRIPTIONS, USER, type Note } from "./data";
 import { loginOriginFor } from "./hosts";
-import { accountPage, loginPage, NOTE_FORM, noticesPage, OAUTH_CLIENT_ID, type Auth, type NoteForm } from "./pages";
+import { accountPage, calendarPage, eventsPage, loginPage, NOTE_FORM, noticesPage, OAUTH_CLIENT_ID, type Auth, type NoteForm } from "./pages";
 
 export const DRIFTS = [
   "rename-field", // listSubscriptions[].status is returned as `state`
@@ -36,6 +37,7 @@ export const DRIFTS = [
   "html-layout", // GET /notices renders the same notices in a new layout, with no ul.notices (#102)
   "sign-in-wall", // auth none: every second REST read (GET /api/invoices*) is redirected (302) to /login?next=<path>, a sign-in page on the site's own origin, as a public site does to a signed-out address that has asked much lately (Facebook)
   "page-wall", // the site's pages (GET /, GET /notices) answer 403 with the HTML challenge page to headless Chrome (a `HeadlessChrome` user-agent); data APIs are untouched (#119)
+  "js-var-renamed", // GET /calendar assigns its events to another variable (events), so a jsVar field reads null (#112)
 ] as const;
 
 export type Drift = (typeof DRIFTS)[number];
@@ -45,7 +47,7 @@ export type RequestLogEntry = { method: string; host: string; path: string; oper
 export type FixtureSite = {
   /** The site origin, http://127.0.0.1:<port>. */
   url: string;
-  /** The origin of the sign-in pages (auth "login"), http://localhost:<port>. */
+  /** The origin of the sign-in pages (auth "login") or of the events page's search API (auth "none"), http://localhost:<port>. */
   loginUrl: string;
   auth: Auth;
   /** Switches the site's behaviour; null restores normal behaviour. */
@@ -305,6 +307,21 @@ export function startFixtureSite(opts: { port?: number; auth: Auth; control?: bo
     return html(200, noticesPage(NOTICES, url.searchParams.get("area"), drift === "html-layout" ? "moved" : "list"));
   };
 
+  /**
+   * auth none: the hosted search API the events page asks, on the second host name (#103). It answers only with the key
+   * the page's script builds, and allows the site's pages to call it (CORS).
+   */
+  const searchApi = async (req: Request): Promise<Response> => {
+    const cors = { "access-control-allow-origin": siteUrl, "access-control-allow-headers": "content-type, x-search-key", "access-control-allow-methods": "POST" };
+    if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
+    if (req.method !== "POST") return failure(405, "METHOD_NOT_ALLOWED", "Use POST.");
+    if (req.headers.get("x-search-key") !== SEARCH_KEY) return json(403, { message: "Invalid API key" }, cors);
+    const body = (await req.json().catch(() => null)) as { query?: unknown } | null;
+    const query = typeof body?.query === "string" ? body.query.toLowerCase() : "";
+    const hits = EVENTS.filter((e) => e.title.toLowerCase().includes(query));
+    return json(200, { hits, nbHits: hits.length }, cors);
+  };
+
   /** GET /auth/callback: trades the login host's one-time code for the site's session cookies. */
   const authCallback = (url: URL): Response => {
     const code = url.searchParams.get("code") ?? "";
@@ -377,6 +394,9 @@ export function startFixtureSite(opts: { port?: number; auth: Auth; control?: bo
     if (route === "POST /graphql") return graphql(req, entry);
     if (req.method === "GET" && /^\/api\/invoices(\/[^/]+)?$/.test(url.pathname)) return invoices(req, url);
     if (route === "GET /notices") return notices(req, url);
+    if (auth === "none" && route === "GET /events") return html(200, eventsPage(loginUrl));
+    // The public calendar (#112): in both auth modes, with no session and no outage switches.
+    if (route === "GET /calendar") return html(200, calendarPage(CALENDAR_EVENTS, drift === "js-var-renamed" ? "events" : "calendarEvents"));
 
     if (auth === "login") {
       // Who is signed in, as a frontend asks on load: 401 without a session, also under serveAnonymous.
@@ -400,6 +420,7 @@ export function startFixtureSite(opts: { port?: number; auth: Auth; control?: bo
     }
     const entry: RequestLogEntry = { method: req.method, host: url.host, path: url.pathname };
     log.push(entry);
+    if (url.origin === loginUrl && auth === "none" && url.pathname === "/1/indexes/events/query") return searchApi(req);
     if (url.origin === loginUrl) return auth === "login" ? handleLoginHost(req, route, url) : failure(404, "NOT_FOUND", "No such route.");
     return handleSite(req, route, url, entry);
   };

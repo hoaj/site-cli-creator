@@ -9,12 +9,12 @@ import { Failure, type DriftEntry } from "./envelope";
 import { driftFingerprint, errorName, zodDiff } from "./fingerprint";
 import { stripNoise, topLevelDefinitions, type GraphqlType } from "./graphql";
 import { mediaType } from "./html";
-import { closeContext, launch, launchInMemory, profileState, runsHeadless } from "./chrome-context";
+import { closeContext, launch, launchInMemory, profileState, refuseRedirects, runsHeadless } from "./chrome-context";
 import { mountsForm } from "./login";
 import { escapeRegExp, forbiddenRequest, neverRuleLabel } from "./never";
 import type { Operation } from "./operation";
 import { ensureProfileDir } from "./session";
-import { effectiveOrigin, isLoginHost, signedOutSelector, signedOutUrl, tokenMatches, type NeverRule, type Site } from "./site";
+import { effectiveOrigin, isLoginHost, isSignInWall, refreshGrant, SIGN_IN_WALL, signedOutSelector, signedOutUrl, signInWallSelector, tokenMatches, type NeverRule, type Site } from "./site";
 
 /**
  * Checks write Operations; returns one entry per Operation, null when its request still matches.
@@ -287,6 +287,11 @@ const ACTION_TIMEOUT_MS = 15_000;
  * (the profile `login --from-profile` used, Client.fromProfile()) a context with no profile on disk
  * holding that profile's cookies and the origin's localStorage, as the CLI's own profile would hold
  * them, so a sign-in carried over from a Capture needs no second sign-in and nothing is written.
+ * On the CLI's own profile a page's refresh grant to login.refresh.from is aborted (SPEC §7, #100):
+ * its refresh token is the one the CLI renews with. A trigger whose page ends on site.signInWall (auth
+ * "none"; a path on the page's own origin, or its selector), or whose page's GET/HEAD read Operation was redirected
+ * to one of its paths on the CLI's origin (as plain check would see it), without sending the write is network with `blocked: "sign-in-wall"` (SPEC §10, #217), not Drift. A redirect
+ * hop site.never forbids is aborted too (refuseRedirects), and warned about as the route's refusals are.
  */
 export function chromeWriteChecker(site: Site, env = process.env, fromProfile?: string): WriteChecker {
   return async (writes, reads, declaredWrites = writes, warn = () => {}) => {
@@ -301,7 +306,7 @@ export function chromeWriteChecker(site: Site, env = process.env, fromProfile?: 
       context.setDefaultTimeout(ACTION_TIMEOUT_MS);
       const origin = effectiveOrigin(site, env);
       const signIn = seeded ? `the sign-in carried over from ${fromProfile}` : "the CLI's Chrome profile";
-      for (const op of writes) out.set(op.name, await checkOne(site, context, op, declaredWrites, reads, origin, signIn, warn));
+      for (const op of writes) out.set(op.name, await checkOne(site, context, op, declaredWrites, reads, origin, signIn, warn, !seeded));
     } finally {
       if (context) await closeContext(context);
       if (temp) rmSync(temp, { recursive: true, force: true });
@@ -319,11 +324,18 @@ async function checkOne(
   origin: string,
   signIn: string,
   warn: (message: string) => void,
+  guardsRefresh: boolean,
 ): Promise<DriftEntry | null> {
   let captured: Captured | undefined;
   let signedOut = false;
+  /** Whether a refresh grant this trigger's page sent was aborted on the CLI's own profile. */
+  let refreshRefused = false;
   /** Whether the top frame is on a login.paths page now: a later navigation off it clears this (a pass-through is not signed out). */
   let onLoginPath = false;
+  /** Whether the top frame is on a site.signInWall path now (auth "none"); as onLoginPath, a later navigation off it clears this. */
+  let onWallPath = false;
+  /** Whether a read Operation the page called (no page load) was redirected to a site.signInWall path, as plain check would see it walled (auth "none"). */
+  let callWalled = false;
   /** Labels of the site.never rules this trigger's requests broke, each reported once. */
   const forbidden = new Map<string, string>();
   const handler = async (route: Route) => {
@@ -334,15 +346,39 @@ async function checkOne(
     const { verdict, rule } = triggerDecision(site, op, writes, reads, origin, c);
     if (verdict === "target") captured ??= c;
     if (rule) forbidden.set(neverRuleLabel(rule), rule.why);
+    // On the CLI's own profile the page's refresh token is the CLI's (SPEC §7, #100): no refresh grant leaves, whatever rule would pass it.
+    if (guardsRefresh && verdict !== "target" && verdict !== "never" && refreshGrant(site, c.method, c.url.href, c.body)) {
+      refreshRefused = true;
+      return route.abort();
+    }
     return verdict === "pass" ? route.continue() : route.abort();
   };
   await context.route("**/*", handler);
   const page = await context.newPage();
+  // A redirect hop never reaches the route: one site.never forbids is aborted here and reported as the route's are.
+  await refuseRedirects(context, page, (req) => {
+    const rule = forbiddenRequest(site, req);
+    if (rule) forbidden.set(neverRuleLabel(rule), rule.why);
+    return rule !== undefined;
+  });
   page.on("framenavigated", (frame) => {
     if (frame.parentFrame()) return;
     const at = signedOutUrl(site, frame.url(), origin);
     if (at === "host") signedOut = true;
     onLoginPath = at === "path";
+    // On the page's own origin, as pageRequest reads it: the CLI's origin may be an API on another host.
+    onWallPath = URL.canParse(frame.url()) && isSignInWall(site, frame.url(), new URL(frame.url()).origin);
+  });
+  // The page itself is not walled, but its data call is redirected to the wall, so the page's script fails and the
+  // trigger finds nothing to click. Only a call plain check makes counts: a GET/HEAD read Operation redirected to one
+  // of the paths on the CLI's origin (Client's rule). Any other request (an avatar, a widget that always sends an
+  // anonymous visitor to /login) says nothing about the trigger, whose failure stays Drift.
+  page.on("request", (r) => {
+    let first = r.redirectedFrom();
+    if (r.isNavigationRequest() || !first || !isSignInWall(site, r.url(), origin)) return;
+    while (first.redirectedFrom()) first = first.redirectedFrom()!;
+    const call: Captured = { method: first.method(), url: new URL(first.url()), body: undefined };
+    if (["GET", "HEAD"].includes(call.method) && reads.some((op) => matchesOperation(site, op, origin, call))) callWalled = true;
   });
   let triggerError: unknown;
   try {
@@ -356,13 +392,27 @@ async function checkOne(
   if (!captured && !signedOut && !onLoginPath && selector) {
     signedOut = await mountsForm(() => page.content(), selector);
   }
+  // site.signInWall.selector: the wall served in place, as a read's 2xx HTML answer shows it (Client.shows).
+  const wallSelector = signInWallSelector(site);
+  const walled = !captured && (onWallPath || callWalled || (wallSelector !== undefined && (await mountsForm(() => page.content(), wallSelector))));
   await page.close().catch(() => {});
   await context.unroute("**/*", handler);
   for (const [label, why] of forbidden) {
     warn(`${op.name}'s trigger sent a request site.never forbids (${label}: ${why}); it was aborted. Change the trigger so it stops before that request.`);
   }
+  // Before the signed-out message: a page whose refresh was aborted often goes to its sign-in page next, and only this one names the way out.
+  if (!captured && refreshRefused) {
+    throw new Failure(
+      "session",
+      `The CLI's Chrome profile needed to renew its sign-in to ${site.origin} (a refresh grant to login.refresh.from), which check --writes never lets a page send from that profile: its refresh token is the one the CLI renews with. So ${op.name} could not be checked. A fresh \`login\` helps when the page keeps its access token; if it renews on every load, sign in with \`login --from-profile <the Capture's profile>\` and check again.`,
+    );
+  }
   if (!captured && (signedOut || onLoginPath)) {
     throw new Failure("session", `${signIn[0]!.toUpperCase()}${signIn.slice(1)} is signed out of ${site.origin}, so ${op.name} could not be checked.`);
+  }
+  // The write was never sent, so unlike a write call this wall is a block too (SPEC §10): it passes with time.
+  if (walled) {
+    throw new Failure("network", `${op.name}: the site showed its sign-in page instead, even from Chrome, as it does to a signed-out visitor whose address has asked much lately (signInWall).`, { blocked: SIGN_IN_WALL });
   }
   return compareWrite(site, op, captured, triggerError, [...forbidden.keys()]);
 }

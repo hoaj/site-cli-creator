@@ -16,6 +16,10 @@ const CUSTOMER_ID = "99812345";
 let server: Server<unknown>;
 let work: string;
 let writesReceived: string[] = [];
+/** Requests to /api/ and *.json paths that reached the site: a --block Capture must send none (#126). */
+let blockedReceived: string[] = [];
+/** WebSocket frames that reached the site, in memory only: a read Capture drops those sent after a click (#90). */
+let framesReceived: string[] = [];
 
 const PAGE = `<!doctype html><html><body>
 <button id="rest-write">save</button><button id="gql-write">note</button>
@@ -184,6 +188,11 @@ const SENSOR_WALL_PAGE = `<!doctype html><html><head><meta name="robots" content
 <p>Request unsuccessful. Incapsula incident ID: 0-0</p><script>
 fetch("/_wall_sensor?v=1").then((r) => r.json()).then(() => (window.loaded = true));
 </script></body></html>`;
+// A challenge in Cloudflare's style (its cf-mitigated header; invented markup) whose body never ends: its script
+// calls the site's origin, answering 200, then moves on at once, so its page load never finishes (#219).
+const RELOADING_CHALLENGE_PAGE = `<!doctype html><html><head><title>One moment</title></head><body><p>Checking</p><script>
+fetch("/_wall_sensor?v=2").then((r) => r.json()).then(() => location.replace("/walled"));
+</script>`;
 // A SPA's empty shell that answers 200 with nothing to read in it, opened before the walled page (#160).
 const SHELL_PAGE = `<!doctype html><html><head><title>Shop</title></head><body><div id="root"></div></body></html>`;
 // A server-rendered home page with text to read, opened before the walled page (#160).
@@ -191,6 +200,70 @@ const WELCOME_PAGE = `<!doctype html><html><body><h1>Welcome</h1><p>Today's offe
 const FORBIDDEN_THEN_DATA_PAGE = `<!doctype html><html><body><h1>No access here</h1><script>
 fetch("/api/customers/${CUSTOMER_ID}/profile").then((r) => r.json()).then(() => (window.loaded = true));
 </script></body></html>`;
+
+// A page whose own scripts call URLs a robots.txt rules out while its first load runs (#126): a read, an
+// --allow-read POST, a sign-in step (grant_type), a .json format variant and a redirect into /api/. Its
+// Speculation Rules (as WordPress and Shopify ship) have Chrome itself prefetch and prerender two more.
+const GUARDED_PAGE = `<!doctype html><html><body><script type="speculationrules">
+{"prefetch": [{"source": "list", "urls": ["/api/spec-prefetch"], "eagerness": "immediate"}],
+ "prerender": [{"source": "list", "urls": ["/api/spec-prerender"], "eagerness": "immediate"}]}
+</script><script>
+async function load() {
+  await Promise.allSettled([
+    fetch("/api/data"),
+    fetch("/api/track", { method: "POST", keepalive: true, body: "{}" }),
+    fetch("/api/token", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: "grant_type=password" }),
+    fetch("/guarded.json"),
+    fetch("/hop"),
+    fetch("/hop"),
+  ]);
+  await fetch("/data/profile").then((r) => r.json());
+  await new Promise((r) => setTimeout(r, 1000)); // time for Chrome to preload
+  window.loaded = true;
+}
+load();
+</script></body></html>`;
+
+// A page whose own script needs a URL the maintainer blocks (review, #126): it asks who the user is before it loads the data.
+const NEEDS_ME_PAGE = `<!doctype html><html><body><script>
+async function load() {
+  const me = await fetch("/api/me");
+  if (!me.ok) throw new Error("no user");
+  await me.json();
+  await fetch("/data/profile").then((r) => r.json());
+  window.loaded = true;
+}
+load();
+</script></body></html>`;
+
+// A page whose data comes over a WebSocket (#90), as a Streamlit app's does: it sends two frames when the
+// socket opens, then fires the same write to another host five times. A click sends one more frame and
+// starts a Web Worker, whose own socket the page's routing cannot reach. A SharedWorker, whose socket nothing
+// in Playwright sees, would send a frame too: the Capture's Chrome has none.
+const SOCKET_PAGE = `<!doctype html><html><body><button id="more">more</button><script>
+if (window.SharedWorker) new SharedWorker("/shared-worker.js").port.start();
+const ws = new WebSocket("ws://" + location.host + "/live/${CUSTOMER_ID}/stream?token=tok_live_abcdef");
+ws.binaryType = "arraybuffer";
+let received = 0;
+ws.onopen = () => {
+  ws.send(new TextEncoder().encode("Jens Hansen"));
+  ws.send(JSON.stringify({ email: "jens.hansen@example.dk" }));
+};
+ws.onmessage = async () => {
+  if (++received !== 2) return;
+  await Promise.all([1, 2, 3, 4, 5].map(() => fetch("http://localhost:" + location.port + "/api/cart", { method: "POST", body: "{}" }).catch(() => {})));
+  window.loaded = true;
+};
+document.getElementById("more").onclick = () => {
+  ws.send(JSON.stringify({ rerun: "Vestergade 12" }));
+  new Worker("/socket-worker.js").onmessage = () => (window.clicked = true);
+};
+</script></body></html>`;
+const SOCKET_WORKER = `const ws = new WebSocket("ws://" + location.host + "/live/worker");
+ws.onopen = () => ws.send("010190-1234");
+ws.onmessage = () => postMessage("done");`;
+const SHARED_WORKER = `const ws = new WebSocket("ws://" + location.host + "/live/shared");
+ws.onopen = () => ws.send("from a SharedWorker");`;
 
 function json(body: unknown, init: ResponseInit = {}) {
   return new Response(JSON.stringify(body), {
@@ -227,7 +300,38 @@ beforeAll(() => {
   writeFileSync(join(work, "noop.ts"), "export default async () => {};\n");
   writeFileSync(join(work, "wall-back.ts"), "export default async (page) => {\n  await page.click('#back');\n  await page.waitForLoadState();\n};\n");
   writeFileSync(join(work, "to-walled.ts"), "export default async (page) => {\n  await page.goto(new URL('/walled', page.url()).href);\n};\n");
+  writeFileSync(join(work, "socket.ts"), "export default async (page) => {\n  await page.waitForFunction(() => window.loaded === true);\n  await page.click('#more');\n  await page.waitForFunction(() => window.clicked === true);\n};\n");
+  // Two tabs on the socket page (review, #90): a click in the first drops none of the second's frames, and the second's page load leaves the first's click standing.
+  writeFileSync(
+    join(work, "two-tabs.ts"),
+    [
+      "export default async (page) => {",
+      "  await page.waitForFunction(() => window.loaded === true);",
+      "  const other = await page.context().newPage();",
+      "  await other.goto(page.url());",
+      "  await other.waitForFunction(() => window.loaded === true);",
+      "  await page.click('#more');",
+      "  await page.waitForFunction(() => window.clicked === true);",
+      "  await other.evaluate(() => ws.send('second tab, no click'));",
+      "  await other.reload();",
+      "  await other.waitForFunction(() => window.loaded === true);",
+      "  await page.evaluate(() => ws.send('first tab, after its click'));",
+      "  await other.evaluate(() => ws.send('second tab, after its load'));",
+      "  await page.waitForTimeout(500);",
+      "};",
+      "",
+    ].join("\n"),
+  );
+  // Answers the blocked /api/me inside the page, then reloads it (review, #126).
+  writeFileSync(
+    join(work, "answer-me.ts"),
+    "export default async (page) => {\n  await page.route('**/api/me', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: '{}' }));\n  await page.reload();\n  await page.waitForFunction(() => window.loaded === true);\n};\n",
+  );
+  // Waits for the page's data, which a --block'ed /api/me keeps from coming: the script times out (#126).
+  writeFileSync(join(work, "waits-for-data.ts"), "export default async (page) => {\n  await page.waitForFunction(() => window.loaded === true, null, { timeout: 2_000 });\n};\n");
+  writeFileSync(join(work, "to-walled-on-its-own.ts"), "export default async (page) => {\n  await page.waitForURL(/\\/walled$/);\n  await page.waitForLoadState();\n};\n");
   writeFileSync(join(work, "loaded.ts"), "export default async (page) => {\n  await page.waitForFunction(() => window.loaded === true);\n};\n");
+  writeFileSync(join(work, "broken-late.ts"), "export default async (page) => {\n  await page.waitForFunction(() => window.loaded === true);\n  throw new Error('nope after the calls');\n};\n");
   writeFileSync(join(work, "side-effect.ts"), "export default async (page) => {\n  await page.waitForFunction(() => window.loaded === true);\n  await page.click('#save');\n  await page.waitForFunction(() => !!window.saved);\n};\n");
   writeFileSync(join(work, "explore.ts"), "export default async (page) => {\n  await page.waitForFunction(() => window.loaded === true);\n  await page.click('#bills');\n  await page.waitForFunction(() => window.bills === true);\n  await page.click('#street');\n  await page.waitForFunction(() => window.street === true);\n};\n");
   writeFileSync(join(work, "events.ts"), "export default async (page) => {\n  await page.waitForFunction(() => window.loaded === true);\n  await page.click('#detail');\n  await page.waitForLoadState();\n};\n");
@@ -236,9 +340,18 @@ beforeAll(() => {
   server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
-    async fetch(req) {
+    async fetch(req, srv) {
       const url = new URL(req.url);
+      if (url.pathname.startsWith("/live/") && srv.upgrade(req, { data: undefined })) return undefined;
+      if (url.pathname === "/socket") return new Response(SOCKET_PAGE, { headers: { "content-type": "text/html" } });
+      if (url.pathname === "/socket-worker.js") return new Response(SOCKET_WORKER, { headers: { "content-type": "text/javascript" } });
+      if (url.pathname === "/shared-worker.js") return new Response(SHARED_WORKER, { headers: { "content-type": "text/javascript" } });
+      if (url.pathname.startsWith("/api/") || url.pathname.endsWith(".json")) blockedReceived.push(`${req.method} ${url.pathname}`);
       if (url.pathname === "/") return new Response(PAGE, { headers: { "content-type": "text/html" } });
+      if (url.pathname === "/guarded") return new Response(GUARDED_PAGE, { headers: { "content-type": "text/html" } });
+      if (url.pathname === "/needs-me") return new Response(NEEDS_ME_PAGE, { headers: { "content-type": "text/html" } });
+      if (url.pathname === "/hop") return Response.redirect(`http://127.0.0.1:${server.port}/api/after-redirect`, 302);
+      if (url.pathname === "/data/profile") return json({ ok: true });
       if (url.pathname === "/signed-in") return new Response(SIGNED_IN_PAGE, { headers: { "content-type": "text/html" } });
       if (url.pathname === "/popup") return new Response(POPUP_PAGE.replace("PORT", String(server.port)), { headers: { "content-type": "text/html" } });
       if (url.pathname === "/sso" && url.hostname === "127.0.0.1") return Response.redirect(`http://localhost:${server.port}/u/login`, 302);
@@ -259,6 +372,10 @@ beforeAll(() => {
       if (url.pathname === "/forbidden") return new Response(FORBIDDEN_PAGE, { status: 403, headers: { "content-type": "text/html" } });
       if (url.pathname === "/sensor-wall") return new Response(SENSOR_WALL_PAGE, { status: 403, headers: { "content-type": "text/html" } });
       if (url.pathname === "/_wall_sensor") return json({ ok: true });
+      if (url.pathname === "/reloading-challenge") {
+        const body = new ReadableStream({ start: (c) => c.enqueue(new TextEncoder().encode(RELOADING_CHALLENGE_PAGE)) });
+        return new Response(body, { status: 403, headers: { "content-type": "text/html", "cf-mitigated": "challenge" } });
+      }
       if (url.pathname === "/shell") return new Response(SHELL_PAGE, { headers: { "content-type": "text/html" } });
       if (url.pathname === "/welcome") return new Response(WELCOME_PAGE, { headers: { "content-type": "text/html" } });
       if (url.pathname === "/forbidden-then-data") return new Response(FORBIDDEN_THEN_DATA_PAGE, { status: 403, headers: { "content-type": "text/html" } });
@@ -330,6 +447,12 @@ beforeAll(() => {
         return json({ data: { getCustomer: { id: CUSTOMER_ID, email: "jens.hansen@example.dk", cpr: "010190-1234", balance: 349.75 } } });
       }
       return json({ elsewhere: "jens.hansen@example.dk" });
+    },
+    websocket: {
+      message(ws, message) {
+        framesReceived.push(typeof message === "string" ? message : `binary ${message.length}`);
+        ws.send(typeof message === "string" ? JSON.stringify({ name: "Jens Hansen" }) : new TextEncoder().encode("349.75"));
+      },
     },
   });
 });
@@ -497,6 +620,29 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
     expect(again.code, JSON.stringify(again.out) + again.stderr).toBe(0);
     expect(again.out.loginHosts).toEqual(["localhost"]);
     expect((again.out.hints ?? []).join(" ")).not.toContain("login.hosts");
+  }, 120_000);
+
+  test("site.ts login.tokenRequest that misses the first request with an authorization header: a hint names that request (#215)", async () => {
+    const skill = join(work, "token-request-skill");
+    const site = (token: string) => {
+      mkdirSync(join(skill, "cli", "src"), { recursive: true });
+      writeFileSync(join(skill, "cli", "src", "site.ts"), `export default { auth: "login", login: { hosts: [], tokenRequest: ${JSON.stringify(token)} } };\n`);
+    };
+    const hint = (r: { out: any }) => (r.out.hints ?? []).filter((h: string) => h.includes("tokenRequest"));
+    // The page's first authorized call is the profile GET; /graphql comes after it.
+    site("/graphql");
+    const r = await capture(skill, ["--script", join(work, "loaded.ts")]);
+    expect(r.code, r.stderr).toBe(0);
+    assertNoValues(r.everything);
+    expect(hint(r)).toHaveLength(1);
+    expect(hint(r)[0]).toContain("GET 127.0.0.1/api/customers/:id/profile");
+    // Compared with the URL as sent, port and query too (review).
+    for (const token of ["/api/customers/", `:${server.port}/api/customers/`, "/profile?email="]) {
+      site(token);
+      const again = await capture(skill, ["--script", join(work, "loaded.ts")]);
+      expect(again.code, again.stderr).toBe(0);
+      expect(hint(again)).toEqual([]);
+    }
   }, 120_000);
 
   test("--write: writes the page fires while loading, a persisted mutation and a write to another host are aborted; the user's click goes through", async () => {
@@ -727,6 +873,14 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
     expect(hint).toContain("answered 403, the block page of a bot wall (imperva)");
   }, 120_000);
 
+  test("a challenge whose script calls the site's origin, answering 200, and moves on before its page load finished: that call is the wall's, so the hint has no earlier data (#219)", async () => {
+    const r = await capture(join(work, "reloading-challenge-skill"), ["--script", join(work, "to-walled-on-its-own.ts")], "/reloading-challenge");
+    expect(r.code, JSON.stringify(r.out) + r.stderr).toBe(0);
+    const hint = wallHint(r);
+    expect(hint).toContain("answered 403, the block page of a bot wall (cloudflare)");
+    expect(hint).not.toContain("an earlier page load");
+  }, 120_000);
+
   test("a SPA's empty shell answering 200, then the walled page: still the hint (#160)", async () => {
     const r = await capture(join(work, "shell-wall-skill"), ["--script", join(work, "to-walled.ts")], "/shell");
     expect(r.code).toBe(0);
@@ -802,6 +956,24 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
     expect(r.out.error.message).toContain("fix.md#2c-a-bot-block");
   }, 120_000);
 
+  test("a --script that fails after the page's calls, with an earlier Capture of the Task: exit 1, the earlier Capture kept byte for byte, the error says so (#214)", async () => {
+    const skill = join(work, "broken-earlier-skill");
+    const dir = earlierCapture(skill, "profile-show");
+    writeFileSync(join(dir, "GET-api-customers-id-profile.shape.json"), '{"earlier":true}\n');
+    const r = await capture(skill, ["--script", join(work, "broken-late.ts")]);
+    expect(r.code).toBe(1);
+    expect(r.files).toEqual(["GET-api-customers-id-profile.shape.json", "index.json"]);
+    expect(readFileSync(join(dir, "GET-api-customers-id-profile.shape.json"), "utf8")).toBe('{"earlier":true}\n');
+    expect(readFileSync(join(dir, "index.json"), "utf8")).toBe('{"task":"profile-show","earlier":true}\n');
+    const message: string = r.out.error.message;
+    expect(message).toContain("--script failed: nope after the calls");
+    expect(message).toContain(`the earlier Capture in ${dir} was kept`);
+    expect(message).not.toContain("shapes so far written");
+    expect(message).not.toContain("fix.md#2c-a-bot-block");
+    expect(message).not.toContain("page.route(");
+    expect(r.out.error.blockedRequests).toBeUndefined();
+  }, 120_000);
+
   test("a refused --explore keeps the earlier explore Capture (#158)", async () => {
     const skill = join(work, "walled-explore-skill");
     const dir = earlierCapture(skill, "explore");
@@ -826,6 +998,109 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
     const r = await capture(join(work, "forbidden-data-skill"), ["--script", join(work, "loaded.ts")], "/forbidden-then-data");
     expect(r.code).toBe(0);
     expect(wallHint(r)).toBeUndefined();
+  }, 120_000);
+
+  test("--block: requests the page makes while its first load runs never reach the site, over sign-in steps, --allow-read and Speculation Rules, and are listed in blockedRequests; a redirect into one is named, on stderr once (#126)", async () => {
+    blockedReceived = [];
+    const r = await capture(join(work, "guard-skill"), ["--script", join(work, "loaded.ts"), "--block", "/api/", "--block", ".json", "--allow-read", "/api/track"], "/guarded");
+    expect(r.code).toBe(0);
+    // Only the redirect hop, which Chrome follows before any route sees it, reached the site.
+    expect(blockedReceived).toEqual(["GET /api/after-redirect", "GET /api/after-redirect"]);
+    expect(r.out.blockedRequests).toEqual(["GET 127.0.0.1/api/data", "GET 127.0.0.1/guarded.json", "POST 127.0.0.1/api/token", "POST 127.0.0.1/api/track"]);
+    const ops: { operation: string; loginFlow?: boolean }[] = r.out.operations;
+    expect(ops.filter((o) => /\/api\/|\.json/.test(o.operation) || o.loginFlow)).toEqual([]);
+    expect(ops.map((o) => o.operation)).toEqual(expect.arrayContaining(["GET /guarded", "GET /hop", "GET /data/profile"]));
+    expect(r.out.hints).toEqual(expect.arrayContaining([expect.stringMatching(/a redirect reached a --block URL.*GET 127\.0\.0\.1\/api\/after-redirect/i)]));
+    expect(JSON.parse(readFileSync(join(r.dir, "index.json"), "utf8"))).not.toHaveProperty("block");
+    expect(r.stderr).toContain("aborted --block request");
+    // Each redirect hop's line is printed once, then counted (#90).
+    const redirects = r.stderr.split("\n").filter((l) => l.includes("a redirect reached a --block URL"));
+    expect(redirects).toEqual([expect.not.stringContaining("times in all"), expect.stringMatching(/, 2 times in all$/)]);
+  }, 120_000);
+
+  test("--block on a URL the page's own script needs: a hint says so and how to answer it inside the page, stderr names its path; a page.route that answers it, then a reload, gets the data without the site seeing it (review, #126)", async () => {
+    blockedReceived = [];
+    const broken = await capture(join(work, "needs-me-skill"), ["--script", join(work, "noop.ts"), "--block", "/api/me"], "/needs-me");
+    expect(broken.code, broken.stderr).toBe(0);
+    expect(broken.out.blockedRequests).toEqual(["GET 127.0.0.1/api/me"]);
+    expect(broken.out.operations.map((o: { operation: string }) => o.operation)).not.toContain("GET /data/profile");
+    expect(broken.stderr).toContain("aborted --block request: GET 127.0.0.1/api/me (not recorded)");
+    const hint = (broken.out.hints ?? []).filter((h: string) => h.includes("blockedRequests"));
+    expect(hint).toHaveLength(1);
+    expect(hint[0]).toContain("page.route(");
+    expect(hint[0]).toContain("fulfill");
+    expect(hint[0]).toContain("page.reload()");
+    const answered = await capture(join(work, "needs-me-skill"), ["--script", join(work, "answer-me.ts"), "--block", "/api/me"], "/needs-me");
+    expect(answered.code, answered.stderr).toBe(0);
+    expect(answered.out.operations.map((o: { operation: string }) => o.operation)).toContain("GET /data/profile");
+    expect(blockedReceived).toEqual([]);
+  }, 120_000);
+
+  test("a --script that fails because --block broke the page: the error carries the block hint and blockedRequests, with or without an earlier Capture (#126, review)", async () => {
+    blockedReceived = [];
+    const skill = join(work, "needs-me-failed-skill");
+    for (const earlier of [false, true]) {
+      const r = await capture(skill, ["--script", join(work, "waits-for-data.ts"), "--block", "/api/me"], "/needs-me");
+      expect(r.code, r.stderr).toBe(1);
+      const { message, blockedRequests } = r.out.error;
+      expect(message).toContain("--script failed:");
+      expect(message).toContain(earlier ? "was kept as it was" : "shapes so far written");
+      expect(message).toContain("blockedRequests");
+      expect(message).toContain("page.route(");
+      expect(message).toContain("page.reload()");
+      expect(blockedRequests).toEqual(["GET 127.0.0.1/api/me"]);
+    }
+    expect(blockedReceived).toEqual([]);
+  }, 120_000);
+
+  test("a WebSocket: listed in sockets with no values and a hint, frames after a click dropped, a Worker's socket named unstopped, no SharedWorker; a write repeated outside the recorded hosts prints one line, then a count (#90)", async () => {
+    framesReceived = [];
+    writesReceived = [];
+    const r = await capture(join(work, "socket-skill"), ["--script", join(work, "socket.ts")], "/socket");
+    expect(r.code, r.stderr).toBe(0);
+    const sockets = [
+      { host: "127.0.0.1", path: "/live/:id/stream", pages: ["/socket"], sent: 2, received: 2, dropped: 1 },
+      { host: "127.0.0.1", path: "/live/worker", pages: ["/socket"], sent: 1, received: 1, dropped: 0, unstopped: true },
+    ];
+    expect(r.out.sockets).toEqual(sockets);
+    expect(JSON.parse(readFileSync(join(r.dir, "index.json"), "utf8")).sockets).toEqual(sockets);
+    // The frame sent after the click never reached the site; the Worker's did; no SharedWorker ran.
+    expect(framesReceived).toHaveLength(3);
+    expect(framesReceived).not.toContain("from a SharedWorker");
+    expect(framesReceived.join("\n")).not.toContain("rerun");
+    const hints: string[] = r.out.hints;
+    expect(hints.filter((h) => h.includes("cannot build Contracts"))).toHaveLength(1);
+    expect(hints.filter((h) => h.includes("unstopped"))).toHaveLength(1);
+    const lines = r.stderr.split("\n");
+    const count = (end: string) => lines.filter((l) => l.endsWith(end)).length;
+    expect(count("aborted write outside the recorded hosts: POST localhost (not recorded)")).toBe(1);
+    expect(count("aborted write outside the recorded hosts: POST localhost (not recorded), 5 times in all")).toBe(1);
+    expect(lines.filter((l) => l.includes("dropped WebSocket frame"))).toHaveLength(1);
+    expect(lines.filter((l) => l.includes("WebSocket") && l.includes("not stopped"))).toHaveLength(1);
+    expect(writesReceived).toEqual([]);
+    assertNoValues(r.everything + r.stderr);
+  }, 120_000);
+
+  test("WebSocket frames are judged by their own tab's clicks: a click in one tab drops none of another's frames, and a page load starts over only its own tab (review, #90)", async () => {
+    framesReceived = [];
+    const r = await capture(join(work, "two-tabs-skill"), ["--script", join(work, "two-tabs.ts")], "/socket");
+    expect(r.code, r.stderr).toBe(0);
+    expect(framesReceived).toEqual(expect.arrayContaining(["second tab, no click", "second tab, after its load"]));
+    expect(framesReceived).not.toContain("first tab, after its click");
+    expect(framesReceived.join("\n")).not.toContain("rerun");
+  }, 120_000);
+
+  test("--profile whose Preferences is no JSON object: kept as Preferences.bad, as Chrome does, and the Capture runs with preloading off (review, #126)", async () => {
+    for (const broken of ["{not json", "null"]) {
+      const profile = join(work, `bad-prefs-${broken.length}`);
+      mkdirSync(join(profile, "Default"), { recursive: true });
+      writeFileSync(join(profile, "Default", "Preferences"), broken);
+      const r = await capture(join(work, "bad-prefs-skill"), ["--script", join(work, "loaded.ts"), "--profile", profile]);
+      expect(r.code, r.stderr).toBe(0);
+      expect(r.stderr).toContain(join(profile, "Default", "Preferences"));
+      expect(readFileSync(join(profile, "Default", "Preferences.bad"), "utf8")).toBe(broken);
+      expect(JSON.parse(readFileSync(join(profile, "Default", "Preferences"), "utf8")).net.network_prediction_options).toBe(2);
+    }
   }, 120_000);
 
   test("nothing recorded: an error, and the previous Capture is left alone", async () => {
@@ -867,10 +1142,21 @@ describe("capture.ts flags", () => {
     // Ten bun start-ups in a row: only slow (5 s default timeout under --parallel=3 on a runner), nothing shared.
   }, 30_000);
 
+  test("--block: bad parts are a JSON error before Chrome starts (#126)", () => {
+    const run = (args: string[]) => runTool(CAPTURE, ["--skill-dir", work, "--task", "x", ...args]).out.error.message as string;
+    expect(run(["--url", "https://a.example/api/x", "--block", "/api/"])).toContain("--url matches --block /api/");
+    expect(run(["--url", "https://a.example", "--block", " "])).toContain("--block needs a part of a URL");
+    expect(run(["--url", "https://a.example/api/x", "--block", "https://a.example/api/"])).toContain("--url matches --block");
+    const star = run(["--url", "https://a.example", "--block", "/*?format="]);
+    expect(star).toContain("robots.txt pattern");
+    expect(star).toContain("?format=");
+    expect(run(["--url", "https://a.example", "--block", "/*.json$"])).toContain("robots.txt pattern");
+  }, 30_000);
+
   test("--help documents every flag and the --script contract, exit 0", () => {
     const { code, out } = runTool(CAPTURE, ["--help"]);
     expect(code).toBe(0);
-    expect(Object.keys(out.flags)).toEqual(["--skill-dir", "--task", "--explore", "--url", "--write", "--write-op", "--allow-read", "--script", "--profile", "--headless", "--origin", "--login-host"]);
+    expect(Object.keys(out.flags)).toEqual(["--skill-dir", "--task", "--explore", "--url", "--write", "--write-op", "--allow-read", "--block", "--script", "--profile", "--headless", "--origin", "--login-host"]);
     expect(out.notes.join(" ")).toContain("export default async (page)");
   });
 });

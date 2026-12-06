@@ -9,6 +9,12 @@ import { outlineHasData } from "./html-outline";
 /** The statuses of a refused page load: the Capture's own rule (ARCHITECTURE §6). */
 const REFUSALS = new Set([403, 429, 503]);
 
+/**
+ * How long settle waits for the answer of a page load a call was sent from that never finished (#219). Its answer
+ * is read from the moment it answered, so one the tab moved on from has it at once; one still loading may never.
+ */
+const UNFINISHED_MS = 2_000;
+
 /** An answer with data: 2xx, or a 304 the profile's cache revalidated. */
 const withData = (status: number) => (status >= 200 && status < 300) || status === 304;
 
@@ -66,7 +72,8 @@ export class LoadLog {
    * The status of a fetch, XHR or event stream, and `sentFrom`: the answer of the tab's page load it was sent
    * from, the same promise as given to addPage. Never a frame's document: a block page may frame a resource of
    * the site that answers 200. A block page's own calls (a vendor's sensor on the site's origin) are no data
-   * either (#159); a call sent from a page load that never finished (never given to addPage) is.
+   * either (#159), also when that page load never finished (a challenge that moves on at once, never given to
+   * addPage): settle waits up to UNFINISHED_MS for its answer, and a call whose page load's answer never came is data (#219).
    */
   addFetch(status: number, sentFrom?: Promise<PageAnswer | undefined>): void {
     if (withData(status)) this.fetches.push(sentFrom);
@@ -78,6 +85,12 @@ export class LoadLog {
     const read = [...answers].filter((e): e is [Promise<PageAnswer | undefined>, PageAnswer] => e[1] !== undefined);
     this.loads = read.map(([, a]) => a);
     const last = read.at(-1)?.[0];
+    const unfinished = [...new Set(this.fetches)].filter((from): from is Promise<PageAnswer | undefined> => from !== undefined && !answers.has(from));
+    if (unfinished.length) {
+      const timeout = Bun.sleep(UNFINISHED_MS).then(() => undefined);
+      const late = await Promise.all(unfinished.map(async (p) => [p, await Promise.race([p.catch(() => undefined), timeout])] as const));
+      for (const [p, answer] of late) answers.set(p, answer);
+    }
     const data = this.fetches.filter((from) => !(from && answers.get(from)?.blocked));
     this.fetchedOnLast = data.some((from) => from !== undefined && from === last);
     this.fetchedElsewhere = data.some((from) => from === undefined || from !== last);

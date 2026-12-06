@@ -30,6 +30,9 @@ export type Note = { id: string; text: string; createdAt: string };
 /** `streets`: one per line on the page, separated only by `<br>` (#124). */
 export type Notice = { id: string; title: string; area: string; streets: string[]; startsAt: string | null; startsText: string };
 
+/** An event on the public calendar page, /calendar: only in an inline script's `let calendarEvents = [...]`, as a CMS plugin writes it (#112). */
+export type CalendarEvent = { title: string; start: string; end: string; permalink: string };
+
 /** The one test user. `username`/`password` are what /login accepts. */
 export const USER = {
   username: "test",
@@ -110,6 +113,25 @@ export const NOTICES: Notice[] = [
   { id: "N-4471", title: "Planlagt vedligehold af fibernettet", area: "Aarhus C", streets: ["Vestergade 1-29", "Klostergade"], startsAt: "2026-12-03T22:00", startsText: "3. december kl. 22" },
   { id: "N-4480", title: "Ustabilt TV-signal", area: "Odense SØ", streets: ["Hjallesevej"], startsAt: null, startsText: "Nu" },
   { id: "N-4502", title: "Opgradering af mobilmaster", area: "Aarhus C", streets: ["Åboulevarden", "Mejlgade 2-48", "Skolegade"], startsAt: "2026-12-09T01:30", startsText: "9. december kl. 1.30" },
+];
+
+/** An event the hosted search API on the second host name finds (#103). */
+export type Listing = { id: string; title: string; venue: string; startsAt: string };
+
+export const EVENTS: Listing[] = [
+  { id: "E-101", title: "Koncert i Musikhuset", venue: "Musikhuset Aarhus", startsAt: "2026-12-12T20:00" },
+  { id: "E-102", title: "Julemarked på havnen", venue: "Aarhus Ø", startsAt: "2026-12-13T11:00" },
+  { id: "E-103", title: "Stand-up aften", venue: "Train", startsAt: "2026-12-18T19:30" },
+];
+
+/** The search key the events page's script builds at runtime, so it is in no text the site serves (#103). */
+export const SEARCH_KEY = "fx-search-42";
+
+// One title holds a `]`, one a `"`: the literal is read string-aware, not cut at the first bracket.
+export const CALENDAR_EVENTS: CalendarEvent[] = [
+  { title: "Julekoncert [udsolgt]", start: "2026-12-12T19:30", end: "2026-12-12T21:30", permalink: "/kalender/julekoncert" },
+  { title: 'Foredrag: "Byens huse"', start: "2026-12-15T17:00", end: "2026-12-15T18:30", permalink: "/kalender/foredrag-byens-huse" },
+  { title: "Nytårsløb", start: "2026-12-31T11:00", end: "2026-12-31T13:00", permalink: "/kalender/nytaarsloeb" },
 ];
 
 export type Store = { notes: Note[] };

@@ -3,7 +3,7 @@
 // (wider than what the CLI needs), REST calls and, for auth login, the token
 // and post-login steps. The login page is served on the separate login host.
 
-import type { Notice } from "./data";
+import type { CalendarEvent, Notice } from "./data";
 
 export type Auth = "login" | "none";
 
@@ -258,6 +258,63 @@ export function noticesPage(notices: Notice[], area: string | null, layout: "lis
   <form method="get" action="/notices"><label for="area">Område</label><input id="area" name="area" value="${escapeHtml(area ?? "")}"><button>Vis</button></form>
   <p class="count">${shown.length} meddelelser
   ${list}
+  <p><a href="/">Til min konto</a></p>
+</body>
+</html>`;
+}
+
+/**
+ * The event search (#103), as a site that uses a hosted search service: its HTML holds no event and no key. Its
+ * script builds the search key at runtime and asks the search API on another host (`apiOrigin`) for the events.
+ */
+export function eventsPage(apiOrigin: string): string {
+  return `<!doctype html>
+<html lang="da">
+<head><meta charset="utf-8"><title>Arrangementer</title><style>${STYLE}</style></head>
+<body>
+  <h1>Arrangementer</h1>
+  <ul id="events"></ul>
+  <script>
+    const key = ["fx", "search", String(6 * 7)].join("-");
+    fetch(${JSON.stringify(`${apiOrigin}/1/indexes/events/query`)}, { method: "POST", headers: { "content-type": "application/json", "x-search-key": key }, body: JSON.stringify({ query: "" }) })
+      .then((r) => r.json())
+      .then((j) => {
+        for (const e of j.hits) {
+          const li = document.createElement("li");
+          li.textContent = e.title + ", " + e.venue;
+          document.getElementById("events").append(li);
+        }
+      });
+  </script>
+</body>
+</html>`;
+}
+
+/**
+ * The public calendar, as a WordPress calendar plugin writes it (#112): no API and no list in the HTML, only an inline
+ * script that assigns every event to a variable, among other code and a commented-out stale line, then renders them.
+ * `variable` is the name it assigns them to (js-var-renamed: `events`).
+ */
+export function calendarPage(events: CalendarEvent[], variable = "calendarEvents"): string {
+  return `<!doctype html>
+<html lang="da">
+<head><meta charset="utf-8"><title>Kalender</title><style>${STYLE}</style></head>
+<body>
+  <h1>Kalender</h1>
+  <ul id="calendar"></ul>
+  <script>
+    // let ${variable} = [];
+    const locale = "da";
+    let ${variable} = ${JSON.stringify(events)};
+    for (const e of ${variable}) {
+      const li = document.createElement("li");
+      const a = document.createElement("a");
+      a.href = e.permalink;
+      a.textContent = e.title + " (" + new Date(e.start).toLocaleString(locale) + ")";
+      li.appendChild(a);
+      document.getElementById("calendar").appendChild(li);
+    }
+  </script>
   <p><a href="/">Til min konto</a></p>
 </body>
 </html>`;

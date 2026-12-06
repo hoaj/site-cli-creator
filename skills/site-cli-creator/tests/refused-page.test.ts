@@ -74,7 +74,7 @@ describe("LoadLog.refusal", () => {
     expect(await refusal([{ status: 403 }], [401, 403, 500])).toEqual({ status: 403 });
   });
 
-  test("a fetch a block page sent is the wall's, not data; one sent from any other page, or from a page load that never finished, is (#159)", async () => {
+  test("a fetch a block page sent is the wall's, not data, also when that page load never finished (a challenge that reloads at once); one sent from any other page is data (#159, #219)", async () => {
     const counts = async (from: PageAnswer, added = true) => {
       const log = new LoadLog();
       const sender = Promise.resolve(from);
@@ -87,7 +87,20 @@ describe("LoadLog.refusal", () => {
     expect(await counts({ status: 403, blocked: "imperva" })).toBe(false);
     expect(await counts({ status: 200, blocked: "cloudflare" })).toBe(false);
     expect(await counts({ status: 403 })).toBe(true);
-    expect(await counts({ status: 403, blocked: "imperva" }, false)).toBe(true);
+    expect(await counts({ status: 403, blocked: "imperva" }, false)).toBe(false);
+    expect(await counts({ status: 403, blocked: "cloudflare" }, false)).toBe(false);
+    expect(await counts({ status: 200 }, false)).toBe(true);
+    expect(await counts({ status: 403, unread: true }, false)).toBe(true);
+  });
+
+  test("a fetch sent from a page load that never finished and whose answer never comes: settle still ends, and the fetch is data (#219)", async () => {
+    const log = new LoadLog();
+    log.addPage(Promise.resolve({ status: 403, blocked: "cloudflare" }));
+    log.addFetch(200, new Promise<PageAnswer | undefined>(() => {}));
+    const started = Date.now();
+    await log.settle();
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(log.refusal()).toEqual({ status: 403, blocked: "cloudflare", earlierData: true });
   });
 
   test("another page load with data counts like a fetch, a block page that answered 200 does not", async () => {

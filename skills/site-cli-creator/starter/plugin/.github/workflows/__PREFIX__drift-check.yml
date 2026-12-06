@@ -43,6 +43,14 @@ jobs:
           add drift d93f0b "The site changed away from a Contract (filed by the Feedback skill; fixed by fix)"
           add bug b60205 "A bug in the plugin's own code (filed by the Feedback skill; fixed by fix)"
           add ci-session c5def5 "The daily drift check needs a new CI session for a login skill (see the README)"
+      # Since when each skill's sign-in wall has been seen, run after run: the check files one that lasts a day
+      # (scripts/drift-check.ts --walls). A new cache each run; restore-keys takes the latest.
+      - name: Sign-in walls so far
+        uses: actions/cache/restore@v6
+        with:
+          path: .drift-check
+          key: drift-check-walls-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: drift-check-walls-
       - name: Check every CLI skill
         env:
           GH_TOKEN: ${{ github.token }}
@@ -52,4 +60,11 @@ jobs:
           SITE_CLI_CHROME: /usr/bin/google-chrome
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         # xvfb-run: a skill with browserWindow: true opens a Chrome window, which needs a display.
-        run: xvfb-run -a bun scripts/drift-check.ts --repo "$GITHUB_REPOSITORY" --run-url "$RUN_URL"
+        run: xvfb-run -a bun scripts/drift-check.ts --repo "$GITHUB_REPOSITORY" --run-url "$RUN_URL" --walls .drift-check/walls.json
+      - name: Keep the sign-in walls for the next run
+        # Also after a red or cancelled run: the skills it got through are written as they finish.
+        if: always()
+        uses: actions/cache/save@v6
+        with:
+          path: .drift-check
+          key: drift-check-walls-${{ github.run_id }}-${{ github.run_attempt }}

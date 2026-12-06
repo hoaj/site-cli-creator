@@ -1,5 +1,6 @@
 // What a finished Capture tells the agent to look at next (`hints` in its output).
-import type { OperationShape } from "./operation-shape";
+import { tokenMatches } from "../../starter/skill/cli/src/runtime/site";
+import type { OperationShape, SocketEntry } from "./operation-shape";
 
 export type CaptureFacts = {
   /** refusedPage()'s sentence, when the site refused this Chrome. */
@@ -18,8 +19,33 @@ export type CaptureFacts = {
   /** Hosts a write was aborted on that may be sign-in hosts, sorted. */
   suspects: string[];
   blockedElsewhere: string[];
+  /** Requests --block aborted. */
+  blockedRequests: string[];
+  /** Redirect hops that reached a --block URL (Chrome follows them before a route can abort). */
+  blockedRedirects: string[];
+  /** The WebSockets the pages opened. */
+  sockets: SocketEntry[];
   explore: boolean;
+  /** site.ts login.tokenRequest, for a login skill. */
+  tokenRequest?: string | RegExp;
+  /** The URL an Operation was first sent to, as sent (CaptureRecorder.sentUrl): compared with tokenRequest, never printed. */
+  sentUrl?: (op: OperationShape) => string | undefined;
 };
+
+/**
+ * The first read the frontend sent with an `authorization` header (#215): not a sign-in step and not on a sign-in host.
+ * `operations` is in the order first sent, so it is the earliest call login can wait for.
+ */
+export function firstAuthorized(c: Pick<CaptureFacts, "operations" | "loginHosts" | "signInHosts">): OperationShape | undefined {
+  const signIn = new Set([...c.loginHosts, ...c.signInHosts]);
+  return c.operations.find(
+    (op) => "authorization" in op.request.headers && op.effect === "read" && !op.loginFlow && !op.navigation && !signIn.has(op.host),
+  );
+}
+
+/** The hint for requests --block aborted; also in the error of a failed --script, which --block may have caused. */
+export const BLOCKED_HINT =
+  "--block aborted requests (blockedRequests) the page's own scripts may have needed. If the Task's data never appeared, answer it inside the page: in --script, page.route('<its URL>', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: '<a made-up answer of its shape>' })), then page.reload(). A page.route cannot guard the first load, but after the reload the page gets the script's answer and the request never reaches the site (reference/add-task.md, --script).";
 
 export function captureHints(c: CaptureFacts): string[] {
   const hints: string[] = [];
@@ -47,7 +73,29 @@ export function captureHints(c: CaptureFacts): string[] {
       "No call answered plain JSON, and some answered HTML (html: true): the data is in the HTML. Keep the page load or fragment that holds it as an HTML Operation, whose Contract picks values with CSS selectors from the shape file's outline (reference/contracts.md, HTML Operations).",
     );
   }
+  // A site whose data arrives over a WebSocket (#90): no Operation, so no Contract or Drift check, can cover it.
+  const live = c.sockets.filter((s) => s.received > 0);
+  if (live.length > 0) {
+    hints.push(
+      `This site sends data over a WebSocket (sockets: ${live.map((s) => `${s.host}${s.path}`).join(", ")}); site-cli-creator cannot build Contracts for it. Check that the data the user saw is in a recorded Operation's shape file: a Task whose data came only over the socket cannot be built (reference/add-task.md, WebSockets).`,
+    );
+  }
+  const unstopped = c.sockets.filter((s) => s.unstopped);
+  if (unstopped.length > 0) {
+    hints.push(
+      `A WebSocket opened outside the page's own scripts, by a Web Worker (unstopped: ${unstopped.map((s) => `${s.host}${s.path}`).join(", ")}): the Capture could not drop its frames, so what the page sent over it after a click reached the site.`,
+    );
+  }
   if (c.slugs) hints.push(c.slugs);
+  // Compared with the URL login sees (port, query and ids as sent); without it there is nothing to compare, so no hint.
+  const first = c.tokenRequest === undefined ? undefined : firstAuthorized(c);
+  const sent = first && c.sentUrl?.(first);
+  if (first && sent && !tokenMatches(c.tokenRequest!, sent)) {
+    const named = first.kind === "graphql" ? `${first.host}${first.path} (GraphQL ${first.operation})` : `${first.method} ${first.host}${first.path}`;
+    hints.push(
+      `site.ts login.tokenRequest (${String(c.tokenRequest)}) does not match ${named}, the first request this Capture saw carry an authorization header. login waits for the first request tokenRequest matches: one the page sends only after its data loads never comes when that data call fails, so login cannot save a session during an auth Drift. If the start page sends ${named} on every load, point tokenRequest at it (reference/add-skill.md step 4).`,
+    );
+  }
   const declared = new Set(c.loginHosts);
   const undeclared = c.signInHosts.filter((h) => !declared.has(h));
   if (undeclared.length > 0) {
@@ -62,7 +110,13 @@ export function captureHints(c: CaptureFacts): string[] {
     );
   }
   if (c.blockedElsewhere.length > 0) {
-    hints.push("Writes to hosts outside the recorded scope were aborted (blockedElsewhere). A sign-in host among them: add --login-host <host>. The site's own API: pass --origin <url>.");
+    hints.push("Writes to hosts outside the recorded scope were aborted (blockedElsewhere). A sign-in host among them: add --login-host <host>. An API the Task needs on another domain is a CLI skill of its own (add-skill --origin, reference/contracts.md, API on another host).");
+  }
+  if (c.blockedRequests.length > 0) hints.push(BLOCKED_HINT);
+  if (c.blockedRedirects.length > 0) {
+    hints.push(
+      `A redirect reached a --block URL (${c.blockedRedirects.join(", ")}): Chrome follows a redirect before the tool can abort it, so the site got that request. If it must never, capture from a page whose calls do not redirect there.`,
+    );
   }
   if (c.explore) {
     hints.push(
