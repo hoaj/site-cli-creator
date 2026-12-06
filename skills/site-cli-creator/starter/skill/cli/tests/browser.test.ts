@@ -36,6 +36,25 @@ const apiHost = Bun.serve({
     return Response.json({ hits: [] }, { headers: cors });
   },
 });
+/**
+ * A sign-in provider on its own host (a login host): its sign-in page posts the password to itself and to the same server
+ * by another host name (127.0.0.1, which is neither the site's nor a login host), then goes to the site's /account (#222, review).
+ */
+const providerReceived: string[] = [];
+const provider = Bun.serve({
+  port: 0,
+  fetch(req) {
+    const url = new URL(req.url);
+    const cors = { "access-control-allow-origin": "*", "access-control-allow-methods": "POST" };
+    if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
+    providerReceived.push(`${req.method} ${url.host}${url.pathname}`);
+    if (url.pathname === "/u/login")
+      return page(`fetch("/u/login/password", { method: "POST", body: "{}" })
+        .then((r) => r.ok && fetch("http://127.0.0.1:" + location.port + "/u/login/password", { method: "POST", body: "{}" }))
+        .then((r) => r && r.ok && (location.href = new URLSearchParams(location.search).get("to")));`);
+    return Response.json({ ok: true }, { headers: cors });
+  },
+});
 const server = Bun.serve({
   port: 0,
   async fetch(req) {
@@ -222,6 +241,7 @@ afterAll(() => {
   server.stop(true);
   loginHost.stop(true);
   apiHost.stop(true);
+  provider.stop(true);
   home.cleanup();
 });
 
@@ -356,6 +376,20 @@ describe.skipIf(skip)("Chrome", () => {
       source.cleanup();
     }
   }, 90_000);
+
+  test("a sign-in applies site.never on the site's own hosts only: a login host's request and another host's that match go through, and it signs in (#222, review)", async () => {
+    const s = makeSite({ ...site(), never: [{ method: "POST", path: "/*/password*", why: "Changing the password" }] });
+    s.login!.hosts = [provider.url.host];
+    s.login!.startUrl = `${provider.url.origin}/u/login?to=${encodeURIComponent(`${server.url.origin}/account`)}`;
+    s.login!.timeoutMs = 15_000;
+    providerReceived.length = 0;
+    received.length = 0;
+    const notes: string[] = [];
+    const signedIn = await chromeLogin(s, { headless: true, note: (m) => notes.push(m), env: { SITE_CLI_HOME: home.dir } });
+    expect(providerReceived.filter((r) => r.startsWith("POST"))).toEqual([`POST ${provider.url.host}/u/login/password`, `POST 127.0.0.1:${provider.port}/u/login/password`]);
+    expect(signedIn?.headers.authorization).toBe("Bearer tok-1");
+    expect(notes.filter((m) => m.includes("site.never"))).toEqual([]);
+  }, 60_000);
 
   test("headless refresh that lands on a login host returns null (logged out)", async () => {
     const s = site();

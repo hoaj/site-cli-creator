@@ -157,9 +157,9 @@ export async function chromeLogin(site: Site, options: LoginOptions): Promise<Si
       }
     });
     const page = context.pages()[0] ?? (await context.newPage());
-    // site.never holds in the sign-in window too: a forbidden request is aborted and named once on stderr (#222).
+    // site.never holds in the sign-in window too, on the site's own hosts: a forbidden request is aborted and named once on stderr (#222).
     const warned = new Set<string>();
-    await refuseNever(site, context, (req, rule) => {
+    await refuseNever(site, origin, context, (req, rule) => {
       const url = URL.canParse(req.url) ? new URL(req.url) : undefined;
       const request = `${req.method} ${url ? `${url.host}${url.pathname}` : "?"}`;
       if (warned.has(request)) return;
