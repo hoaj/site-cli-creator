@@ -327,6 +327,8 @@ beforeAll(() => {
     join(work, "answer-me.ts"),
     "export default async (page) => {\n  await page.route('**/api/me', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: '{}' }));\n  await page.reload();\n  await page.waitForFunction(() => window.loaded === true);\n};\n",
   );
+  // Waits for the page's data, which a --block'ed /api/me keeps from coming: the script times out (#126).
+  writeFileSync(join(work, "waits-for-data.ts"), "export default async (page) => {\n  await page.waitForFunction(() => window.loaded === true, null, { timeout: 2_000 });\n};\n");
   writeFileSync(join(work, "to-walled-on-its-own.ts"), "export default async (page) => {\n  await page.waitForURL(/\\/walled$/);\n  await page.waitForLoadState();\n};\n");
   writeFileSync(join(work, "loaded.ts"), "export default async (page) => {\n  await page.waitForFunction(() => window.loaded === true);\n};\n");
   writeFileSync(join(work, "broken-late.ts"), "export default async (page) => {\n  await page.waitForFunction(() => window.loaded === true);\n  throw new Error('nope after the calls');\n};\n");
@@ -968,6 +970,8 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
     expect(message).toContain(`the earlier Capture in ${dir} was kept`);
     expect(message).not.toContain("shapes so far written");
     expect(message).not.toContain("fix.md#2c-a-bot-block");
+    expect(message).not.toContain("page.route(");
+    expect(r.out.error.blockedRequests).toBeUndefined();
   }, 120_000);
 
   test("a refused --explore keeps the earlier explore Capture (#158)", async () => {
@@ -1029,6 +1033,23 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
     const answered = await capture(join(work, "needs-me-skill"), ["--script", join(work, "answer-me.ts"), "--block", "/api/me"], "/needs-me");
     expect(answered.code, answered.stderr).toBe(0);
     expect(answered.out.operations.map((o: { operation: string }) => o.operation)).toContain("GET /data/profile");
+    expect(blockedReceived).toEqual([]);
+  }, 120_000);
+
+  test("a --script that fails because --block broke the page: the error carries the block hint and blockedRequests, with or without an earlier Capture (#126, review)", async () => {
+    blockedReceived = [];
+    const skill = join(work, "needs-me-failed-skill");
+    for (const earlier of [false, true]) {
+      const r = await capture(skill, ["--script", join(work, "waits-for-data.ts"), "--block", "/api/me"], "/needs-me");
+      expect(r.code, r.stderr).toBe(1);
+      const { message, blockedRequests } = r.out.error;
+      expect(message).toContain("--script failed:");
+      expect(message).toContain(earlier ? "was kept as it was" : "shapes so far written");
+      expect(message).toContain("blockedRequests");
+      expect(message).toContain("page.route(");
+      expect(message).toContain("page.reload()");
+      expect(blockedRequests).toEqual(["GET 127.0.0.1/api/me"]);
+    }
     expect(blockedReceived).toEqual([]);
   }, 120_000);
 

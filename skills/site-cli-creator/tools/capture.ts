@@ -15,7 +15,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { BrowserContext, Page, Request, WebSocketRoute } from "playwright-core";
 import { parseFlags, requireKebab } from "./lib/args";
-import { captureHints } from "./lib/capture-hints";
+import { BLOCKED_HINT, captureHints } from "./lib/capture-hints";
 import { writeJson } from "./lib/manifests";
 import { slugHint } from "./lib/linked-slugs";
 import { EXPLORE, markers, shapeFileNames, type CaptureEntry } from "./lib/operation-shape";
@@ -647,6 +647,10 @@ await runTool(async () => {
   const suspectNote = suspects.length
     ? ` A write was aborted on ${suspects.join(", ")}, which the sign-in may go through: if signing in stalled, capture again with ${suspects.map((h) => `--login-host ${h}`).join(" ")}.`
     : "";
+  // A --script that failed may have waited for data a --block'ed request held back: its error carries the hint.
+  const { blockedRequests, blockedElsewhere } = recorder;
+  const blockNote = scriptError && blockedRequests.length ? ` ${BLOCKED_HINT}` : "";
+  const blocked = blockNote ? { blockedRequests } : undefined;
   const refusal = recording.loadLog.refusal();
   // A refused or failed Capture never replaces an earlier Capture of the Task: it keeps it and fails. Refused (#158),
   // also when earlier page loads or calls had data (#160): the Task's data may have been on the refused page. Failed
@@ -657,11 +661,11 @@ await runTool(async () => {
   const refusedNote = refused ? ` ${refused}` : "";
   const why = scriptError ? `--script failed: ${firstLine(scriptError.message)}; ` : "";
   // No refusedNote here: every page load the refusal rule reads is also recorded as an Operation (#163).
-  if (operations.length === 0) fail(`${why}no calls to ${origin} were recorded, so ${dir} was left as it was.${suspectNote}`);
+  if (operations.length === 0) fail(`${why}no calls to ${origin} were recorded, so ${dir} was left as it was.${suspectNote}${blockNote}`, blocked);
   const because = refusal
     ? "this Capture's page load was refused (below), and a refused Capture never replaces an earlier one"
     : "its --script failed, and a failed Capture never replaces an earlier one: it may have stopped before some of the Task's calls";
-  if (kept) fail(`${why}the earlier Capture in ${dir} was kept as it was: ${because}.${suspectNote}${refusedNote}`);
+  if (kept) fail(`${why}the earlier Capture in ${dir} was kept as it was: ${because}.${suspectNote}${refusedNote}${blockNote}`, blocked);
   const files = shapeFileNames(operations, new URL(origin).hostname);
   mkdirSync(dir, { recursive: true });
   clearPreviousCapture(dir);
@@ -697,8 +701,7 @@ await runTool(async () => {
   };
   writeJson(join(dir, "index.json"), index);
 
-  if (scriptError) fail(`--script failed: ${firstLine(scriptError.message)} (shapes so far written to ${dir}).${suspectNote}${refusedNote}`);
-  const { blockedRequests, blockedElsewhere } = recorder;
+  if (scriptError) fail(`--script failed: ${firstLine(scriptError.message)} (shapes so far written to ${dir}).${suspectNote}${refusedNote}${blockNote}`, blocked);
   const hints = captureHints({
     refused,
     write: options.write,

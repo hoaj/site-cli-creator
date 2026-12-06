@@ -43,6 +43,10 @@ export function firstAuthorized(c: Pick<CaptureFacts, "operations" | "loginHosts
   );
 }
 
+/** The hint for requests --block aborted; also in the error of a failed --script, which --block may have caused. */
+export const BLOCKED_HINT =
+  "--block aborted requests (blockedRequests) the page's own scripts may have needed. If the Task's data never appeared, answer it inside the page: in --script, page.route('<its URL>', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: '<a made-up answer of its shape>' })), then page.reload(). A page.route cannot guard the first load, but after the reload the page gets the script's answer and the request never reaches the site (reference/add-task.md, --script).";
+
 export function captureHints(c: CaptureFacts): string[] {
   const hints: string[] = [];
   if (c.refused) hints.push(c.refused);
@@ -108,11 +112,7 @@ export function captureHints(c: CaptureFacts): string[] {
   if (c.blockedElsewhere.length > 0) {
     hints.push("Writes to hosts outside the recorded scope were aborted (blockedElsewhere). A sign-in host among them: add --login-host <host>. An API the Task needs on another domain is a CLI skill of its own (add-skill --origin, reference/contracts.md, API on another host).");
   }
-  if (c.blockedRequests.length > 0) {
-    hints.push(
-      "--block aborted requests (blockedRequests) the page's own scripts may have needed. If the Task's data never appeared, answer it inside the page: in --script, page.route('<its URL>', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: '<a made-up answer of its shape>' })), then page.reload(). A page.route cannot guard the first load, but after the reload the page gets the script's answer and the request never reaches the site (reference/add-task.md, --script).",
-    );
-  }
+  if (c.blockedRequests.length > 0) hints.push(BLOCKED_HINT);
   if (c.blockedRedirects.length > 0) {
     hints.push(
       `A redirect reached a --block URL (${c.blockedRedirects.join(", ")}): Chrome follows a redirect before the tool can abort it, so the site got that request. If it must never, capture from a page whose calls do not redirect there.`,
