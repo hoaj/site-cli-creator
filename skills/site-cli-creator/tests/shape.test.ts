@@ -224,8 +224,11 @@ query getCustomer($id: ID!, $id2: ID) {
   });
 });
 
+/** The tab a request comes from unless a test names another (capture.ts passes the Playwright Page). */
+const TAB = { tab: "first" };
+
 function req(partial: Partial<RequestInfo> & { url: string }): RequestInfo {
-  return { method: "GET", headers: {}, postData: null, resourceType: "fetch", ...partial };
+  return { method: "GET", headers: {}, postData: null, resourceType: "fetch", tab: TAB, ...partial };
 }
 
 const json = (v: unknown) => Buffer.from(JSON.stringify(v));
@@ -300,7 +303,7 @@ describe("CaptureRecorder", () => {
     expect(read.shouldAbort(read.plan(login)!)).toBe(false);
 
     const write = new CaptureRecorder({ origin, allowWrite: true });
-    write.noteGesture();
+    write.noteGesture(TAB);
     expect(write.shouldAbort(write.plan(post())!)).toBe(false);
     expect(write.shouldAbort(write.plan(post())!)).toBe(true);
   });
@@ -337,7 +340,7 @@ describe("CaptureRecorder", () => {
     expect(r.plan(req({ url: `${origin}/api/session` }))!.loginFlow).toBe(false); // reads need no exemption
 
     const write = new CaptureRecorder({ origin, allowWrite: true });
-    write.noteGesture();
+    write.noteGesture(TAB);
     expect(write.shouldAbort(write.plan(post(`${origin}/oauth/token`))!)).toBe(false);
     expect(write.shouldAbort(write.plan(post(`${origin}/api/notes`))!)).toBe(false); // the sign-in did not use up the one write
     expect(write.shouldAbort(write.plan(post(`${origin}/api/notes`))!)).toBe(true);
@@ -462,20 +465,20 @@ describe("Capture safety", () => {
     const r = new CaptureRecorder({ origin, allowWrite: true });
     const quote = post(`${origin}/graphql`, { operationName: "createQuote", query: "mutation createQuote { createQuote { id } }" });
     expect(r.shouldAbort(r.plan(quote)!)).toBe(true); // page load, no gesture yet
-    r.noteGesture();
+    r.noteGesture(TAB);
     expect(r.shouldAbort(r.plan(post(`${origin}/api/settings`))!)).toBe(false);
     expect(r.wrote).toBe("POST /api/settings");
     expect(r.shouldAbort(r.plan(quote)!)).toBe(true); // one write only
     // A new page starts over.
     const again = new CaptureRecorder({ origin, allowWrite: true });
-    again.noteGesture();
-    again.noteNavigation();
+    again.noteGesture(TAB);
+    again.noteNavigation(TAB);
     expect(again.shouldAbort(again.plan(quote)!)).toBe(true);
   });
 
   test("--write-op names the write that may go through, gesture or not", () => {
     const r = new CaptureRecorder({ origin, allowWrite: true, writeOp: "POST /api/settings" });
-    r.noteGesture();
+    r.noteGesture(TAB);
     expect(r.shouldAbort(r.plan(post(`${origin}/graphql`, { operationName: "createQuote", query: "mutation createQuote { a }" }))!)).toBe(true);
     expect(r.shouldAbort(r.plan(post(`${origin}/api/settings`))!)).toBe(false);
     expect(r.wrote).toBe("POST /api/settings");
@@ -526,7 +529,7 @@ describe("Capture safety", () => {
         const r = new CaptureRecorder({ origin: site, allowWrite: true });
         r.record(r.plan(req({ url: `https://accounts.shop.example/api/me${sent}` }))!, { response: { ...answered.response, body: json(me) } });
         for (const url of [`${site}/42/orders`, `${site}/42/profile`]) r.record(r.plan(req({ url }))!, answered);
-        r.noteGesture();
+        r.noteGesture(TAB);
         const write = r.plan(req({ url: `${site}/42/orders`, method: "POST", postData: json({}), headers: { "content-type": "application/json" } }))!;
         expect(r.shouldAbort(write)).toBe(false);
         r.record(write, answered);
@@ -555,7 +558,7 @@ describe("Capture safety", () => {
     test("--write-op takes back the name `wrote` gave a write with an API version and an id (review)", () => {
       const put = (id: string) => req({ url: `${api}/1/indexes/events/${id}`, method: "PUT", postData: json({}), headers: { "content-type": "application/json" } });
       const first = new CaptureRecorder({ origin: api, allowWrite: true });
-      first.noteGesture();
+      first.noteGesture(TAB);
       const planned = first.plan(put("12345"))!;
       expect(first.shouldAbort(planned)).toBe(false);
       first.record(planned, answered);
@@ -988,7 +991,7 @@ describe("HTML outlines (#102)", () => {
       const r = new CaptureRecorder({ origin, allowWrite: true });
       const me = r.plan(req({ url: `${origin}/api/me` }))!;
       r.record(me, { response: { status: 200, headers: { "content-type": "application/json" }, body: json({ username: "mette-larsen" }) } });
-      r.noteGesture();
+      r.noteGesture(TAB);
       const post = r.plan(req({ url: `${origin}/api/users/mette-larsen/follow`, method: "POST" }))!;
       expect(r.shouldAbort(post)).toBe(false);
       r.record(post, {});
@@ -1116,17 +1119,42 @@ describe("WebSockets (#90)", () => {
   test("a read Capture drops what a page sends over a WebSocket after a click, key press or submit, until the next page load; not on a login host, not with --write", () => {
     const r = new CaptureRecorder({ origin, loginHosts: ["auth.partner.net"] });
     const url = "wss://www.shop.example/live";
-    expect(r.dropsFrame(url)).toBe(false);
-    r.noteGesture();
-    expect(r.dropsFrame(url)).toBe(true);
-    expect(r.dropsFrame("wss://chat.other.net/ws")).toBe(true);
-    expect(r.dropsFrame("wss://auth.partner.net/ws")).toBe(false);
-    expect(r.dropsFrame("wss://acme.okta.com/ws")).toBe(false);
-    r.noteNavigation();
-    expect(r.dropsFrame(url)).toBe(false);
+    expect(r.dropsFrame(url, TAB)).toBe(false);
+    r.noteGesture(TAB);
+    expect(r.dropsFrame(url, TAB)).toBe(true);
+    expect(r.dropsFrame("wss://chat.other.net/ws", TAB)).toBe(true);
+    expect(r.dropsFrame("wss://auth.partner.net/ws", TAB)).toBe(false);
+    expect(r.dropsFrame("wss://acme.okta.com/ws", TAB)).toBe(false);
+    r.noteNavigation(TAB);
+    expect(r.dropsFrame(url, TAB)).toBe(false);
     const write = new CaptureRecorder({ origin, allowWrite: true });
-    write.noteGesture();
-    expect(write.dropsFrame(url)).toBe(false);
+    write.noteGesture(TAB);
+    expect(write.dropsFrame(url, TAB)).toBe(false);
+  });
+
+  test("gestures count per page: a click in one page drops none of another's frames, and a page load starts over only in its own page (review)", () => {
+    const r = new CaptureRecorder({ origin });
+    const url = "wss://www.shop.example/live";
+    const other = { tab: "second" };
+    r.noteGesture(TAB);
+    expect(r.dropsFrame(url, TAB)).toBe(true);
+    expect(r.dropsFrame(url, other)).toBe(false);
+    r.noteNavigation(other);
+    expect(r.dropsFrame(url, TAB)).toBe(true);
+    // A socket whose page the Capture does not know: any page's click counts.
+    expect(r.dropsFrame(url, undefined)).toBe(true);
+    r.noteNavigation(TAB);
+    expect(r.dropsFrame(url, TAB)).toBe(false);
+    expect(r.dropsFrame(url, undefined)).toBe(false);
+
+    // --write: the write after a click goes through from that page only; another page's load leaves the click standing.
+    const w = new CaptureRecorder({ origin, allowWrite: true });
+    const save = (tab: object | undefined) => req({ url: `${origin}/api/settings`, method: "POST", postData: json({}), headers: { "content-type": "application/json" }, tab });
+    w.noteGesture(TAB);
+    expect(w.shouldAbort(w.plan(save(other))!)).toBe(true);
+    expect(w.shouldAbort(w.plan(save(undefined))!)).toBe(true);
+    w.noteNavigation(other);
+    expect(w.shouldAbort(w.plan(save(TAB))!)).toBe(false);
   });
 
   test("a hint when a socket carried frames to the page, and when one was beyond the Capture's reach; none for a socket that carried nothing", () => {

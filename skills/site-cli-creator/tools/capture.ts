@@ -13,7 +13,7 @@ import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import type { BrowserContext, Page, Request } from "playwright-core";
+import type { BrowserContext, Page, Request, WebSocketRoute } from "playwright-core";
 import { parseFlags, requireKebab } from "./lib/args";
 import { captureHints } from "./lib/capture-hints";
 import { readJson, writeJson } from "./lib/manifests";
@@ -398,6 +398,7 @@ async function attachRecorder(context: BrowserContext, recorder: CaptureRecorder
           postData: req.postDataBuffer(),
           resourceType: req.resourceType(),
           page: pageUrl(req),
+          tab: tabOf(req),
         }),
       );
     }
@@ -412,9 +413,9 @@ async function attachRecorder(context: BrowserContext, recorder: CaptureRecorder
     p.finally(() => pending.delete(p));
   };
 
-  // --write lets through the first write after a real click, key press or submit in the page;
-  // a new main-frame document starts over, so writes a page fires on its own while loading are aborted.
-  await context.exposeBinding("__siteCliGesture", () => recorder.noteGesture());
+  // --write lets through the first write after a real click, key press or submit in the page that sends it;
+  // a new main-frame document starts that tab over, so writes a page fires on its own while loading are aborted.
+  await context.exposeBinding("__siteCliGesture", (source) => recorder.noteGesture(source.page));
   await context.addInitScript(() => {
     for (const type of ["pointerdown", "keydown", "submit"]) {
       addEventListener(
@@ -488,31 +489,35 @@ async function attachRecorder(context: BrowserContext, recorder: CaptureRecorder
       );
     }
     // Decided first: a form POST is both the user's write and a page load.
-    if (isPageLoad(req)) recorder.noteNavigation();
+    const tab = isPageLoad(req) ? tabOf(req) : undefined;
+    if (tab) recorder.noteNavigation(tab);
     if (abort) await route.abort("blockedbyclient").catch(() => {});
     else await route.continue().catch(() => {});
   });
   // WebSockets (#90): every socket a page's scripts open is routed through here, so a read Capture can drop
-  // the frames sent after a click, key press or submit. The routing runs inside the page, so a Web Worker's
-  // socket escapes it: page.on("websocket") sees every socket of a page and its Web Workers (Chrome runs no
-  // Service or SharedWorker here, launch()), counts the frames on the wire and names the sockets no route
-  // saw. A route always comes first: the socket it opens is the one page.on sees.
+  // the frames sent after a click, key press or submit in that page. Each page gets its own route, which Playwright
+  // tries before the context's, so a frame is judged by its own page's clicks; the context's route catches a socket
+  // a page opens before its own route is in place (a popup's first load) and counts every page's clicks. The
+  // routing runs inside the page, so a Web Worker's socket escapes it: page.on("websocket") sees every socket of a
+  // page and its Web Workers (Chrome runs no Service or SharedWorker here, launch()), counts the frames on the wire
+  // and names the sockets no route saw. A route always comes first: the socket it opens is the one page.on sees.
   const routed = new Map<string, number>();
-  await context.routeWebSocket(
-    () => true,
-    (ws) => {
-      const url = ws.url();
-      const key = recorder.noteSocket(url);
-      const host = new URL(url).hostname;
-      routed.set(url, (routed.get(url) ?? 0) + 1);
-      const server = ws.connectToServer();
-      ws.onMessage((message) => {
-        if (!recorder.dropsFrame(url)) return server.send(message);
-        recorder.noteFrame(key, "dropped");
-        once(`dropped WebSocket frame on ${host}: sent after a click, key press or submit (not recorded); every frame the page sends is dropped until the next page load, so a socket that needs keepalives may close`);
-      });
-    },
-  );
+  const routeSocket = (tab: Page | undefined) => (ws: WebSocketRoute) => {
+    const url = ws.url();
+    const key = recorder.noteSocket(url);
+    const host = new URL(url).hostname;
+    routed.set(url, (routed.get(url) ?? 0) + 1);
+    const server = ws.connectToServer();
+    ws.onMessage((message) => {
+      if (!recorder.dropsFrame(url, tab)) return server.send(message);
+      recorder.noteFrame(key, "dropped");
+      once(`dropped WebSocket frame on ${host}: sent after a click, key press or submit (not recorded); every frame the page sends is dropped until the next page load, so a socket that needs keepalives may close`);
+    });
+  };
+  await context.routeWebSocket(() => true, routeSocket(undefined));
+  const routeTab = (tab: Page) => tab.routeWebSocket(() => true, routeSocket(tab)).catch(() => {});
+  await Promise.all(context.pages().map(routeTab));
+  context.on("page", routeTab);
   const watchSockets = (page: Page) =>
     page.on("websocket", (ws) => {
       const url = ws.url();

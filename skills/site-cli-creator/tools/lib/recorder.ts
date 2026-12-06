@@ -34,6 +34,8 @@ export type RequestInfo = {
   resourceType: string;
   /** The URL of the tab's page when the request was sent (for a page load, the page it loads). */
   page?: string;
+  /** The tab the request was sent from (capture.ts passes its Playwright Page), whose gestures count for it. */
+  tab?: object;
 };
 
 type ResponseInfo = {
@@ -56,6 +58,8 @@ export type Planned = {
   serverAction?: boolean;
   /** As sent, for resolving the links in its answer. In memory only. */
   url: string;
+  /** The tab it was sent from (RequestInfo.tab). */
+  tab?: object;
   /** `host/path` as sent and with the path redacted, for --allow-read and --write-op matching. In memory only. */
   where: string[];
 };
@@ -179,8 +183,8 @@ export class CaptureRecorder {
   private readonly allowRead: string[];
   private readonly block: string[];
   private writeUsed = false;
-  /** The user clicked, typed or submitted in the current page since it loaded. */
-  private gesture = false;
+  /** The tabs the user clicked, typed or submitted in since each one's page loaded. */
+  private readonly gestures = new Set<object>();
   private seq = 0;
   /** Each Operation's shape, and the URL of its first call as sent (memory only). */
   private readonly ops = new Map<string, { first: number; shape: OperationShape; url: string }>();
@@ -261,9 +265,9 @@ export class CaptureRecorder {
     return onSiteDomain(this.domain, host) || this.isLoginHost(host);
   }
 
-  /** A trusted click, key press or form submit in a page (capture.ts reports them). */
-  noteGesture(): void {
-    this.gesture = true;
+  /** A trusted click, key press or form submit in the page of `tab` (capture.ts reports them). */
+  noteGesture(tab: object): void {
+    this.gestures.add(tab);
   }
 
   /** The page a request came from, redacted like a REST path: `/bills/:id`, or `host/path` off the origin's host. */
@@ -274,9 +278,9 @@ export class CaptureRecorder {
     return [url.hostname === this.originHost ? path : `${url.hostname}${path}`];
   }
 
-  /** A main-frame page load: writes the new page fires on its own come before any gesture again. */
-  noteNavigation(): void {
-    this.gesture = false;
+  /** A main-frame page load in `tab`: writes and frames its new page sends on its own come before any gesture in it again. */
+  noteNavigation(tab: object): void {
+    this.gestures.delete(tab);
   }
 
   private remember(text: string): void {
@@ -336,7 +340,7 @@ export class CaptureRecorder {
       declaredLoginHost,
       signInHost: declaredLoginHost || isLoginHostName(host),
     };
-    return gql ? this.planGraphql(sent, gql) : this.planRest(sent, req, contentType, parsed);
+    return { ...(gql ? this.planGraphql(sent, gql) : this.planRest(sent, req, contentType, parsed)), tab: req.tab };
   }
 
   private planGraphql({ method, url, host, where, base, request, declaredLoginHost, signInHost }: Sent, gql: GraphqlCall[]): Planned {
@@ -490,25 +494,28 @@ export class CaptureRecorder {
   }
 
   /**
-   * Whether a frame a page sends over the WebSocket at `url` is dropped: a read Capture drops every frame
-   * sent after the user's click, key press or submit in the page, on any host but a login host, until the
-   * next page load, as a read Task's write would be aborted. Frames a page sends on its own while loading
-   * pass (they subscribe to its data). With --write every frame passes.
+   * Whether a frame the page in `tab` sends over the WebSocket at `url` is dropped: a read Capture drops every
+   * frame sent after the user's click, key press or submit in that page, on any host but a login host, until
+   * its next page load, as a read Task's write would be aborted. Frames a page sends on its own while loading
+   * pass (they subscribe to its data). A socket whose tab is unknown (undefined) counts every page's clicks.
+   * With --write every frame passes.
    */
-  dropsFrame(url: string): boolean {
-    if (this.allowWrite || !this.gesture) return false;
+  dropsFrame(url: string, tab: object | undefined): boolean {
+    if (this.allowWrite || !(tab ? this.gestures.has(tab) : this.gestures.size > 0)) return false;
     return !this.isLoginHost(new URL(url).hostname);
   }
 
   /**
    * Read Tasks abort every write that is not a sign-in step or named by --allow-read. With
    * --write, one write goes through for real: the one --write-op names, or else the first that
-   * comes after the user clicked, typed or submitted in the page, so writes a page fires on its
-   * own while loading (YouSee's createQuote) are aborted. Every later write is aborted.
+   * comes after the user clicked, typed or submitted in the page that sends it, so writes a page
+   * fires on its own while loading (YouSee's createQuote), in that tab or another, are aborted.
+   * Every later write is aborted.
    */
   shouldAbort(planned: Planned): boolean {
     if (planned.effect !== "write" || planned.loginFlow || planned.allowedRead) return false;
-    if (this.allowWrite && !this.writeUsed && (this.writeOp ? this.matchesWriteOp(planned) : this.gesture)) {
+    const gesture = planned.tab !== undefined && this.gestures.has(planned.tab);
+    if (this.allowWrite && !this.writeUsed && (this.writeOp ? this.matchesWriteOp(planned) : gesture)) {
       this.writeUsed = true;
       this.written = planned.calls.map((c) => c.shape).filter((s) => s.effect === "write");
       return false;

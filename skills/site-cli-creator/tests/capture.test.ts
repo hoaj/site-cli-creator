@@ -289,6 +289,27 @@ beforeAll(() => {
   writeFileSync(join(work, "wall-back.ts"), "export default async (page) => {\n  await page.click('#back');\n  await page.waitForLoadState();\n};\n");
   writeFileSync(join(work, "to-walled.ts"), "export default async (page) => {\n  await page.goto(new URL('/walled', page.url()).href);\n};\n");
   writeFileSync(join(work, "socket.ts"), "export default async (page) => {\n  await page.waitForFunction(() => window.loaded === true);\n  await page.click('#more');\n  await page.waitForFunction(() => window.clicked === true);\n};\n");
+  // Two tabs on the socket page (review, #90): a click in the first drops none of the second's frames, and the second's page load leaves the first's click standing.
+  writeFileSync(
+    join(work, "two-tabs.ts"),
+    [
+      "export default async (page) => {",
+      "  await page.waitForFunction(() => window.loaded === true);",
+      "  const other = await page.context().newPage();",
+      "  await other.goto(page.url());",
+      "  await other.waitForFunction(() => window.loaded === true);",
+      "  await page.click('#more');",
+      "  await page.waitForFunction(() => window.clicked === true);",
+      "  await other.evaluate(() => ws.send('second tab, no click'));",
+      "  await other.reload();",
+      "  await other.waitForFunction(() => window.loaded === true);",
+      "  await page.evaluate(() => ws.send('first tab, after its click'));",
+      "  await other.evaluate(() => ws.send('second tab, after its load'));",
+      "  await page.waitForTimeout(500);",
+      "};",
+      "",
+    ].join("\n"),
+  );
   writeFileSync(join(work, "to-walled-on-its-own.ts"), "export default async (page) => {\n  await page.waitForURL(/\\/walled$/);\n  await page.waitForLoadState();\n};\n");
   writeFileSync(join(work, "loaded.ts"), "export default async (page) => {\n  await page.waitForFunction(() => window.loaded === true);\n};\n");
   writeFileSync(join(work, "broken-late.ts"), "export default async (page) => {\n  await page.waitForFunction(() => window.loaded === true);\n  throw new Error('nope after the calls');\n};\n");
@@ -1001,6 +1022,15 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
     expect(lines.filter((l) => l.includes("WebSocket") && l.includes("not stopped"))).toHaveLength(1);
     expect(writesReceived).toEqual([]);
     assertNoValues(r.everything + r.stderr);
+  }, 120_000);
+
+  test("WebSocket frames are judged by their own tab's clicks: a click in one tab drops none of another's frames, and a page load starts over only its own tab (review, #90)", async () => {
+    framesReceived = [];
+    const r = await capture(join(work, "two-tabs-skill"), ["--script", join(work, "two-tabs.ts")], "/socket");
+    expect(r.code, r.stderr).toBe(0);
+    expect(framesReceived).toEqual(expect.arrayContaining(["second tab, no click", "second tab, after its load"]));
+    expect(framesReceived).not.toContain("first tab, after its click");
+    expect(framesReceived.join("\n")).not.toContain("rerun");
   }, 120_000);
 
   test("nothing recorded: an error, and the previous Capture is left alone", async () => {
