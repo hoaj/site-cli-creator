@@ -278,7 +278,7 @@ async function parseOptions(argv: string[]): Promise<Options> {
       script: { type: "string", help: "a module that drives the page instead of a person (see notes)" },
       profile: { type: "string", help: "Chrome profile dir (default ~/.site-cli-creator/profile/)" },
       headless: { type: "boolean", help: "no visible window; only useful with --script" },
-      origin: { type: "string", help: "record calls to this origin instead of site.ts's origin (an API on another host)" },
+      origin: { type: "string", help: "record calls to this origin instead of site.ts's, for this Capture only (an API on another domain is a CLI skill of its own: add-skill --origin, reference/contracts.md, API on another host)" },
       "login-host": { type: "string", multiple: true, help: "a login host not yet in site.ts; its requests are sign-in steps" },
     },
     USAGE,

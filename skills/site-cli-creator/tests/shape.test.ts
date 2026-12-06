@@ -519,6 +519,31 @@ describe("Capture safety", () => {
       expect(names(api, [`${api}/12/products`, `${api}/12/cart`])).toEqual(["GET /12/products", "GET /12/cart"]);
     });
 
+    test("but never a number the Capture sent or received: a user's id is redacted, in every output (review)", () => {
+      const site = "https://www.shop.example";
+      // The user's id, from another host's answer (as a string, or a number under an id key) or sent as a query value.
+      for (const [me, sent] of [[{ user: { id: "42" } }, ""], [{ userId: 42 }, ""], [{}, "?owner=42"]] as const) {
+        const r = new CaptureRecorder({ origin: site, allowWrite: true });
+        r.record(r.plan(req({ url: `https://accounts.shop.example/api/me${sent}` }))!, { response: { ...answered.response, body: json(me) } });
+        for (const url of [`${site}/42/orders`, `${site}/42/profile`]) r.record(r.plan(req({ url }))!, answered);
+        r.noteGesture();
+        const write = r.plan(req({ url: `${site}/42/orders`, method: "POST", postData: json({}), headers: { "content-type": "application/json" } }))!;
+        expect(r.shouldAbort(write)).toBe(false);
+        r.record(write, answered);
+        const ops = r.operations();
+        expect(ops.map((s) => s.operation)).toEqual(["GET /api/me", "GET /:id/orders", "GET /:id/profile", "POST /:id/orders"]);
+        expect(ops.map((s) => (s.kind === "rest" ? s.path : ""))).toEqual(["/api/me", "/:id/orders", "/:id/profile", "/:id/orders"]);
+        expect(r.wrote).toBe("POST /:id/orders");
+        expect(JSON.stringify(ops)).not.toMatch(/\/42\b/);
+      }
+    });
+
+    test("a number in an answer that is no id (a count, a time) leaves the version alone", () => {
+      const r = new CaptureRecorder({ origin: api });
+      r.record(r.plan(req({ url: `${api}/1/indexes/events/query` }))!, { response: { ...answered.response, body: json({ hits: [], nbPages: 1, processingTimeMS: 1 }) } });
+      expect(r.operations().map((s) => s.operation)).toEqual(["GET /1/indexes/events/query"]);
+    });
+
     test("--write-op takes the write by the name the Capture writes for it", () => {
       const r = new CaptureRecorder({ origin: api, allowWrite: true, writeOp: "POST /1/indexes/events/query" });
       const planned = r.plan(req({ url: `${api}/1/indexes/events/query`, method: "POST", postData: json({}), headers: { "content-type": "application/json" } }))!;

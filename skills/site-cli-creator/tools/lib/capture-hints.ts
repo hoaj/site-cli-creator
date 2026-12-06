@@ -100,7 +100,7 @@ export function captureHints(c: CaptureFacts): string[] {
     );
   }
   if (c.blockedElsewhere.length > 0) {
-    hints.push("Writes to hosts outside the recorded scope were aborted (blockedElsewhere). A sign-in host among them: add --login-host <host>. The site's own API: pass --origin <url>.");
+    hints.push("Writes to hosts outside the recorded scope were aborted (blockedElsewhere). A sign-in host among them: add --login-host <host>. An API the Task needs on another domain is a CLI skill of its own (add-skill --origin, reference/contracts.md, API on another host).");
   }
   if (c.blockedRedirects.length > 0) {
     hints.push(
