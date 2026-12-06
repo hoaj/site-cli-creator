@@ -136,6 +136,16 @@ export type PageSeen = { request: PageRequest } | { blocked: string } | { none: 
 /** A request as site.never matches it; true when it is forbidden (and the caller aborts it). */
 export type Refuse = (req: { method: string; url: string; body?: string }) => boolean;
 
+/** A Playwright request as site.never matches it (Refuse, signInRefuses). */
+export function neverRequest(r: Request): { method: string; url: string; body?: string } {
+  return { method: r.method(), url: r.url(), body: r.postData() ?? undefined };
+}
+
+/** A context route that aborts each request whose first URL `refuse` forbids and continues the rest. */
+async function routeRefusals(context: BrowserContext, refuse: Refuse): Promise<void> {
+  await context.route("**/*", (route) => (refuse(neverRequest(route.request())) ? route.abort() : route.continue()));
+}
+
 /**
  * Aborts the redirect hops of `page`'s requests that `refuse` forbids. Chrome follows a redirect before any Playwright
  * route sees it (a route gets a request's first URL only), so the page's requests are paused over CDP instead, where
@@ -174,10 +184,7 @@ export async function refuseNever(site: Site, context: BrowserContext, onRefuse:
     if (rule) onRefuse(req, rule);
     return rule !== undefined;
   };
-  await context.route("**/*", (route) => {
-    const r = route.request();
-    return refuse({ method: r.method(), url: r.url(), body: r.postData() ?? undefined }) ? route.abort() : route.continue();
-  });
+  await routeRefusals(context, refuse);
   context.on("page", (page) => void refuseRedirects(context, page, refuse).catch(() => {}));
   await Promise.all(context.pages().map((page) => refuseRedirects(context, page, refuse)));
 }
@@ -206,10 +213,7 @@ export async function pageRequest(site: Site, env: Env, url: string, match: stri
     return true;
   };
   try {
-    await context.route("**/*", (route) => {
-      const r = route.request();
-      return refuse({ method: r.method(), url: r.url(), body: r.postData() ?? undefined }) ? route.abort() : route.continue();
-    });
+    await routeRefusals(context, refuse);
     const page = await context.newPage();
     await refuseRedirects(context, page, refuse);
     // A page load (the page's own, a redirect of it, an iframe's) is never the request asked for, though its URL may match.
