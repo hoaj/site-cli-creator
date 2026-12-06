@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { bodyShape } from "../tools/lib/body-shape";
 import { describeQuery, graphqlFromBody, graphqlFromSearch, isGraphqlPath, NUMBERS_REDACTED, redactQuery } from "../tools/lib/graphql";
 import { shapeFileNames } from "../tools/lib/operation-shape";
-import { bearerClaims, CaptureRecorder, setCookieNames, type RequestInfo } from "../tools/lib/recorder";
+import { bearerClaims, blockedBy, CaptureRecorder, setCookieNames, type RequestInfo } from "../tools/lib/recorder";
 import { LinkedSlugs, slugHint } from "../tools/lib/linked-slugs";
 import { isSignInStep } from "../tools/lib/sign-in-steps";
 import { htmlInJson, htmlOutline } from "../tools/lib/html-outline";
@@ -493,6 +493,35 @@ describe("Capture safety", () => {
     expect(r.allowElsewhere({ method: "POST", url: "https://search.example.net/1/indexes/x/queries", resourceType: "fetch" })).toBe(true);
     expect(r.allowElsewhere({ method: "POST", url: "https://www.google-analytics.com/g/collect", resourceType: "ping" })).toBe(false);
     expect(r.allowElsewhere({ method: "POST", url: "data:text/plain,x", resourceType: "fetch" })).toBe(true);
+  });
+
+  test("--block: a part of a URL is never planned, wins over sign-in steps and --allow-read, and is listed redacted (#126)", () => {
+    const site = "https://www.example.dk";
+    const r = new CaptureRecorder({ origin: site, allowRead: ["/api/track"], block: ["/api/", "?format=", ".json"] });
+    const never: RequestInfo[] = [
+      req({ url: `${site}/api/customers/12345678` }),
+      req({ url: `${site}/side?format=rss`, resourceType: "document" }),
+      req({ url: `${site}/side.json` }),
+      // --allow-read names it, and a grant_type form is a sign-in step: --block still wins.
+      req({ url: `${site}/api/track`, method: "POST" }),
+      req({ url: `${site}/api/token`, method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, postData: Buffer.from("grant_type=password") }),
+    ];
+    for (const c of never) expect({ c: `${c.method} ${c.url}`, plan: r.plan(c) }).toEqual({ c: `${c.method} ${c.url}`, plan: null });
+    expect(r.plan(req({ url: `${site}/apiary` }))).not.toBeNull();
+    expect(r.blocks({ method: "POST", url: "https://cdn.other.net/api/collect" })).toBe(true);
+    expect(r.blocks({ method: "GET", url: `${site}/apiary` })).toBe(false);
+    expect(r.blockedRedirect({ method: "GET", url: `${site}/api/after` })).toBe(true);
+    expect(r.blockedRedirects).toEqual(["GET www.example.dk/api/after"]);
+    expect(r.blocks({ method: "GET", url: `${site}/api/customers/12345678?email=a@b.dk` })).toBe(true);
+    expect(r.blockedRequests).toEqual(["GET www.example.dk/api/customers/:id", "POST cdn.other.net/api/collect"]);
+    expect(JSON.stringify([r.blockedRequests, r.blockedRedirects])).not.toMatch(/12345678|a@b\.dk/);
+
+    expect(blockedBy(`${site}/api/x`, ["/api/"])).toBe("/api/");
+    expect(blockedBy("http://127.0.0.1:3000/api/x", ["127.0.0.1:3000/api/"])).toBe("127.0.0.1:3000/api/");
+    expect(blockedBy("http://127.0.0.1:3000/api/x", ["127.0.0.1/api/"])).toBe("127.0.0.1/api/");
+    expect(blockedBy("data:text/plain,/api/", ["/api/"])).toBeUndefined();
+    // A `$` inside a query is a URL character (OData).
+    expect(blockedBy("https://x.dk/odata?$format=json", ["?$format="])).toBe("?$format=");
   });
 
   test("an OAuth token request (a POST whose body has grant_type) is a sign-in step on any host (#85)", () => {

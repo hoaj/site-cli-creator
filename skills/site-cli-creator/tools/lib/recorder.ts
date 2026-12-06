@@ -135,6 +135,19 @@ function httpHost(url: string): string | null {
   }
 }
 
+/** The --block part `url` contains: host (with and without its port), path and query as sent, no scheme; http(s) only. */
+export function blockedBy(url: string, block: readonly string[]): string | undefined {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return undefined;
+  }
+  if (u.protocol !== "http:" && u.protocol !== "https:") return undefined;
+  const where = [u.hostname, u.host].map((h) => `${h}${u.pathname}${u.search}`);
+  return block.find((p) => where.some((w) => w.includes(p)));
+}
+
 type RecorderOptions = {
   origin: string;
   /** Login hosts named in site.ts or with --login-host: their requests are sign-in steps. */
@@ -145,6 +158,8 @@ type RecorderOptions = {
   writeOp?: string;
   /** --allow-read: requests the maintainer declares as reads (a GraphQL operationName, or a part of `host/path`). */
   allowRead?: string[];
+  /** --block: parts of a URL the Capture never requests, on any host. */
+  block?: string[];
 };
 
 export class CaptureRecorder {
@@ -154,6 +169,7 @@ export class CaptureRecorder {
   private readonly allowWrite: boolean;
   private readonly writeOp?: string;
   private readonly allowRead: string[];
+  private readonly block: string[];
   private writeUsed = false;
   /** The user clicked, typed or submitted in the current page since it loaded. */
   private gesture = false;
@@ -169,6 +185,10 @@ export class CaptureRecorder {
   private written: OperationShape[] = [];
   /** Writes aborted on hosts outside the recorded scope: method, host and path, each path redacted so far. */
   private readonly blocked: [method: string, host: string, path: string][] = [];
+  /** Requests --block named, aborted before any other rule: method, host and path, each path redacted so far. */
+  private readonly blockHits: [method: string, host: string, path: string][] = [];
+  /** Redirect hops into a --block URL, which reached the site: as blockHits. */
+  private readonly redirectHits: [method: string, host: string, path: string][] = [];
   /**
    * Hosts other than the origin's that sign-in steps went to (host names only): what site.ts
    * `login.hosts` must list. A sign-in step there, or a page on a host named like a sign-in host.
@@ -182,6 +202,7 @@ export class CaptureRecorder {
     this.allowWrite = opts.allowWrite ?? false;
     this.writeOp = opts.writeOp?.trim() || undefined;
     this.allowRead = (opts.allowRead ?? []).map((p) => p.trim()).filter(Boolean);
+    this.block = opts.block ?? [];
   }
 
   /** Named in site.ts or with --login-host, or a well-known sign-in provider's host. */
@@ -252,7 +273,7 @@ export class CaptureRecorder {
 
   /** Splits a request into the Operations it carries, or null when it is out of scope. */
   plan(req: RequestInfo): Planned | null {
-    if (!this.inScope(req.url)) return null;
+    if (!this.inScope(req.url) || blockedBy(req.url, this.block)) return null;
     const method = req.method.toUpperCase();
     if (!RECORDED_RESOURCE_TYPES.has(req.resourceType) && READ_METHODS.has(method)) return null;
     const url = new URL(req.url);
@@ -397,6 +418,23 @@ export class CaptureRecorder {
     return false;
   }
 
+  /** Whether --block names the request; capture.ts aborts it before any other rule. Listed in blockedRequests. */
+  blocks(req: Pick<RequestInfo, "method" | "url">): boolean {
+    return this.noteBlock(this.blockHits, req);
+  }
+
+  /** Whether a redirect hop, which Chrome follows before any route sees it, reached a --block URL. Listed in blockedRedirects. */
+  blockedRedirect(req: Pick<RequestInfo, "method" | "url">): boolean {
+    return this.noteBlock(this.redirectHits, req);
+  }
+
+  private noteBlock(hits: [string, string, string][], req: Pick<RequestInfo, "method" | "url">): boolean {
+    if (!blockedBy(req.url, this.block)) return false;
+    const u = new URL(req.url);
+    hits.push([req.method.toUpperCase(), u.hostname, redactPath(u.pathname)]);
+    return true;
+  }
+
   /**
    * Read Tasks abort every write that is not a sign-in step or named by --allow-read. With
    * --write, one write goes through for real: the one --write-op names, or else the first that
@@ -526,7 +564,21 @@ export class CaptureRecorder {
 
   /** Writes aborted on hosts outside the recorded scope (`METHOD host/path`, path redacted), sorted. */
   get blockedElsewhere(): string[] {
-    return [...new Set(this.blocked.map(([method, host, path]) => `${method} ${host}${this.redactValues(path)}`))].sort();
+    return this.listed(this.blocked);
+  }
+
+  /** Requests --block aborted (`METHOD host/path`, path redacted), sorted. */
+  get blockedRequests(): string[] {
+    return this.listed(this.blockHits);
+  }
+
+  /** Redirect hops that reached a --block URL (`METHOD host/path`, path redacted), sorted. */
+  get blockedRedirects(): string[] {
+    return this.listed(this.redirectHits);
+  }
+
+  private listed(hits: [string, string, string][]): string[] {
+    return [...new Set(hits.map(([method, host, path]) => `${method} ${host}${this.redactValues(path)}`))].sort();
   }
 
   /** Operations in the order the frontend first called them, with value-like path segments redacted. */

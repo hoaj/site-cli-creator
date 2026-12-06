@@ -12,7 +12,7 @@ Done when every chosen Task has its own `captures/<slug>/` and its card is accep
 bun <gen>/tools/capture.ts --skill-dir <skill> --explore --url <start page>
 ```
 
-It takes the read Task's flags (`--origin`, `--login-host`, `--allow-read`, `--script`, `--profile`, `--headless`) but no `--task`, `--write` or `--write-op`, and it stops and runs in the background as in [add-task.md](add-task.md) step 2. Tell the user, before Chrome opens:
+It takes the read Task's flags (`--origin`, `--login-host`, `--allow-read`, `--block`, `--script`, `--profile`, `--headless`) but no `--task`, `--write` or `--write-op`, and it stops and runs in the background as in [add-task.md](add-task.md) step 2. Tell the user, before Chrome opens:
 
 - sign in if asked;
 - open every page an agent should be able to read, and for a list, one of its detail pages too (one bill, one order);

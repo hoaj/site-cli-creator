@@ -16,6 +16,8 @@ const CUSTOMER_ID = "99812345";
 let server: Server<unknown>;
 let work: string;
 let writesReceived: string[] = [];
+/** Requests to /api/ and *.json paths that reached the site: a --block Capture must send none (#126). */
+let blockedReceived: string[] = [];
 
 const PAGE = `<!doctype html><html><body>
 <button id="rest-write">save</button><button id="gql-write">note</button>
@@ -192,6 +194,28 @@ const FORBIDDEN_THEN_DATA_PAGE = `<!doctype html><html><body><h1>No access here<
 fetch("/api/customers/${CUSTOMER_ID}/profile").then((r) => r.json()).then(() => (window.loaded = true));
 </script></body></html>`;
 
+// A page whose own scripts call URLs a robots.txt rules out while its first load runs (#126): a read, an
+// --allow-read POST, a sign-in step (grant_type), a .json format variant and a redirect into /api/. Its
+// Speculation Rules (as WordPress and Shopify ship) have Chrome itself prefetch and prerender two more.
+const GUARDED_PAGE = `<!doctype html><html><body><script type="speculationrules">
+{"prefetch": [{"source": "list", "urls": ["/api/spec-prefetch"], "eagerness": "immediate"}],
+ "prerender": [{"source": "list", "urls": ["/api/spec-prerender"], "eagerness": "immediate"}]}
+</script><script>
+async function load() {
+  await Promise.allSettled([
+    fetch("/api/data"),
+    fetch("/api/track", { method: "POST", keepalive: true, body: "{}" }),
+    fetch("/api/token", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: "grant_type=password" }),
+    fetch("/guarded.json"),
+    fetch("/hop"),
+  ]);
+  await fetch("/data/profile").then((r) => r.json());
+  await new Promise((r) => setTimeout(r, 1000)); // time for Chrome to preload
+  window.loaded = true;
+}
+load();
+</script></body></html>`;
+
 function json(body: unknown, init: ResponseInit = {}) {
   return new Response(JSON.stringify(body), {
     ...init,
@@ -238,7 +262,11 @@ beforeAll(() => {
     hostname: "127.0.0.1",
     async fetch(req) {
       const url = new URL(req.url);
+      if (url.pathname.startsWith("/api/") || url.pathname.endsWith(".json")) blockedReceived.push(`${req.method} ${url.pathname}`);
       if (url.pathname === "/") return new Response(PAGE, { headers: { "content-type": "text/html" } });
+      if (url.pathname === "/guarded") return new Response(GUARDED_PAGE, { headers: { "content-type": "text/html" } });
+      if (url.pathname === "/hop") return Response.redirect(`http://127.0.0.1:${server.port}/api/after-redirect`, 302);
+      if (url.pathname === "/data/profile") return json({ ok: true });
       if (url.pathname === "/signed-in") return new Response(SIGNED_IN_PAGE, { headers: { "content-type": "text/html" } });
       if (url.pathname === "/popup") return new Response(POPUP_PAGE.replace("PORT", String(server.port)), { headers: { "content-type": "text/html" } });
       if (url.pathname === "/sso" && url.hostname === "127.0.0.1") return Response.redirect(`http://localhost:${server.port}/u/login`, 302);
@@ -828,6 +856,22 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
     expect(wallHint(r)).toBeUndefined();
   }, 120_000);
 
+  test("--block: requests the page makes while its first load runs never reach the site, over sign-in steps, --allow-read and Speculation Rules, and are listed in blockedRequests; a redirect into one is named (#126)", async () => {
+    blockedReceived = [];
+    const r = await capture(join(work, "guard-skill"), ["--script", join(work, "loaded.ts"), "--block", "/api/", "--block", ".json", "--allow-read", "/api/track"], "/guarded");
+    expect(r.code).toBe(0);
+    // Only the redirect hop, which Chrome follows before any route sees it, reached the site.
+    expect(blockedReceived).toEqual(["GET /api/after-redirect"]);
+    expect(r.out.blockedRequests).toEqual(["GET 127.0.0.1/api/data", "GET 127.0.0.1/guarded.json", "POST 127.0.0.1/api/token", "POST 127.0.0.1/api/track"]);
+    const ops: { operation: string; loginFlow?: boolean }[] = r.out.operations;
+    expect(ops.filter((o) => /\/api\/|\.json/.test(o.operation) || o.loginFlow)).toEqual([]);
+    expect(ops.map((o) => o.operation)).toEqual(expect.arrayContaining(["GET /guarded", "GET /hop", "GET /data/profile"]));
+    expect(r.out.hints).toEqual(expect.arrayContaining([expect.stringMatching(/a redirect reached a --block URL.*GET 127\.0\.0\.1\/api\/after-redirect/i)]));
+    expect(JSON.parse(readFileSync(join(r.dir, "index.json"), "utf8"))).not.toHaveProperty("block");
+    expect(r.stderr).toContain("aborted --block request");
+    expect(r.stderr).toContain("a redirect reached a --block URL");
+  }, 120_000);
+
   test("nothing recorded: an error, and the previous Capture is left alone", async () => {
     const skill = join(work, "empty-skill");
     const dir = join(skill, "captures", "profile-show");
@@ -867,10 +911,21 @@ describe("capture.ts flags", () => {
     // Ten bun start-ups in a row: only slow (5 s default timeout under --parallel=3 on a runner), nothing shared.
   }, 30_000);
 
+  test("--block: bad parts are a JSON error before Chrome starts (#126)", () => {
+    const run = (args: string[]) => runTool(CAPTURE, ["--skill-dir", work, "--task", "x", ...args]).out.error.message as string;
+    expect(run(["--url", "https://a.example/api/x", "--block", "/api/"])).toContain("--url matches --block /api/");
+    expect(run(["--url", "https://a.example", "--block", " "])).toContain("--block needs a part of a URL");
+    expect(run(["--url", "https://a.example/api/x", "--block", "https://a.example/api/"])).toContain("--url matches --block");
+    const star = run(["--url", "https://a.example", "--block", "/*?format="]);
+    expect(star).toContain("robots.txt pattern");
+    expect(star).toContain("?format=");
+    expect(run(["--url", "https://a.example", "--block", "/*.json$"])).toContain("robots.txt pattern");
+  }, 30_000);
+
   test("--help documents every flag and the --script contract, exit 0", () => {
     const { code, out } = runTool(CAPTURE, ["--help"]);
     expect(code).toBe(0);
-    expect(Object.keys(out.flags)).toEqual(["--skill-dir", "--task", "--explore", "--url", "--write", "--write-op", "--allow-read", "--script", "--profile", "--headless", "--origin", "--login-host"]);
+    expect(Object.keys(out.flags)).toEqual(["--skill-dir", "--task", "--explore", "--url", "--write", "--write-op", "--allow-read", "--block", "--script", "--profile", "--headless", "--origin", "--login-host"]);
     expect(out.notes.join(" ")).toContain("export default async (page)");
   });
 });

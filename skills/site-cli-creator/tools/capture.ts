@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 // bun tools/capture.ts --skill-dir <dir> --task <slug> | --explore --url <start> [--write] [--write-op <op>]
-//   [--allow-read <op>]... [--script <file.ts>] [--profile <dir>] [--headless] [--origin <url>] [--login-host <host>]...
+//   [--allow-read <op>]... [--block <part>]... [--script <file.ts>] [--profile <dir>] [--headless] [--origin <url>] [--login-host <host>]...
 // The Capture tool (SPEC §3 step 2): drives Chrome while the user performs one
 // Task and writes shapes only to <skill>/captures/<task>/. Raw traffic stays in
 // memory and is never written anywhere. A read Task aborts every write on every
@@ -15,22 +15,22 @@ import { pathToFileURL } from "node:url";
 import type { BrowserContext, Page, Request } from "playwright-core";
 import { parseFlags, requireKebab } from "./lib/args";
 import { captureHints } from "./lib/capture-hints";
-import { writeJson } from "./lib/manifests";
+import { readJson, writeJson } from "./lib/manifests";
 import { slugHint } from "./lib/linked-slugs";
 import { EXPLORE, markers, shapeFileNames, type CaptureEntry } from "./lib/operation-shape";
 import { fail, firstLine, progress, runTool } from "./lib/output";
 import { toolCommand } from "./lib/paths";
-import { CaptureRecorder, type Planned } from "./lib/recorder";
+import { blockedBy, CaptureRecorder, type Planned } from "./lib/recorder";
 import { LoadLog, pageAnswer, refusedPage, type PageAnswer } from "./lib/refused-page";
 import { parseHttpUrl, parseOrigin } from "./lib/scaffold";
 import { redactPath } from "./lib/shape";
 import { loginHostName } from "../starter/skill/cli/src/runtime/site";
 
 const USAGE =
-  "bun tools/capture.ts --skill-dir <dir> --task <slug> | --explore --url <start> [--write] [--write-op <op>] [--allow-read <op>] [--script <file.ts>] [--profile <dir>] [--headless] [--origin <url>] [--login-host <host>]";
+  "bun tools/capture.ts --skill-dir <dir> --task <slug> | --explore --url <start> [--write] [--write-op <op>] [--allow-read <op>] [--block <part>] [--script <file.ts>] [--profile <dir>] [--headless] [--origin <url>] [--login-host <host>]";
 
 const NOTES = [
-  "--script <file.ts> must `export default async (page) => { ... }` (page is a Playwright Page). The tool has already opened --url (and followed its redirects, to a login host too) when the function is called; the Capture stops when it resolves. Drive the page with real input (page.click, page.fill, page.press, locators), not element.click() inside page.evaluate: --write counts only real clicks, key presses and submits.",
+  "--script <file.ts> must `export default async (page) => { ... }` (page is a Playwright Page). The tool has already opened --url (and followed its redirects, to a login host too) when the function is called; the Capture stops when it resolves. Drive the page with real input (page.click, page.fill, page.press, locators), not element.click() inside page.evaluate: --write counts only real clicks, key presses and submits. A guard the page needs from its first load on (URLs it must never request) is --block, not a page.route in the script.",
   "Without --script, Chrome opens headed: the user performs the Task, then closes the Task window or presses Enter in the terminal. The Capture ends when no window on the site is left open (windows on other sites, such as a shop the page opened, close with it); a tab the site opened on its own hosts keeps it going. SIGINT or SIGTERM (kill -INT <pid>; stderr prints the pid) is a clean stop that still writes the Capture: use it to end a Capture you run in the background.",
   "--explore records no Task: the user walks through every page worth a command (submitting a form only to show a write; every write is aborted), and the Capture goes to <skill-dir>/captures/explore/ with the Operations each page called (pages). split-capture.ts then copies each chosen read Task's Operations into its own captures/<task>/.",
   "Hosts are host names without scheme or port (login.example.com).",
@@ -92,6 +92,11 @@ async function launch(profile: string, headless: boolean): Promise<BrowserContex
   // Loaded only here: --help and a bad flag need no Playwright.
   const { chromium } = await import("playwright-core");
   mkdirSync(profile, { recursive: true, mode: 0o700 });
+  // Preloading off (#126): Chrome makes Speculation Rules prefetches and prerenders itself, where no route can
+  // abort them (--block, a read Task's writes), so the profile's "Preload pages" setting is "no preloading".
+  const prefsFile = join(profile, "Default", "Preferences");
+  const prefs = existsSync(prefsFile) ? readJson<{ net?: Record<string, unknown> }>(prefsFile) : {};
+  writeJson(prefsFile, { ...prefs, net: { ...prefs.net, network_prediction_options: 2 } });
   const executablePath = process.env.SITE_CLI_CHROME;
   try {
     return await chromium.launchPersistentContext(profile, {
@@ -228,6 +233,7 @@ type Options = {
   write: boolean;
   writeOp?: string;
   allowRead: string[];
+  block: string[];
   profile: string;
   headless: boolean;
 };
@@ -253,6 +259,11 @@ async function parseOptions(argv: string[]): Promise<Options> {
         multiple: true,
         help: "a non-GET request that only reads (a POST search, a persisted GraphQL query), as a GraphQL operationName or a part of host/path: it goes through instead of being aborted",
       },
+      block: {
+        type: "string",
+        multiple: true,
+        help: "a part of a URL the Capture never requests (host/path?query, no scheme: /api/, .json, ?format=), on any host and from the first page load on: aborted before any other rule, not recorded, listed in blockedRequests (robots.txt Disallow rules, without * or $)",
+      },
       script: { type: "string", help: "a module that drives the page instead of a person (see notes)" },
       profile: { type: "string", help: "Chrome profile dir (default ~/.site-cli-creator/profile/)" },
       headless: { type: "boolean", help: "no visible window; only useful with --script" },
@@ -272,6 +283,12 @@ async function parseOptions(argv: string[]): Promise<Options> {
   const task = explore ? EXPLORE : requireKebab("task", values.task as string);
   if (!explore && task === EXPLORE) fail(`the slug "${EXPLORE}" is reserved for --explore: name the Task (subscription-show)`);
   const startUrl = parseHttpUrl(values.url, "url").href;
+  const block = values.block.map((p) => p.trim().replace(/^https?:\/\//, ""));
+  if (block.some((p) => !p)) fail("--block needs a part of a URL (/api/, .json, ?format=)");
+  const pattern = block.find((p) => p.includes("*") || p.endsWith("$"));
+  if (pattern) fail(`--block ${pattern} is a robots.txt pattern, not a part of a URL: drop the * and a trailing $ (for /*?format= pass ?format=, for /*.json$ pass .json)`);
+  const hit = blockedBy(startUrl, block);
+  if (hit) fail(`--url matches --block ${hit}: the Capture could never open its start page`);
   const script = values.script ? await loadScript(values.script) : undefined;
 
   const site = await siteHints(skillDir);
@@ -289,6 +306,7 @@ async function parseOptions(argv: string[]): Promise<Options> {
     write: values.write,
     writeOp: values["write-op"],
     allowRead: values["allow-read"],
+    block,
     profile: resolve(values.profile ?? join(homedir(), ".site-cli-creator", "profile")),
     headless: values.headless,
   };
@@ -388,6 +406,9 @@ async function attachRecorder(context: BrowserContext, recorder: CaptureRecorder
     }
   });
   context.on("request", (req) => {
+    if (req.redirectedFrom() && recorder.blockedRedirect({ method: req.method(), url: req.url() })) {
+      progress(`a redirect reached a --block URL, which Chrome follows before the tool can abort it: ${req.method()} ${new URL(req.url()).hostname}`);
+    }
     // Here, not in the route handler: a page load that follows a redirect (a site handing sign-in to its
     // login host) never reaches the route handler, and a write aborted there later is a sign-in suspect.
     if (isPageLoad(req)) recorder.notePageHost(req.url());
@@ -415,7 +436,11 @@ async function attachRecorder(context: BrowserContext, recorder: CaptureRecorder
     const plan = planOf(req);
     let abort = false;
     const elsewhere = { method: req.method(), url: req.url(), resourceType: req.resourceType(), headers: req.headers(), postData: req.postDataBuffer() };
-    if (!plan && !recorder.allowElsewhere(elsewhere)) {
+    const blocked = recorder.blocks(elsewhere);
+    if (blocked) {
+      progress(`aborted --block request: ${req.method()} ${new URL(req.url()).hostname} (not recorded)`);
+      abort = true;
+    } else if (!plan && !recorder.allowElsewhere(elsewhere)) {
       progress(`aborted write outside the recorded hosts: ${req.method()} ${new URL(req.url()).hostname} (not recorded)`);
       abort = true;
     } else if (plan && recorder.shouldAbort(plan)) {
@@ -434,7 +459,7 @@ async function attachRecorder(context: BrowserContext, recorder: CaptureRecorder
       progress(`${what}: ${plan.calls.map((c) => c.shape.operation).join(", ")}`);
     }
     // A sign-in that stalls on an aborted write retries until the user gives up: name the flag now, not only in the final JSON.
-    const suspect = abort ? recorder.signInSuspect(req.url()) : undefined;
+    const suspect = abort && !blocked ? recorder.signInSuspect(req.url()) : undefined;
     if (suspect && !suspects.has(suspect)) {
       suspects.add(suspect);
       progress(
@@ -523,7 +548,7 @@ async function drive(page: Page, stop: Stop, { startUrl, script, explore }: Opti
 await runTool(async () => {
   const options = await parseOptions(process.argv.slice(2));
   const { skillDir, explore, task, startUrl, origin, loginHosts } = options;
-  const recorder = new CaptureRecorder({ origin, loginHosts, allowWrite: options.write, writeOp: options.writeOp, allowRead: options.allowRead });
+  const recorder = new CaptureRecorder({ origin, loginHosts, allowWrite: options.write, writeOp: options.writeOp, allowRead: options.allowRead, block: options.block });
   const context = await launch(options.profile, options.headless);
   const recording = await attachRecorder(context, recorder);
   const page = context.pages()[0] ?? (await context.newPage());
@@ -590,7 +615,7 @@ await runTool(async () => {
   writeJson(join(dir, "index.json"), index);
 
   if (scriptError) fail(`--script failed: ${firstLine(scriptError.message)} (shapes so far written to ${dir}).${suspectNote}${refusedNote}`);
-  const { blockedElsewhere } = recorder;
+  const { blockedRequests, blockedElsewhere } = recorder;
   const hints = captureHints({
     refused,
     write: options.write,
@@ -602,6 +627,7 @@ await runTool(async () => {
     signInHosts,
     suspects,
     blockedElsewhere,
+    blockedRedirects: recorder.blockedRedirects,
     explore,
   });
   return {
@@ -614,6 +640,7 @@ await runTool(async () => {
     operations: index.operations.map(({ kind: _kind, method: _method, host: _host, path: _path, seen: _seen, pages: _pages, ...op }) => op),
     ...(pages ? { pages } : {}),
     ...(signInHosts.length ? { loginHosts: signInHosts } : {}),
+    ...(blockedRequests.length ? { blockedRequests } : {}),
     ...(blockedElsewhere.length ? { blockedElsewhere } : {}),
     ...(hints.length ? { hints } : {}),
     ...(explore ? { next: `${toolCommand("split-capture")} --skill-dir ${skillDir} --task <slug> --op <operation>` } : {}),

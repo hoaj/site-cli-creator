@@ -18,6 +18,8 @@ export type CaptureFacts = {
   /** Hosts a write was aborted on that may be sign-in hosts, sorted. */
   suspects: string[];
   blockedElsewhere: string[];
+  /** Redirect hops that reached a --block URL (Chrome follows them before a route can abort). */
+  blockedRedirects: string[];
   explore: boolean;
 };
 
@@ -63,6 +65,11 @@ export function captureHints(c: CaptureFacts): string[] {
   }
   if (c.blockedElsewhere.length > 0) {
     hints.push("Writes to hosts outside the recorded scope were aborted (blockedElsewhere). A sign-in host among them: add --login-host <host>. The site's own API: pass --origin <url>.");
+  }
+  if (c.blockedRedirects.length > 0) {
+    hints.push(
+      `A redirect reached a --block URL (${c.blockedRedirects.join(", ")}): Chrome follows a redirect before the tool can abort it, so the site got that request. If it must never, capture from a page whose calls do not redirect there.`,
+    );
   }
   if (c.explore) {
     hints.push(
