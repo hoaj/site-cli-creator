@@ -184,6 +184,14 @@ const server = Bun.serve({
       return page(`
         document.getElementById("save").onclick = () => fetch("/hop-place").catch(() => {})
           .then(() => fetch("/api/orders/5", { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "New" }) })).catch(() => {});`);
+    // A public page whose data call is redirected to the site's sign-in page, so its Save never appears (#217, review).
+    if (url.pathname === "/walled-data")
+      return page(`
+        const save = document.getElementById("save");
+        save.hidden = true;
+        fetch("/walled-api").then((r) => r.json()).then(() => { save.hidden = false; }).catch(() => {});
+        save.onclick = () => fetch("/api/orders/5", { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "New" }) }).catch(() => {});`);
+    if (url.pathname === "/walled-api") return Response.redirect(`${url.origin}/login`, 302);
     if (url.pathname === "/graphql") {
       if (req.method === "POST") graphqlReceived.push((await req.clone().json().catch(() => ({}))).operationName ?? "?");
       return Response.json({ data: { ok: true } });
@@ -398,6 +406,28 @@ describe.skipIf(skip)("Chrome", () => {
     });
     expect(((await chromeWriteChecker(wall({ paths: ["/login"] }), env)([through], [])).get("PATCH /api/orders/:orderId") as DriftEntry).fingerprint).toContain(":trigger:");
   }, 90_000);
+
+  test("check --writes on auth none: a signInWall path is read on the page's own origin, as pageRequest reads it, when the CLI's origin is an API on another host (#217, review)", async () => {
+    const env = { SITE_CLI_HOME: home.dir };
+    const op = rename(async (p) => {
+      await p.goto(`${server.url.origin}/expired`);
+      await p.click("#save", { timeout: 500 });
+    });
+    const err = await chromeWriteChecker(makeSite({ origin: apiHost.url.origin, signInWall: { paths: ["/login"] } }), env)([op], []).catch((e) => e);
+    expect([err instanceof Failure, err?.kind, err?.details?.blocked]).toEqual([true, "network", SIGN_IN_WALL]);
+  }, 60_000);
+
+  test("check --writes on auth none: a trigger whose page's data call is redirected to a signInWall path is blocked sign-in-wall, not trigger Drift (#217, review)", async () => {
+    const env = { SITE_CLI_HOME: home.dir };
+    const op = rename(async (p) => {
+      await p.goto("/walled-data");
+      await p.click("#save", { timeout: 1_000 });
+    });
+    const err = await chromeWriteChecker(makeSite({ origin: server.url.origin, signInWall: { paths: ["/login"] } }), env)([op], []).catch((e) => e);
+    expect([err instanceof Failure, err?.kind, err?.details?.blocked]).toEqual([true, "network", SIGN_IN_WALL]);
+    // Without signInWall it is trigger Drift.
+    expect(((await chromeWriteChecker(makeSite({ origin: server.url.origin }), env)([op], [])).get(op.name) as DriftEntry).diff[0]!.code).toBe("TimeoutError");
+  }, 60_000);
 
   test("check --writes intercepts the write, compares its shape and aborts every write", async () => {
     received.length = 0;

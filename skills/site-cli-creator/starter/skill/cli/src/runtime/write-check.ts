@@ -289,7 +289,8 @@ const ACTION_TIMEOUT_MS = 15_000;
  * them, so a sign-in carried over from a Capture needs no second sign-in and nothing is written.
  * On the CLI's own profile a page's refresh grant to login.refresh.from is aborted (SPEC §7, #100):
  * its refresh token is the one the CLI renews with. A trigger whose page ends on site.signInWall (auth
- * "none") without sending the write is network with `blocked: "sign-in-wall"` (SPEC §10, #217), not Drift. A redirect
+ * "none"; a path on the page's own origin, or its selector), or whose page's own call was redirected to one of its
+ * paths, without sending the write is network with `blocked: "sign-in-wall"` (SPEC §10, #217), not Drift. A redirect
  * hop site.never forbids is aborted too (refuseRedirects), and warned about as the route's refusals are.
  */
 export function chromeWriteChecker(site: Site, env = process.env, fromProfile?: string): WriteChecker {
@@ -333,6 +334,8 @@ async function checkOne(
   let onLoginPath = false;
   /** Whether the top frame is on a site.signInWall path now (auth "none"); as onLoginPath, a later navigation off it clears this. */
   let onWallPath = false;
+  /** Whether a request of the page (no page load) was redirected to a site.signInWall path: the page's data call was walled (auth "none"). */
+  let callWalled = false;
   /** Labels of the site.never rules this trigger's requests broke, each reported once. */
   const forbidden = new Map<string, string>();
   const handler = async (route: Route) => {
@@ -363,7 +366,14 @@ async function checkOne(
     const at = signedOutUrl(site, frame.url(), origin);
     if (at === "host") signedOut = true;
     onLoginPath = at === "path";
-    onWallPath = isSignInWall(site, frame.url(), origin);
+    // On the page's own origin, as pageRequest reads it: the CLI's origin may be an API on another host.
+    onWallPath = URL.canParse(frame.url()) && isSignInWall(site, frame.url(), new URL(frame.url()).origin);
+  });
+  // The page itself is not walled, but its data call is redirected to the wall (on the CLI's origin or the page's), so
+  // the page's script fails and the trigger finds nothing to click.
+  page.on("request", (r) => {
+    if (r.isNavigationRequest() || !r.redirectedFrom()) return;
+    if ([origin, page.url()].some((o) => URL.canParse(o) && isSignInWall(site, r.url(), new URL(o).origin))) callWalled = true;
   });
   let triggerError: unknown;
   try {
@@ -379,7 +389,7 @@ async function checkOne(
   }
   // site.signInWall.selector: the wall served in place, as a read's 2xx HTML answer shows it (Client.shows).
   const wallSelector = signInWallSelector(site);
-  const walled = !captured && (onWallPath || (wallSelector !== undefined && (await mountsForm(() => page.content(), wallSelector))));
+  const walled = !captured && (onWallPath || callWalled || (wallSelector !== undefined && (await mountsForm(() => page.content(), wallSelector))));
   await page.close().catch(() => {});
   await context.unroute("**/*", handler);
   for (const [label, why] of forbidden) {
