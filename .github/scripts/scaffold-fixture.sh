@@ -10,6 +10,7 @@ set -euo pipefail
 
 plugin="${1:?usage: scaffold-fixture.sh <plugin-dir> [fixture]}"
 only="${2:-}"
+if [[ -n "$only" && "$only" != fixture ]]; then echo "usage: scaffold-fixture.sh <plugin-dir> [fixture]" >&2; exit 2; fi
 skill_dir="${SKILL_DIR:?SKILL_DIR must name the generator skill folder}"
 workspace="${GITHUB_WORKSPACE:-$PWD}"
 
