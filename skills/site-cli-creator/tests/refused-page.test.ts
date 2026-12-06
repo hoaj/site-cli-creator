@@ -241,13 +241,19 @@ describe("LoadLog's data calls: denied and lostData (#221, review)", () => {
 
 describe("deniedCalls (#221)", () => {
   test("names the statuses, says the shapes hold only errors unless an earlier Capture was kept, and points to fix.md 2a", () => {
-    const written = deniedCalls([401, 403], true, false);
+    const written = deniedCalls([401, 403], true, "written");
     expect(written).toStartWith("The site answered every data call of this Capture with 401 or 403 (sign-in steps aside), so the shapes hold only its error answers");
     expect(written).toContain("sign in in a window (capture again without --headless)");
     expect(written).toEndWith("the site fails for its own page too: nothing in the plugin is wrong, so check again later (reference/fix.md#2a-drift).");
-    const kept = deniedCalls([401], false, true);
-    expect(kept).toStartWith("If this Chrome was signed out, sign in in its window and capture again.");
-    expect(kept).toContain("the CLI gets the same 401 (an auth Drift)");
+    const named = deniedCalls([401], false, "named");
+    expect(named).toStartWith("If this Chrome was signed out, sign in in its window and capture again.");
+    expect(named).toContain("the CLI gets the same 401 (an auth Drift)");
+  });
+
+  test("an earlier Capture kept for another reason (a failed --script) whose error has not named the statuses: it still says the data calls answered them, not that shapes were written (#221, review)", () => {
+    const kept = deniedCalls([401, 403], false, "kept");
+    expect(kept).toStartWith("The site answered every data call of this Capture with 401 or 403 (sign-in steps aside). If this Chrome was signed out");
+    expect(kept).not.toContain("the shapes hold");
   });
 });
 

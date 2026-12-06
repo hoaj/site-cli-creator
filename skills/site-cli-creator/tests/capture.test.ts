@@ -1064,7 +1064,10 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
     expect(readFileSync(join(dir, "GET-api-denied-profile.shape.json"), "utf8")).toBe(shape);
     expect(readFileSync(join(dir, "index.json"), "utf8")).toBe('{"task":"profile-show","earlier":true}\n');
     const message: string = over.out.error.message;
-    expect(message).toContain(`the earlier Capture in ${dir} was kept as it was: GET /api/denied/profile answered with data in it and now answers 401, and no data call of this Capture answered with data`);
+    expect(message).toContain(
+      `the earlier Capture in ${dir} was kept as it was: GET /api/denied/profile answered with data in it and now answers 401, and this Capture's data calls answered only 401 or 403 (sign-in steps aside), so it never replaces an earlier one. If the Task's data is in the page's HTML and you are signed out, sign in and capture again.`,
+    );
+    expect(message).not.toContain("holds only the site's error answers");
     expect(message).toContain("reference/fix.md#2a-drift");
     expect(message).not.toContain("fix.md#2c-a-bot-block");
   }, 120_000);

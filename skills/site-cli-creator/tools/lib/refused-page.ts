@@ -195,13 +195,15 @@ type DataCall = { status: number; operations: string[] };
 
 /**
  * What a Capture says when no data call answered with data and some answered 401 or 403 (#221, LoadLog.denied), with
- * the statuses of every data call. `kept`: an earlier Capture of the Task was kept (LoadLog.lostData), and the error has
- * already said why, so only the next steps follow.
+ * the statuses of every data call. `capture`: `written`, this Capture's shapes were written; `kept`, an earlier Capture of
+ * the Task was kept for another reason (a failed --script), so the statuses are still said; `named`, it was kept because
+ * of them (LoadLog.lostData) and the error has already named them, so only the next steps follow.
  */
-export function deniedCalls(statuses: number[], headless: boolean, kept: boolean): string {
+export function deniedCalls(statuses: number[], headless: boolean, capture: "written" | "kept" | "named"): string {
   const s = statuses.join(" or ");
+  const answered = `The site answered every data call of this Capture with ${s} (sign-in steps aside)`;
   return (
-    (kept ? "" : `The site answered every data call of this Capture with ${s} (sign-in steps aside), so the shapes hold only its error answers, not the Task's data. `) +
+    (capture === "written" ? `${answered}, so the shapes hold only its error answers, not the Task's data. ` : capture === "kept" ? `${answered}. ` : "") +
     `If this Chrome was signed out, sign in ${headless ? "in a window (capture again without --headless)" : "in its window"} and capture again. ` +
     `If it was signed in and the CLI gets the same ${s} (an auth Drift), the site fails for its own page too: nothing in the plugin is wrong, so check again later (reference/fix.md#2a-drift).`
   );
