@@ -516,8 +516,7 @@ export class CaptureRecorder {
   private matchesWriteOp(planned: Planned): boolean {
     const op = this.writeOp!;
     // Also by the name the Capture writes for it (restPath: its host's API version kept, which the plan still names `:id`).
-    const written = (s: OperationShape) => s.kind === "rest" && `${s.method} ${this.restPath(s)}` === op;
-    return planned.calls.some((c) => c.shape.effect === "write" && (c.shape.operation === op || written(c.shape))) || planned.where.some((w) => w.includes(op));
+    return planned.calls.some((c) => c.shape.effect === "write" && (c.shape.operation === op || this.nameOf(c.shape) === op)) || planned.where.some((w) => w.includes(op));
   }
 
   record(planned: Planned, outcome: { response?: ResponseInfo; aborted?: boolean; headers?: Record<string, string> }) {
@@ -632,17 +631,20 @@ export class CaptureRecorder {
     return this.redactValues(path, shape.navigation);
   }
 
+  /** An Operation's name as operations() writes it: a REST one's path as restPath gives it. */
+  private nameOf(s: OperationShape): string {
+    return s.kind === "rest" ? `${s.method} ${this.restPath(s)}` : s.operation;
+  }
+
   /** The name operations() gives the Operation a planned call (`key`) was recorded as; undefined when none was. */
   writtenName(key: string): string | undefined {
     const shape = this.ops.get(key)?.shape;
-    if (!shape) return undefined;
-    return shape.kind === "rest" ? `${shape.method} ${this.restPath(shape)}` : shape.operation;
+    return shape && this.nameOf(shape);
   }
 
   /** The write that went through with --write, named as its Operation is. */
   get wrote(): string | undefined {
-    const names = this.written.map((s) => (s.kind === "rest" ? `${s.method} ${this.restPath(s)}` : s.operation));
-    return names.join(", ") || undefined;
+    return this.written.map((s) => this.nameOf(s)).join(", ") || undefined;
   }
 
   /** Writes aborted on hosts outside the recorded scope (`METHOD host/path`, path redacted), sorted. */
