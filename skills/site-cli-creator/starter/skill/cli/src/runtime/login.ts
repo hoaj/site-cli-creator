@@ -101,7 +101,8 @@ export async function chromeLogin(site: Site, options: LoginOptions): Promise<Si
           .catch(() => {}); // a keep that throws keeps nothing (and `exchanged` stops the old record)
       });
       context.on("request", (req) => {
-        if (!refreshGrant(site, req.method(), req.url(), bodyValue(req.postData() ?? undefined))) return;
+        // The body is parsed only for a request to `from` (refreshGrant's own first test), not for every request of the window.
+        if (!tokenMatches(from, req.url()) || !refreshGrant(site, req.method(), req.url(), bodyValue(req.postData() ?? undefined))) return;
         // A grant site.never aborted never reached the site: it spent nothing (#222).
         if (signInRefuses(site, neverRequest(req))) return;
         exchanged = true; // sent: whatever comes back, the old record may be spent or its family revoked
