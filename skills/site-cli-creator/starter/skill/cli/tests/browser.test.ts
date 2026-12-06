@@ -192,6 +192,15 @@ const server = Bun.serve({
         fetch("/walled-api").then((r) => r.json()).then(() => { save.hidden = false; }).catch(() => {});
         save.onclick = () => fetch("/api/orders/5", { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "New" }) }).catch(() => {});`);
     if (url.pathname === "/walled-api") return Response.redirect(`${url.origin}/login`, 302);
+    // A page whose avatar 302s an anonymous visitor to /login, as a header widget does on every load, and whose Save
+    // the site renamed: the trigger's step waits in vain, whatever the avatar did (#217, review).
+    if (url.pathname === "/avatar-renamed")
+      return page(`
+        const img = document.createElement("img");
+        img.src = "/account/avatar";
+        document.body.append(img);
+        document.getElementById("save").id = "store";`);
+    if (url.pathname === "/account/avatar") return Response.redirect(`${url.origin}/login`, 302);
     if (url.pathname === "/graphql") {
       if (req.method === "POST") graphqlReceived.push((await req.clone().json().catch(() => ({}))).operationName ?? "?");
       return Response.json({ data: { ok: true } });
@@ -417,16 +426,36 @@ describe.skipIf(skip)("Chrome", () => {
     expect([err instanceof Failure, err?.kind, err?.details?.blocked]).toEqual([true, "network", SIGN_IN_WALL]);
   }, 60_000);
 
-  test("check --writes on auth none: a trigger whose page's data call is redirected to a signInWall path is blocked sign-in-wall, not trigger Drift (#217, review)", async () => {
+  /** The read Operation /walled-data loads its Save from: plain check would report it as blocked sign-in-wall. */
+  const walledRead = defineOperation({
+    name: "GET /walled-api",
+    effect: "read",
+    rest: { method: "GET", path: "/walled-api" },
+    variables: z.object({}),
+    response: z.object({ ok: z.boolean() }),
+  });
+
+  test("check --writes on auth none: a trigger whose page's read Operation is redirected to a signInWall path is blocked sign-in-wall, not trigger Drift (#217, review)", async () => {
     const env = { SITE_CLI_HOME: home.dir };
     const op = rename(async (p) => {
       await p.goto("/walled-data");
       await p.click("#save", { timeout: 1_000 });
     });
-    const err = await chromeWriteChecker(makeSite({ origin: server.url.origin, signInWall: { paths: ["/login"] } }), env)([op], []).catch((e) => e);
+    const err = await chromeWriteChecker(makeSite({ origin: server.url.origin, signInWall: { paths: ["/login"] } }), env)([op], [walledRead]).catch((e) => e);
     expect([err instanceof Failure, err?.kind, err?.details?.blocked]).toEqual([true, "network", SIGN_IN_WALL]);
     // Without signInWall it is trigger Drift.
-    expect(((await chromeWriteChecker(makeSite({ origin: server.url.origin }), env)([op], [])).get(op.name) as DriftEntry).diff[0]!.code).toBe("TimeoutError");
+    expect(((await chromeWriteChecker(makeSite({ origin: server.url.origin }), env)([op], [walledRead])).get(op.name) as DriftEntry).diff[0]!.code).toBe("TimeoutError");
+  }, 60_000);
+
+  test("check --writes on auth none: a page request that is none of the skill's Operations redirected to a signInWall path leaves a trigger that fails trigger Drift (#217, review)", async () => {
+    const env = { SITE_CLI_HOME: home.dir };
+    const s = makeSite({ origin: server.url.origin, signInWall: { paths: ["/login"] } });
+    // The avatar 302s to /login on every load; the Save the trigger waits for was renamed: that is the site's change.
+    const op = rename(async (p) => {
+      await p.goto("/avatar-renamed");
+      await p.click("#save", { timeout: 1_000 });
+    });
+    expect(((await chromeWriteChecker(s, env)([op], [walledRead])).get(op.name) as DriftEntry).diff[0]!.code).toBe("TimeoutError");
   }, 60_000);
 
   test("check --writes intercepts the write, compares its shape and aborts every write", async () => {
