@@ -16,7 +16,7 @@ A CLI skill in this plugin hit Drift or a bug, or it lacks a Task the user needs
 | exit 3, `kind: "drift"` | drift | the envelope's `fingerprint` (one per entry in `drifts` for `check`) |
 | exit 1, `kind: "bug"` | bug | the envelope's `fingerprint` (the bug key) |
 | the plugin has no command for what the user asked | feature | none |
-| exit 5 with `blocked`, every time the user tries (the site refuses the CLI as automated traffic) | bug | `<plugin>:<skill>:blocked:<blocked>`, from the envelope's `blocked` (one per skill and protection) |
+| exit 5 with `blocked`, every time the user tries (the site refuses the CLI as automated traffic); for `sign-in-wall`, still after a day | bug | `<plugin>:<skill>:blocked:<blocked>`, from the envelope's `blocked` (one per skill and protection) |
 | the user says "report this" about the plugin | whichever fits | as above |
 
 Exit 2 (input), 4 (session) and 5 (network) without `blocked` never come here: the CLI skill's own table handles them.
