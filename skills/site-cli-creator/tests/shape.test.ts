@@ -1251,8 +1251,13 @@ describe("the data-is-in-the-HTML hint (#102, #221)", () => {
     return r.operations();
   }
 
-  test("a call that answered JSON, at any status, means no hint: a 401 or 403 in an auth Drift is a JSON API too (#221)", () => {
-    for (const status of [200, 401, 403, 500]) expect(captureHints({ ...facts, operations: page(status) }).join("\n"), String(status)).not.toContain(HTML_HINT);
+  test("a call that answered JSON with data means no hint; so does a denied Capture, whose hint says the calls were refused (#221)", () => {
+    expect(captureHints({ ...facts, operations: page(200) }).join("\n")).not.toContain(HTML_HINT);
+    for (const status of [401, 403]) expect(captureHints({ ...facts, denied: "The site answered every data call", operations: page(status) }).join("\n"), String(status)).not.toContain(HTML_HINT);
+  });
+
+  test("a side call's JSON error (a 404 feature flag, a 500, a 401 among other answers) in a Capture that is not denied: the hint still comes (#221, review)", () => {
+    for (const status of [401, 404, 500]) expect(captureHints({ ...facts, operations: page(status) }).join("\n"), String(status)).toContain(HTML_HINT);
   });
 
   test("a page load with text and no JSON call: the hint (#102)", () => {

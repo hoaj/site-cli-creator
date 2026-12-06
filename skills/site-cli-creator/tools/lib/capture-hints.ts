@@ -69,10 +69,10 @@ export function captureHints(c: CaptureFacts): string[] {
     );
   }
   // A site whose data arrives in no JSON call (#102): say where it is instead of leaving only page loads to drop.
-  // A call that answered JSON at any status is a JSON API, also when it failed (a 401 in an auth Drift, #221).
+  // A denied Capture (every data call answered 401 or 403) has its own hint: its calls were refused, the data is not in the HTML (#221).
   const data = c.operations.filter((op) => !op.loginFlow && !op.serverAction && !op.rsc);
-  const plainJson = data.some((op) => !op.html && op.responses.some((r) => r.body.kind === "json"));
-  if (!plainJson && data.some((op) => op.html)) {
+  const plainJson = data.some((op) => !op.html && op.responses.some((r) => r.status >= 200 && r.status < 300 && r.body.kind === "json"));
+  if (!plainJson && !c.denied && data.some((op) => op.html)) {
     hints.push(
       "No call answered plain JSON, and some answered HTML (html: true): the data is in the HTML. Keep the page load or fragment that holds it as an HTML Operation, whose Contract picks values with CSS selectors from the shape file's outline (reference/contracts.md, HTML Operations).",
     );

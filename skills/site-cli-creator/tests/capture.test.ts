@@ -216,6 +216,12 @@ async function load() {
 load();
 </script></body></html>`;
 
+// A public page whose data is in its HTML and whose script asks who is signed in, which nobody is: a 401 JSON answer that
+// is part of the site, every time (#221, review).
+const PUBLIC_ME_PAGE = `<!doctype html><html><body><h1>Opening hours</h1><p>Monday to Friday 9 to 17</p><script>
+fetch("/api/public-me").then(() => (window.loaded = true));
+</script></body></html>`;
+
 // A page whose own scripts call URLs a robots.txt rules out while its first load runs (#126): a read, an
 // --allow-read POST, a sign-in step (grant_type), a .json format variant and a redirect into /api/. Its
 // Speculation Rules (as WordPress and Shopify ship) have Chrome itself prefetch and prerender two more.
@@ -394,6 +400,8 @@ beforeAll(() => {
       if (url.pathname === "/denied") return new Response(DENIED_PAGE, { headers: { "content-type": "text/html" } });
       if (url.pathname === "/api/denied/profile" || url.pathname === "/denied/graphql") return json({ errors: [{ message: "Authentication required.", extensions: { code: "UNAUTHENTICATED" } }] }, { status: 401 });
       if (url.pathname === "/api/denied/bills") return json({ error: "FORBIDDEN" }, { status: 403 });
+      if (url.pathname === "/public-me") return new Response(PUBLIC_ME_PAGE, { headers: { "content-type": "text/html" } });
+      if (url.pathname === "/api/public-me") return json({ error: "Not signed in" }, { status: 401 });
       if (url.pathname === "/shell") return new Response(SHELL_PAGE, { headers: { "content-type": "text/html" } });
       if (url.pathname === "/welcome") return new Response(WELCOME_PAGE, { headers: { "content-type": "text/html" } });
       if (url.pathname === "/forbidden-then-data") return new Response(FORBIDDEN_THEN_DATA_PAGE, { status: 403, headers: { "content-type": "text/html" } });
@@ -1037,6 +1045,17 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
     expect(message).toContain(`the earlier Capture in ${dir} was kept as it was: the site answered every data call with 401 or 403`);
     expect(message).toContain("reference/fix.md");
     expect(message).not.toContain("fix.md#2c-a-bot-block");
+  }, 120_000);
+
+  test("a 401 the earlier Capture of the Task got too (a public page's who-is-signed-in call) is part of the site: the re-capture replaces it, exit 0, with the HTML hint and no denied hint (#221, review)", async () => {
+    const skill = join(work, "public-me-skill");
+    const first = await capture(skill, ["--script", join(work, "loaded.ts")], "/public-me");
+    expect(first.code, JSON.stringify(first.out) + first.stderr).toBe(0);
+    const again = await capture(skill, ["--script", join(work, "loaded.ts")], "/public-me");
+    expect(again.code, JSON.stringify(again.out) + again.stderr).toBe(0);
+    const hints: string = (again.out.hints ?? []).join("\n");
+    expect(hints).toContain("the data is in the HTML");
+    expect(hints).not.toContain("answered every data call");
   }, 120_000);
 
   test("--block: requests the page makes while its first load runs never reach the site, over sign-in steps, --allow-read and Speculation Rules, and are listed in blockedRequests; a redirect into one is named, on stderr once (#126)", async () => {

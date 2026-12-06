@@ -166,6 +166,22 @@ export function refusedPage({ status, blocked, earlierData }: Refusal, headless:
   );
 }
 
+/** What sameDenials reads of an Operation: a shape file's, or the recorder's. */
+export type Answered = { operation: string; loginFlow?: true; responses: { status: number }[] };
+
+/**
+ * Whether the earlier Capture of the Task got the same denials (#221, review): every Operation that answered 401 or 403
+ * now, sign-in steps aside, was in the earlier Capture and never answered with data there (a public page's call that
+ * asks who is signed in). The denial is then part of the site, not of this session. A denied Operation the earlier
+ * Capture lacks, or that answered with data there, is a change: the denial counts.
+ */
+export function sameDenials(earlier: Answered[], now: Answered[]): boolean {
+  const before = new Map<string, boolean>();
+  for (const op of earlier) if (op.responses.length) before.set(op.operation, (before.get(op.operation) ?? false) || op.responses.some((r) => withData(r.status)));
+  const denied = now.filter((op) => !op.loginFlow && op.responses.some((r) => DENIALS.has(r.status)));
+  return denied.length > 0 && denied.every((op) => before.get(op.operation) === false);
+}
+
 /**
  * What a Capture says when the site answered every data call with 401 or 403 (#221). `kept`: an earlier Capture of
  * the Task was kept, and the error has already said why, so only the next steps follow.

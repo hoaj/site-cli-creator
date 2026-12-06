@@ -1,6 +1,6 @@
 // When a Capture says the site refused its Chrome (tools/lib/refused-page.ts), without a browser.
 import { describe, expect, test } from "bun:test";
-import { deniedCalls, LoadLog, pageAnswer, refusedPage, type PageAnswer, type Refusal } from "../tools/lib/refused-page";
+import { deniedCalls, LoadLog, pageAnswer, refusedPage, sameDenials, type PageAnswer, type Refusal } from "../tools/lib/refused-page";
 
 const BLOCK_PAGE = "<html><head><title>Attention Required! | Cloudflare</title></head><body></body></html>";
 /** A SPA's empty shell: nothing to read until its script loads the data. */
@@ -203,6 +203,27 @@ describe("LoadLog.denied (#221)", () => {
     expect(await denied([{ status: 403, blocked: "cloudflare" }], [])).toBeUndefined();
     // A login host's fetch is no data call: the page loads still decide.
     expect(await denied([{ status: 401 }], [{ status: 200, loginHost: true }])).toEqual([401]);
+  });
+});
+
+describe("sameDenials (#221, review)", () => {
+  const op = (operation: string, ...statuses: number[]) => ({ operation, responses: statuses.map((status) => ({ status })) });
+
+  test("every call denied now was denied, and never answered with data, in the earlier Capture too: true (the denial is part of the site)", () => {
+    expect(sameDenials([op("GET /api/me", 401), op("GET /", 200)], [op("GET /api/me", 401), op("GET /", 200)])).toBe(true);
+    expect(sameDenials([op("GET /api/me", 401), op("GET /api/flags", 403)], [op("GET /api/me", 401), op("GET /api/flags", 403)])).toBe(true);
+  });
+
+  test("a denied call that answered with data before, or that the earlier Capture lacks: false (the session or the site changed)", () => {
+    expect(sameDenials([op("GET /api/bills", 200)], [op("GET /api/bills", 401)])).toBe(false);
+    expect(sameDenials([op("GET /api/me", 401), op("GET /api/bills", 304)], [op("GET /api/me", 401), op("GET /api/bills", 403)])).toBe(false);
+    expect(sameDenials([op("GET /api/me", 401)], [op("GET /api/me", 401), op("GET /api/v2/bills", 401)])).toBe(false);
+    expect(sameDenials([], [op("GET /api/me", 401)])).toBe(false);
+  });
+
+  test("sign-in steps and calls not denied now count for nothing; with no denied call, false", () => {
+    expect(sameDenials([op("GET /api/me", 401)], [op("GET /api/me", 401), { ...op("POST /oauth/token", 401), loginFlow: true as const }, op("GET /", 200)])).toBe(true);
+    expect(sameDenials([op("GET /", 200)], [op("GET /", 200)])).toBe(false);
   });
 });
 

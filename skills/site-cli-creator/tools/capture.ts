@@ -22,7 +22,7 @@ import { EXPLORE, markers, shapeFileNames, type CaptureEntry } from "./lib/opera
 import { fail, firstLine, progress, runTool } from "./lib/output";
 import { toolCommand } from "./lib/paths";
 import { blockedBy, CaptureRecorder, type Planned } from "./lib/recorder";
-import { deniedCalls, LoadLog, pageAnswer, refusedPage, type PageAnswer } from "./lib/refused-page";
+import { deniedCalls, LoadLog, pageAnswer, refusedPage, sameDenials, type Answered, type PageAnswer } from "./lib/refused-page";
 import { parseHttpUrl, parseOrigin } from "./lib/scaffold";
 import { parseJson, redactPath } from "./lib/shape";
 import { loginHostName } from "../starter/skill/cli/src/runtime/site";
@@ -236,6 +236,20 @@ async function readPageAnswer(req: Request): Promise<PageAnswer | undefined> {
 function captureFiles(dir: string): string[] {
   if (!existsSync(dir)) return [];
   return readdirSync(dir).filter((f) => f.endsWith(".shape.json") || f === "index.json");
+}
+
+/** The earlier Capture's Operations as its shape files hold them; a file that does not parse counts for nothing. */
+function earlierOperations(dir: string): Answered[] {
+  return captureFiles(dir)
+    .filter((f) => f.endsWith(".shape.json"))
+    .flatMap((f) => {
+      try {
+        const op = JSON.parse(readFileSync(join(dir, f), "utf8"));
+        return typeof op?.operation === "string" && Array.isArray(op.responses) ? [op as Answered] : [];
+      } catch {
+        return [];
+      }
+    });
 }
 
 function clearPreviousCapture(dir: string): void {
@@ -654,7 +668,8 @@ await runTool(async () => {
   const blockNote = scriptError && blockedRequests.length ? ` ${BLOCKED_HINT}` : "";
   const blocked = blockNote ? { blockedRequests } : undefined;
   const refusal = recording.loadLog.refusal();
-  const denials = refusal ? undefined : recording.loadLog.denied();
+  // Denials the earlier Capture got too (a public page's who-is-signed-in call) are part of the site: no denied Capture.
+  const denials = refusal || sameDenials(earlierOperations(dir), operations) ? undefined : recording.loadLog.denied();
   // A refused, denied or failed Capture never replaces an earlier Capture of the Task: it keeps it and fails. Refused
   // (#158), also when earlier page loads or calls had data (#160): the Task's data may have been on the refused page.
   // Denied (#221): the site answered every data call with 401 or 403, so the shapes hold only its errors. Failed (#214):
