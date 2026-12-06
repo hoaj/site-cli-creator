@@ -146,7 +146,9 @@ const JS_NAME = /^[A-Za-z_$][\w$]*$/;
 function assigned(scope: Doc | Element, css: string, name: string, path: string): unknown {
   if (!JS_NAME.test(name)) throw new ContractError(`html.fields: jsVar ${JSON.stringify(name)} is not a JavaScript variable name`);
   for (const el of all(scope, css)) {
-    const hit = jsAssignments(DomUtils.textContent(el)).find((a) => a.name === name);
+    const text = DomUtils.textContent(el);
+    if (!text.includes(name)) continue; // no assignment to name: most of a page's scripts
+    const hit = jsAssignments(text).find((a) => a.name === name);
     if (!hit) continue;
     if (!hit.json) throw new Mismatch(path, "invalid_json");
     return hit.value;

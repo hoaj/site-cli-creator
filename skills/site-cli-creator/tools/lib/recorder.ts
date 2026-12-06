@@ -60,6 +60,8 @@ export type Planned = {
   url: string;
   /** The tab it was sent from (RequestInfo.tab). */
   tab?: object;
+  /** Sent to a login host (site.ts login.hosts, --login-host, a sign-in provider's host: isLoginHost). */
+  loginHost: boolean;
   /** `host/path` as sent and with the path redacted, for --allow-read and --write-op matching. In memory only. */
   where: string[];
 };
@@ -330,10 +332,10 @@ export class CaptureRecorder {
       declaredLoginHost,
       signInHost: declaredLoginHost || isLoginHostName(host),
     };
-    return { ...(gql ? this.planGraphql(sent, gql) : this.planRest(sent, req, contentType, parsed)), tab: req.tab };
+    return { ...(gql ? this.planGraphql(sent, gql) : this.planRest(sent, req, contentType, parsed)), tab: req.tab, loginHost: declaredLoginHost };
   }
 
-  private planGraphql({ method, url, host, where, base, request, declaredLoginHost, signInHost }: Sent, gql: GraphqlCall[]): Planned {
+  private planGraphql({ method, url, host, where, base, request, declaredLoginHost, signInHost }: Sent, gql: GraphqlCall[]): Omit<Planned, "loginHost"> {
     const calls = gql.map((call, index): PlannedCall => {
       const { variables, ...graphql } = call;
       const name = call.operationName ?? "anonymous";
@@ -374,7 +376,7 @@ export class CaptureRecorder {
     { headers, postData, resourceType }: RequestInfo,
     contentType: string | undefined,
     parsed: ReturnType<typeof parseJson> | undefined,
-  ): Planned {
+  ): Omit<Planned, "loginHost"> {
     const effect: Effect = READ_METHODS.has(method) ? "read" : "write";
     const version = /^\/([1-9])\/[^/]/.exec(url.pathname)?.[1] ?? null;
     this.versions.set(host, !this.versions.has(host) || this.versions.get(host) === version ? version : null);
@@ -435,21 +437,25 @@ export class CaptureRecorder {
     return false;
   }
 
-  /** Whether --block names the request; capture.ts aborts it before any other rule. Listed in blockedRequests. */
-  blocks(req: Pick<RequestInfo, "method" | "url">): boolean {
+  /**
+   * When --block names the request, its label as blockedRequests lists it (`METHOD host/path`, path redacted); capture.ts
+   * aborts it before any other rule. Else undefined.
+   */
+  blocks(req: Pick<RequestInfo, "method" | "url">): string | undefined {
     return this.noteBlock(this.blockHits, req);
   }
 
   /** Whether a redirect hop, which Chrome follows before any route sees it, reached a --block URL. Listed in blockedRedirects. */
   blockedRedirect(req: Pick<RequestInfo, "method" | "url">): boolean {
-    return this.noteBlock(this.redirectHits, req);
+    return this.noteBlock(this.redirectHits, req) !== undefined;
   }
 
-  private noteBlock(hits: [string, string, string][], req: Pick<RequestInfo, "method" | "url">): boolean {
-    if (!blockedBy(req.url, this.block)) return false;
+  private noteBlock(hits: [string, string, string][], req: Pick<RequestInfo, "method" | "url">): string | undefined {
+    if (!blockedBy(req.url, this.block)) return undefined;
     const u = new URL(req.url);
-    hits.push([req.method.toUpperCase(), u.hostname, redactPath(u.pathname)]);
-    return true;
+    const hit: [string, string, string] = [req.method.toUpperCase(), u.hostname, redactPath(u.pathname)];
+    hits.push(hit);
+    return this.label(hit);
   }
 
   /**
@@ -516,8 +522,7 @@ export class CaptureRecorder {
   private matchesWriteOp(planned: Planned): boolean {
     const op = this.writeOp!;
     // Also by the name the Capture writes for it (restPath: its host's API version kept, which the plan still names `:id`).
-    const written = (s: OperationShape) => s.kind === "rest" && `${s.method} ${this.restPath(s)}` === op;
-    return planned.calls.some((c) => c.shape.effect === "write" && (c.shape.operation === op || written(c.shape))) || planned.where.some((w) => w.includes(op));
+    return planned.calls.some((c) => c.shape.effect === "write" && (c.shape.operation === op || this.nameOf(c.shape) === op)) || planned.where.some((w) => w.includes(op));
   }
 
   record(planned: Planned, outcome: { response?: ResponseInfo; aborted?: boolean; headers?: Record<string, string> }) {
@@ -632,17 +637,20 @@ export class CaptureRecorder {
     return this.redactValues(path, shape.navigation);
   }
 
+  /** An Operation's name as operations() writes it: a REST one's path as restPath gives it. */
+  private nameOf(s: OperationShape): string {
+    return s.kind === "rest" ? `${s.method} ${this.restPath(s)}` : s.operation;
+  }
+
   /** The name operations() gives the Operation a planned call (`key`) was recorded as; undefined when none was. */
   writtenName(key: string): string | undefined {
     const shape = this.ops.get(key)?.shape;
-    if (!shape) return undefined;
-    return shape.kind === "rest" ? `${shape.method} ${this.restPath(shape)}` : shape.operation;
+    return shape && this.nameOf(shape);
   }
 
   /** The write that went through with --write, named as its Operation is. */
   get wrote(): string | undefined {
-    const names = this.written.map((s) => (s.kind === "rest" ? `${s.method} ${this.restPath(s)}` : s.operation));
-    return names.join(", ") || undefined;
+    return this.written.map((s) => this.nameOf(s)).join(", ") || undefined;
   }
 
   /** Writes aborted on hosts outside the recorded scope (`METHOD host/path`, path redacted), sorted. */
@@ -661,7 +669,12 @@ export class CaptureRecorder {
   }
 
   private listed(hits: [string, string, string][]): string[] {
-    return [...new Set(hits.map(([method, host, path]) => `${method} ${host}${this.redactValues(path)}`))].sort();
+    return [...new Set(hits.map((hit) => this.label(hit)))].sort();
+  }
+
+  /** `METHOD host/path`, the path redacted with the values seen so far. */
+  private label([method, host, path]: [string, string, string]): string {
+    return `${method} ${host}${this.redactValues(path)}`;
   }
 
   /** The WebSockets the pages opened, in the order first opened, paths and pages redacted like operations(); merged when they then match. */

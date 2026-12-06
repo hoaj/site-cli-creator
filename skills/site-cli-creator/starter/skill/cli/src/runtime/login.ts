@@ -2,7 +2,7 @@
 // headless for the silent refresh. Under SITE_CLI_TEST=1 the headed sign-in runs headless too.
 import type { Request } from "playwright-core";
 import type { SignedIn } from "./call";
-import { closeContext, launch, launchInMemory, profileState, refuseNever, signInRefuses } from "./chrome-context";
+import { closeContext, launch, launchInMemory, neverRequest, profileState, refuseNever, signInRefuses } from "./chrome-context";
 import { ContractError, NeverConflict, note } from "./envelope";
 import { neverRuleLabel } from "./never";
 import { ensureProfileDir } from "./session";
@@ -93,7 +93,7 @@ export async function chromeLogin(site: Site, options: LoginOptions): Promise<Si
         exchanged = true; // even when keep reads nothing from it, it may have rotated the old token
         keeping = keeping
           .then(async () => {
-            const picked = keep({ request: requestBody(res.request()), response: await res.json().catch(() => undefined) });
+            const picked = keep({ request: bodyValue(res.request().postData() ?? undefined), response: await res.json().catch(() => undefined) });
             const record = Object.fromEntries(Object.entries(picked ?? {}).filter(([, v]) => v !== undefined && v !== null).map(([k, v]) => [k, String(v)]));
             // A later match keep picks nothing from (an introspection call) never wipes a kept record.
             if (Object.keys(record).length) kept = record;
@@ -101,9 +101,10 @@ export async function chromeLogin(site: Site, options: LoginOptions): Promise<Si
           .catch(() => {}); // a keep that throws keeps nothing (and `exchanged` stops the old record)
       });
       context.on("request", (req) => {
-        if (!refreshGrant(site, req.method(), req.url(), requestBody(req))) return;
+        // The body is parsed only for a request to `from` (refreshGrant's own first test), not for every request of the window.
+        if (!tokenMatches(from, req.url()) || !refreshGrant(site, req.method(), req.url(), bodyValue(req.postData() ?? undefined))) return;
         // A grant site.never aborted never reached the site: it spent nothing (#222).
-        if (signInRefuses(site, { method: req.method(), url: req.url(), body: req.postData() ?? undefined })) return;
+        if (signInRefuses(site, neverRequest(req))) return;
         exchanged = true; // sent: whatever comes back, the old record may be spent or its family revoked
         unanswered++;
         const answered = req.response().then((res) => {
@@ -134,7 +135,7 @@ export async function chromeLogin(site: Site, options: LoginOptions): Promise<Si
         const headers = await req.allHeaders().catch(() => req.headers());
         if (!headers.authorization) return;
         // A request site.never aborted never reached the site: it signs nothing in, but the sign-in waited for it (#222).
-        const rule = signInRefuses(site, { method: req.method(), url: req.url(), body: req.postData() ?? undefined });
+        const rule = signInRefuses(site, neverRequest(req));
         if (rule) needed(req.method(), req.url(), rule, "login.tokenRequest");
         else finish(req);
       });
@@ -209,11 +210,6 @@ export async function chromeLogin(site: Site, options: LoginOptions): Promise<Si
 function requestLabel(method: string, url: string): string {
   const u = URL.canParse(url) ? new URL(url) : undefined;
   return `${method} ${u ? `${u.host}${u.pathname}` : "?"}`;
-}
-
-/** A request's body as keep sees it: parsed JSON, a form as an object, else undefined. Kept in memory only. */
-function requestBody(req: Request): unknown {
-  return bodyValue(req.postData() ?? undefined);
 }
 
 /** A request body's text as keep and refreshGrant see it: parsed JSON, a form as an object, else undefined. */

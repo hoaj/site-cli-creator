@@ -25,7 +25,7 @@
 // the table holds as it is.
 import { existsSync } from "node:fs";
 import type { Call } from "./command";
-import { ContractError, DryRun, Failure, NeverConflict, ProfileUnavailable, notResentNext, signInStep, type Account, type DiffEntry, type Surface } from "./envelope";
+import { ContractError, DryRun, Failure, NeverConflict, ProfileUnavailable, notResentNext, signInStep, signInWallFailure, type Account, type DiffEntry, type Surface } from "./envelope";
 import { blockHost, blockSignal } from "./bot-wall";
 import { PAGE_REQUEST_TIMEOUT_MS, type PageSeen } from "./chrome-context";
 import { decodeBody, parsedBody, readBody } from "./decode-body";
@@ -323,6 +323,15 @@ export class Client {
   private noteRefusal(e: NeverSent): void {
     this.refusals.count++;
     this.refusals.last = e;
+  }
+
+  /**
+   * Refuses a request site.never forbids, before or instead of sending it: counted as every refusal, then thrown. The caller
+   * builds `e`, so its stack, and a bug's Fingerprint with it, names the caller's frame.
+   */
+  private refuse(e: NeverSent): never {
+    this.noteRefusal(e);
+    throw e;
   }
 
   /**
@@ -648,18 +657,10 @@ export class Client {
     }
     const href = new URL(url, this.origin).href;
     const rule = forbiddenRequest(this.site, { method: "GET", url: href });
-    if (rule) {
-      const e = new NeverSent(rule);
-      this.noteRefusal(e);
-      throw e;
-    }
+    if (rule) this.refuse(new NeverSent(rule));
     const seen = await this.deps.pageRequest!(href, match);
-    if ("never" in seen) {
-      // A request the page sent (a redirect hop included) that site.never forbids: aborted in Chrome, refused as any other.
-      const e = new NeverSent(seen.never);
-      this.noteRefusal(e);
-      throw e;
-    }
+    // A request the page sent (a redirect hop included) that site.never forbids: aborted in Chrome, refused as any other.
+    if ("never" in seen) this.refuse(new NeverSent(seen.never));
     if ("request" in seen) return seen.request;
     if ("blocked" in seen) throw this.blockedFailure("site.ts", seen.blocked, true);
     throw new ContractError(`ctx.pageRequest: ${href} sent no request matching ${String(match)} within ${PAGE_REQUEST_TIMEOUT_MS / 1000} s`);
@@ -727,7 +728,7 @@ export class Client {
   private blockedFailure(what: Operation | string, blocked: string, fromChrome = this.site.transport === "browser"): Failure {
     const how = fromChrome ? ", even from Chrome" : "";
     const name = typeof what === "string" ? what : what.name;
-    if (blocked === SIGN_IN_WALL) return new Failure("network", `${name}: the site showed its sign-in page instead${how}, as it does to a signed-out visitor whose address has asked much lately (signInWall).`, { blocked });
+    if (blocked === SIGN_IN_WALL) return signInWallFailure(name, fromChrome);
     return new Failure("network", `${name}: the site refused the request as automated traffic${how} (bot protection: ${blocked}).`, { blocked });
   }
 
@@ -758,11 +759,7 @@ export class Client {
     // Before the dry run too: a request the CLI never sends is no dry run to confirm.
     const built = this.prebuild(op, v.data);
     const never = forbiddenOperation(this.site, op) ?? built?.rule;
-    if (never) {
-      const refused = new NeverSent(never, op.name);
-      this.noteRefusal(refused);
-      throw refused;
-    }
+    if (never) this.refuse(new NeverSent(never, op.name));
     if (op.effect === "write" && !this.confirm) throw new DryRun(op.name, v.data);
     await this.ensureSession();
     await this.probeSession();

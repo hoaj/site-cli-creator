@@ -66,6 +66,11 @@ export class Failure extends Error {
   get drifts() { return this.details.drifts; }
 }
 
+/** A signed-out site's sign-in wall (site.signInWall) answered `name` instead: a block that passes with time (SPEC §10), network. */
+export function signInWallFailure(name: string, fromChrome: boolean): Failure {
+  return new Failure("network", `${name}: the site showed its sign-in page instead${fromChrome ? ", even from Chrome" : ""}, as it does to a signed-out visitor whose address has asked much lately (signInWall).`, { blocked: SIGN_IN_WALL });
+}
+
 /**
  * Another Chrome profile (`--from-profile`) is missing or could not be opened, typically because a
  * Capture still runs on it. An input failure for `login --from-profile`; the silent refresh falls
