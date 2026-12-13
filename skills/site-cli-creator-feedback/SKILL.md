@@ -5,7 +5,7 @@ description: Files a problem with the site-cli-creator generator as a GitHub iss
 
 # site-cli-creator feedback
 
-Something in the generator got in the way while building or maintaining a plugin. Write it up and, once the user says yes, open an issue on `hoaj/site-cli-creator` with the label `site-cli-creator`.
+Something in the generator got in the way while building or maintaining a plugin. Write it up and, once the user says yes, open an issue on `hoaj/site-cli-creator`.
 
 **You report; the generator stays as it is.** Leave the tools, Starter code and skills unedited in this skill. A fix idea goes in the body under *Suggestion*.
 
@@ -20,6 +20,7 @@ Something in the generator got in the way while building or maintaining a plugin
 
 Route these elsewhere:
 
+- A security vulnerability (a token, cookie or site value that leaks from a Capture or a stored Session, a hole in the Starter code's sign-in or `mcp --http`): never a public issue or comment. Give the user the write-up and <https://github.com/hoaj/site-cli-creator/security>, where they choose **Report a vulnerability**, and file nothing.
 - A generated plugin's Drift, bug or missing Task: the plugin's `<plugin>-feedback` skill, on the plugin's repo.
 - A site that blocks a plugin's CLI (exit 5 with `blocked`, a challenge page, a 403 the Capture's Chrome did not get): a bug in that plugin, filed with its `<plugin>-feedback` skill and fixed with the generator's `fix` mode, which climbs a ladder from browser headers to `browserWindow: true` ([fix.md](../site-cli-creator/reference/fix.md#2c-a-bot-block)). Report it here only when that ladder is wrong or fails on a wall it should pass. Only a captcha a person must solve is out of scope; tell the user.
 - The maintainer's own setup (no Chrome, `gh` logged out, Bun too old): fix it with the generator's prerequisites check.
@@ -45,7 +46,7 @@ Route these elsewhere:
 ## 3. Search for a duplicate
 
 ```sh
-gh issue list --repo hoaj/site-cli-creator --label site-cli-creator --state open --search "<tool or symptom>" --json number,title,url
+gh issue list --repo hoaj/site-cli-creator --state open --search "<tool or symptom>" --json number,title,url
 ```
 
 An open match gets a comment with the new facts instead of a new issue (`gh issue comment <n> --repo hoaj/site-cli-creator --body-file -`). When `gh` is missing or not logged in, skip the search.
@@ -65,11 +66,12 @@ Title: `<tool or mode>: <concrete symptom>` for a bug, `feature: <missing capabi
 
 For a feature, use *Intent*, *The gap*, *Workaround*, *Environment*, *Suggestion*.
 
+Add no label: only people with rights on the repo can set one.
+
 Show the user the title and body, say it will be public on `hoaj/site-cli-creator`, and ask whether to file it. File only on a yes; on a correction, show the new text and ask again.
 
 ```sh
-gh label create site-cli-creator --repo hoaj/site-cli-creator --description "site-cli-creator generator" --color 5319E7 2>/dev/null || true
-gh issue create --repo hoaj/site-cli-creator --label site-cli-creator --title "<title>" --body-file - <<'EOF'
+gh issue create --repo hoaj/site-cli-creator --title "<title>" --body-file - <<'EOF'
 <body>
 EOF
 ```
@@ -77,7 +79,7 @@ EOF
 Without `gh`, or without permission to file: give the user this link with the title and body URL-encoded, plus the plain text to paste.
 
 ```
-https://github.com/hoaj/site-cli-creator/issues/new?labels=site-cli-creator&title=<title>&body=<body>
+https://github.com/hoaj/site-cli-creator/issues/new?title=<title>&body=<body>
 ```
 
 ## 5. Tell the user

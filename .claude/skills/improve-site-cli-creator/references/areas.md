@@ -16,7 +16,7 @@ File paths are under `skills/site-cli-creator/` unless they name the repo root o
 | Starter Feedback skill | `starter/feedback/SKILL.md` | `tests/skills-docs.test.ts` | dedup, titles, labels |
 | Starter Deploy skill and deploy files | `starter/deploy/**` (the skill and `hosts/*.md`), `starter/skill/Dockerfile`, `starter/skill/.dockerignore` | `tests/skills-docs.test.ts` (the skill, its host guides, the Dockerfile, the CI `docker` job), `tests/e2e.test.ts` (`mcp --http`), the CI `docker` job builds the image | a wrong Railway step or flag; a Dockerfile that does not build; the contract (`/data`, env vars) out of step with the runtime |
 | Generator docs | `SKILL.md`, `reference/*.md`, `ARCHITECTURE.md` (repo root) | `tests/skills-docs.test.ts` (flags in docs match each tool's usage, links resolve) | an instruction that misleads; a missing site pattern |
-| Generator feedback skill | `skills/site-cli-creator-feedback/SKILL.md` (repo root) | `tests/skills-docs.test.ts` | labels, redaction |
+| Generator feedback skill | `skills/site-cli-creator-feedback/SKILL.md` (repo root) | `tests/skills-docs.test.ts` | dedup, redaction |
 | Fixture site | `fixtures/site/**`, `fixtures/expected/**` | `tests/fixture-site.test.ts`, `tests/e2e.test.ts` | a real-site pattern the fixture lacks |
 | Generator CI | `.github/workflows/site-cli-creator.yml`, `.github/scripts/scaffold-fixture.sh` | `tests/skills-docs.test.ts` ("generator CI workflow"), and the workflow's own run | a smoke target failing |
 
