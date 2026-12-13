@@ -20,6 +20,7 @@ Something in the generator got in the way while building or maintaining a plugin
 
 Route these elsewhere:
 
+- A security vulnerability (a token, cookie or site value that leaks from a Capture or a stored Session, a hole in the Starter code's sign-in or `mcp --http`): never a public issue or comment. Give the user the write-up and <https://github.com/hoaj/site-cli-creator/security>, where they choose **Report a vulnerability**, and file nothing.
 - A generated plugin's Drift, bug or missing Task: the plugin's `<plugin>-feedback` skill, on the plugin's repo.
 - A site that blocks a plugin's CLI (exit 5 with `blocked`, a challenge page, a 403 the Capture's Chrome did not get): a bug in that plugin, filed with its `<plugin>-feedback` skill and fixed with the generator's `fix` mode, which climbs a ladder from browser headers to `browserWindow: true` ([fix.md](../site-cli-creator/reference/fix.md#2c-a-bot-block)). Report it here only when that ladder is wrong or fails on a wall it should pass. Only a captcha a person must solve is out of scope; tell the user.
 - The maintainer's own setup (no Chrome, `gh` logged out, Bun too old): fix it with the generator's prerequisites check.

@@ -181,6 +181,7 @@ describe("skills", () => {
     expect(md).toContain("gh issue create --repo hoaj/site-cli-creator --title");
     expect(md).toContain("https://github.com/hoaj/site-cli-creator/issues/new?title=");
     expect(md).not.toMatch(/--label|[?&]labels=|gh label/);
+    expect(md).toContain("https://github.com/hoaj/site-cli-creator/security"); // a vulnerability is never a public issue
     expect(md).not.toContain("hoaj/skills");
   });
 
