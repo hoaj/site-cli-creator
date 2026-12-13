@@ -53,11 +53,11 @@ Use something else when:
 
 ```mermaid
 flowchart TD
-    A[You do a task in Chrome] --> B[Recording: field names and types, not values]
-    B --> C[A contract for each call: what the answer should look like]
+    A[You do a task in Chrome] --> B[Recording: shapes, not values]
+    B --> C[One contract per call]
     C --> D[One command per task]
-    D --> E[Your plugin: a CLI that is also an MCP server]
-    E --> F[Every run and the daily check compare the site with the contracts]
+    D --> E[CLI, also an MCP server]
+    E --> F[Checked against the live site]
     F -->|matches| E
     F -->|site changed| G[Drift]
     G --> H[An issue in your repo]
@@ -65,6 +65,8 @@ flowchart TD
     I --> J[New release]
     J --> E
 ```
+
+A **shape** is the names and types of the fields in an answer. A **contract** is the shape the CLI expects from a call. Every run, and the daily check, compares the site's answers with the contracts.
 
 ## Make your first plugin
 
