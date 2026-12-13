@@ -89,27 +89,29 @@ Cursor (adding a marketplace needs a Teams or Enterprise plan): Settings, Plugin
 Name the site and the tasks, in plain words:
 
 ```text
-Make me a plugin for https://www.totalkredit.dk. I want to see today's prices for fixed-rate loans.
+Make me a plugin for https://www.totalkredit.dk.
+I want to see today's prices for fixed-rate loans.
 ```
 
 Your agent then takes you through these steps:
 
 1. **Setup.** It asks for a name and creates the plugin's GitHub repo. The repo is public unless you say otherwise.
-2. **Recording.** Chrome opens, and you do the task as you normally would.
+2. **Recording.** Chrome opens, and you do the task as you normally would. If the task changes something, such as cancelling a booking, recording it really does it, once. While you record a task that only reads, changes to the site are blocked.
 3. **Your approval.** The agent shows the command it wants to build, and waits for you:
 
    ```text
    Task 1: "see today's prices for fixed-rate loans"
      command: fixed-rate list [--open]
      output:  updatedAt: string
-              loans: [{name: string, term: string, offerPrice: number, effectiveRatePct: number}]
+              loans: [{name: string, term: string,
+                       offerPrice: number, effectiveRatePct: number}]
      uses:    GET /api/bondinformation/table   (the rest dropped, with reasons)
      effect:  read
    Accept, edit, or skip?
    ```
 
 4. **Build and test.** The agent writes the code and checks it against the live site.
-5. **Release.** GitHub builds the program for macOS, Linux and Windows. After that, anyone who can see the repo can install your plugin.
+5. **Release.** GitHub builds the program for macOS, Linux and Windows. After that, anyone can install your plugin from a public repo. For a private repo, they need access to the repo and the GitHub CLI, logged in.
 
 You decide what each command does. One command can combine several of the site's calls, so it can fit your way of working instead of the site's pages.
 
@@ -129,15 +131,6 @@ Ask your agent in the plugin's repo. Each request has its own guide, which the a
 
 Websites change without warning, and a plugin built on a site's internal calls can break. A plugin can't prevent that, but it notices: every command checks that the site's answer still has the expected shape. If not, the command stops and says so, instead of giving your agent wrong data. We call this **Drift**.
 
-```mermaid
-flowchart LR
-    A[The site changes] --> B[A command or the daily check notices]
-    B --> C[An issue in your repo]
-    C --> D[You ask your agent to fix it]
-    D --> E[Tested against the live site]
-    E --> F[New release]
-```
-
 | Step | Who does it |
 |---|---|
 | Notice the change | The command itself, the next time it runs. A plugin in its own repo also gets a daily check on GitHub Actions. |
@@ -147,7 +140,7 @@ flowchart LR
 
 Two limits to know about:
 
-- **Sites with a login:** the daily check skips them until you store a login for it as a GitHub secret, and you have to renew that login when it expires. You can also turn the daily check off for a site.
+- **Sites with a login:** the daily check skips such a site until you store a login for the site as a GitHub secret, and you have to renew that login when it expires. You can also turn the daily check off for a site.
 - **Changed meaning:** the check looks at the shape of the answer. A field that keeps its name and type but now means something else can slip through.
 
 The fix doesn't start by itself. If you want that, [cph-activities](https://github.com/hoaj/cph-activities/tree/main/fixer) shows one way to let a cloud agent do it.
@@ -164,11 +157,11 @@ The fix doesn't start by itself. If you want that, [cph-activities](https://gith
 
 ## Privacy and safety
 
-- **Recordings hold no data.** They keep the names and types of fields, never their values.
-- **Your login stays on your computer,** in a folder only your user can read (`~/.<plugin>/`), unless you choose to run the plugin on a server or store a login for the daily check.
+- **Recordings leave out the values.** They keep the names and types of fields, not what the fields contain. The addresses of the calls are kept too, with ids removed. A name can still slip through in an address, so your agent should read the addresses before anything is pushed.
+- **Your login stays on your computer,** in folders only your user can read, unless you choose to run the plugin on a server or store a login for the daily check. The folder is `~/.<plugin>/`, or `~/.<plugin>-<skill>/` for a further site in the same plugin. If you make plugins, the Chrome used for recording also stays signed in, in `~/.site-cli-creator/profile/`.
 - **Commands that change something show a preview first.** They only go through when run with `--confirm`, which your agent should do only after you say yes.
 - **Issues hold no data either,** only field names and types.
-- **A public repo shows how the site's internal calls look.** Make the repo private if you don't want that.
+- **A public repo shows how the site's internal calls look.** Make the repo private if you don't want that; the people you share it with then need the GitHub CLI, logged in.
 
 Use a plugin only with your own account, and read the site's terms first. A plugin sends the same kind of requests as the site's own pages, but whether that is allowed depends on the site. This is not legal advice.
 
@@ -180,7 +173,7 @@ Report security problems privately; see [SECURITY.md](./SECURITY.md).
 Usually not. You sign in once in Chrome. When the login expires, the CLI tries to renew it in the background, and opens Chrome only if that fails. An expired login is not treated as a change on the site.
 
 **Does it need a browser?**
-You need Chrome to make a plugin, to sign in, and for a few sites that only accept a real browser. Most commands run without one.
+You need Chrome to make a plugin, and to use one that signs in, has commands that change something, or reads a site that only accepts a real browser. Even then, most commands run without opening it.
 
 **Can I use a plugin in Claude Desktop, on claude.ai or on my phone?**
 Yes. On your computer, any MCP client can start the CLI with `mcp`. For claude.ai and your phone, the plugin has to run on a server you control (`mcp --http`), for you alone. Each plugin has a Deploy skill that walks you through it.
