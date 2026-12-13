@@ -49,6 +49,25 @@ Use something else when:
 - **the account belongs to someone else.**
 - **the site makes a person solve a captcha.** A plugin can send what your own browser sends, and use Chrome when the site insists, but it never solves captchas, switches IP address or fakes a browser's identity.
 
+## How it works
+
+```mermaid
+flowchart TD
+    A[You do a task in Chrome] --> B[Recording: shapes, not values]
+    B --> C[One contract per call]
+    C --> D[One command per task]
+    D --> E[CLI, also an MCP server]
+    E --> F[Checked against the live site]
+    F -->|matches| E
+    F -->|site changed| G[Drift]
+    G --> H[An issue in your repo]
+    H --> I[You ask your agent to fix it]
+    I --> J[New release]
+    J --> E
+```
+
+A **shape** is the names and types of the fields in an answer. A **contract** is the shape the CLI expects from a call. Every run, and the daily check, compares the site's answers with the contracts.
+
 ## Make your first plugin
 
 ### 1. Get the tools
