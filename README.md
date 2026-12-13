@@ -49,6 +49,23 @@ Use something else when:
 - **the account belongs to someone else.**
 - **the site makes a person solve a captcha.** A plugin can send what your own browser sends, and use Chrome when the site insists, but it never solves captchas, switches IP address or fakes a browser's identity.
 
+## How it works
+
+```mermaid
+flowchart TD
+    A[You do a task in Chrome] --> B[Recording: field names and types, not values]
+    B --> C[A contract for each call: what the answer should look like]
+    C --> D[One command per task]
+    D --> E[Your plugin: a CLI that is also an MCP server]
+    E --> F[Every run and the daily check compare the site with the contracts]
+    F -->|matches| E
+    F -->|site changed| G[Drift]
+    G --> H[An issue in your repo]
+    H --> I[You ask your agent to fix it]
+    I --> J[New release]
+    J --> E
+```
+
 ## Make your first plugin
 
 ### 1. Get the tools
