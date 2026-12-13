@@ -30,10 +30,10 @@ describe("manifests", () => {
   const paths = [".claude-plugin/plugin.json", ".cursor-plugin/plugin.json", ".github/plugin/plugin.json"];
   const manifests = paths.map((p) => JSON.parse(read(join(PLUGIN, p))));
 
-  test("version 0.35.1, both skills exist", () => {
+  test("version 0.35.2, both skills exist", () => {
     manifests.forEach((m) => {
       expect(m.name).toBe("site-cli-creator");
-      expect(m.version).toBe("0.35.1");
+      expect(m.version).toBe("0.35.2");
       expect(m.skills).toEqual(["./skills/site-cli-creator", "./skills/site-cli-creator-feedback"]);
       for (const s of m.skills) expect(existsSync(join(PLUGIN, s, "SKILL.md"))).toBe(true);
     });
@@ -176,11 +176,11 @@ describe("skills", () => {
     for (const f of ["bin/", "captures/", "cli/node_modules/", "cli/dist/", "cli/tests/"]) expect(ignore).toContain(f);
   });
 
-  test("generator feedback files on hoaj/site-cli-creator with the site-cli-creator label", () => {
+  test("generator feedback files on hoaj/site-cli-creator without a label, which needs rights on the repo", () => {
     const md = read(skills.generatorFeedback);
-    expect(md).toContain("gh issue create --repo hoaj/site-cli-creator --label site-cli-creator");
-    expect(md).toContain("gh label create site-cli-creator");
-    expect(md).toContain("https://github.com/hoaj/site-cli-creator/issues/new?labels=site-cli-creator");
+    expect(md).toContain("gh issue create --repo hoaj/site-cli-creator --title");
+    expect(md).toContain("https://github.com/hoaj/site-cli-creator/issues/new?title=");
+    expect(md).not.toMatch(/--label|[?&]labels=|gh label/);
     expect(md).not.toContain("hoaj/skills");
   });
 

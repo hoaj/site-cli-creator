@@ -1,11 +1,11 @@
 ---
 name: improve-site-cli-creator
-description: Use when you will change the site-cli-creator generator in hoaj/site-cli-creator (the plugin at the repo root) yourself - triaging and fixing issues labelled `site-cli-creator` (filed by site-cli-creator-feedback), fixing friction you just hit in the Capture tool, draft-contract, regen, the Starter code or a mode's reference docs, or adding a generator feature the maintainer asks for. Not for a generated plugin's own Drift, bugs or missing Tasks (that is the generator's `fix` / `add-task` mode on the plugin's repo), nor for only reporting a problem (that is site-cli-creator-feedback).
+description: Use when you will change the site-cli-creator generator in hoaj/site-cli-creator (the plugin at the repo root) yourself - triaging and fixing this repo's issues (filed by site-cli-creator-feedback or by hand), fixing friction you just hit in the Capture tool, draft-contract, regen, the Starter code or a mode's reference docs, or adding a generator feature the maintainer asks for. Not for a generated plugin's own Drift, bugs or missing Tasks (that is the generator's `fix` / `add-task` mode on the plugin's repo), nor for only reporting a problem (that is site-cli-creator-feedback).
 ---
 
 # Improve site-cli-creator
 
-Changes the generator itself: the plugin at the root of hoaj/site-cli-creator, plus this skill. Reports arrive through `site-cli-creator-feedback` as issues labelled `site-cli-creator`; this skill turns them into a tested PR and a new generator version.
+Changes the generator itself: the plugin at the root of hoaj/site-cli-creator, plus this skill. Reports arrive as issues, through `site-cli-creator-feedback` or by hand, often without a label (an outside reporter can't set one); this skill turns them into a tested PR and a new generator version.
 
 The generator multiplies every mistake. A Starter code bug ships into every plugin created after it, a docs gap misleads every agent that runs a mode, and a fix nobody bumps never reaches users (Claude Code caches a plugin by its version). So every change goes **triage → red test → fix → green gate → cold read → bump → PR**.
 
@@ -39,11 +39,11 @@ Done when the issue is closed, waiting on `needs-info` (step 2 leaves those out 
 ### 2. Cluster
 
 ```sh
-gh issue list --repo hoaj/site-cli-creator --label site-cli-creator --state open --search "-label:needs-info" --json number,title
+gh issue list --repo hoaj/site-cli-creator --state open --search "-label:needs-info" --json number,title,labels
 gh pr list --repo hoaj/site-cli-creator --state open --search "site-cli-creator in:title" --json number,title,headRefName,files
 ```
 
-Leave out issues an open PR already fixes (its body says `Fixes #n`). When the maintainer named the issues, take only those, plus any that share a file or a cause with them. Otherwise fix the rest in as few PRs as you can: one branch, one version, one CI run and one review for several issues, even from different areas ([references/areas.md](references/areas.md)). Issues that share a file or a cause always go together. Two kinds of issue get a PR of their own, with those that share a file or cause with them:
+Leave out issues an open PR already fixes (its body says `Fixes #n`) and planning tickets (a `wayfinder:*` label). When the maintainer named the issues, take only those, plus any that share a file or a cause with them. Otherwise fix the rest in as few PRs as you can: one branch, one version, one CI run and one review for several issues, even from different areas ([references/areas.md](references/areas.md)). Issues that share a file or a cause always go together. Two kinds of issue get a PR of their own, with those that share a file or cause with them:
 
 - **One whose files an open generator PR touches:** stack it on that PR (step 3), so the rest of the batch doesn't wait for that PR.
 - **One that stalls:** no red test, a fix that outgrows the others, or a change that alone fails the green gate, the cold read or CI. Drop its commit (one commit per issue, step 9) and give it its own PR instead of holding the rest.

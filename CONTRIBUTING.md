@@ -33,7 +33,7 @@ Every PR that touches the plugin (`skills/`, the manifests, `package.json`) bump
 
 ## Working with an agent
 
-Agent-driven maintenance uses the `improve-site-cli-creator` maintainer skill in `.claude/skills/`. It covers triaging issues labelled `site-cli-creator`, which area owns a bug and which tests to extend.
+Agent-driven maintenance uses the `improve-site-cli-creator` maintainer skill in `.claude/skills/`. It covers triaging issues, which area owns a bug and which tests to extend.
 
 ## No real site data
 
@@ -41,4 +41,4 @@ Do not put real site data in the repo, in issues or in PRs: no names, ids, amoun
 
 ## Reporting a problem
 
-Use the `site-cli-creator-feedback` skill, or open an issue labelled `site-cli-creator` (the issue forms add it). Security problems go through [SECURITY.md](./SECURITY.md).
+Use the `site-cli-creator-feedback` skill, or [open an issue](https://github.com/hoaj/site-cli-creator/issues/new/choose). Security problems go through [SECURITY.md](./SECURITY.md).
