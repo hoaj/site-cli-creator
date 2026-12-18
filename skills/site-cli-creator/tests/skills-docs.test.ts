@@ -30,10 +30,10 @@ describe("manifests", () => {
   const paths = [".claude-plugin/plugin.json", ".cursor-plugin/plugin.json", ".github/plugin/plugin.json"];
   const manifests = paths.map((p) => JSON.parse(read(join(PLUGIN, p))));
 
-  test("version 0.35.2, both skills exist", () => {
+  test("version 0.35.3, both skills exist", () => {
     manifests.forEach((m) => {
       expect(m.name).toBe("site-cli-creator");
-      expect(m.version).toBe("0.35.2");
+      expect(m.version).toBe("0.35.3");
       expect(m.skills).toEqual(["./skills/site-cli-creator", "./skills/site-cli-creator-feedback"]);
       for (const s of m.skills) expect(existsSync(join(PLUGIN, s, "SKILL.md"))).toBe(true);
     });
@@ -252,7 +252,7 @@ describe("SPEC behaviours in the skills", () => {
   test("starter feedback dedups by exact title and covers all five outcomes", () => {
     const md = read(join(GEN, "starter/feedback/SKILL.md"));
     expect(md).toContain("exactly the title");
-    for (const s of ["open issue", "closed, `fixed-in` newer", "closed, no `fixed-in` label", "links the closed one", "| none | create an issue"]) expect(md).toContain(s);
+    for (const s of ["open issue", "closed, `fixed-in` newer", "closed in the last 24 hours, no `fixed-in` label", "closed over 24 hours ago with no `fixed-in` label", "links the closed one", "| none | create an issue"]) expect(md).toContain(s);
     expect(md).toContain("--label feature");
     // Drift and bugs carry their own labels, so the queue filters with one click; dedup stays by title.
     expect(md).toMatch(/\| drift \| the Fingerprint, exactly \| `drift` \|/);

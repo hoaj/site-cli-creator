@@ -59,8 +59,8 @@ Several matches are normal (a closed issue and the issue filed when it came back
 |---|---|---|
 | open issue (if several, the lowest number) | +1 comment: `+1 on <version>, <os>` | no |
 | closed, `fixed-in` newer than `version` | tell the user to update the plugin and rerun | no |
-| closed, no `fixed-in` label | tell the user a fix is merged and on its way; +1 comment so a stuck release shows | no |
-| closed, `fixed-in` at or below `version` | create an issue that links the closed one (it came back) | yes |
+| closed in the last 24 hours, no `fixed-in` label | tell the user a fix is merged and on its way; +1 comment so a stuck release shows | no |
+| closed, `fixed-in` at or below `version`, or closed over 24 hours ago with no `fixed-in` label (closed without a fix: a release follows a fix within minutes) | create an issue that links the closed one (it came back) | yes |
 | feature request that looks like the same Task | ask the user whether to +1 it instead | only if they say it differs |
 | none | create an issue | yes |
 
