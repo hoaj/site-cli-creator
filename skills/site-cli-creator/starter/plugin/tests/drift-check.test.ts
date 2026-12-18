@@ -132,7 +132,8 @@ describe("planIssues", () => {
     for (const closedAt of ["2026-12-16T13:25:00Z", "2026-09-01T00:00:00Z"]) {
       const [p] = planIssues(SKILL, drift, [], undefined, [{ ...blip[0]!, closedAt }], "acme/shop-plugin", now);
       expect(p!.existing).toBeUndefined();
-      expect(p!.body).toContain("This Drift was reported before in #7 and has come back.");
+      // A stuck release looks the same from here: the body says the close had no released fix, so `fix` checks the release first.
+      expect(p!.body).toContain("This Drift was reported before in #7, closed without a released fix, and has come back.");
     }
   });
 

@@ -226,7 +226,7 @@ export function planIssues(s: Skill, o: Outcome, open: Issue[], runUrl: string |
           "```json",
           JSON.stringify(d.diff ?? [], null, 2),
           "```",
-          back ? `\nThis Drift was reported before in #${back.number} and has come back.` : "",
+          back ? `\nThis Drift was reported before in #${back.number}${fixedIn(back) === null ? ", closed without a released fix," : ""} and has come back.` : "",
           "",
           "Fix it with site-cli-creator's `fix` mode. Filed by the daily drift check." + run,
         ].join("\n"),
