@@ -164,12 +164,18 @@ export function fixedIn(issue: Issue): string | null {
   return null;
 }
 
-/** How long a closed issue still stands for what it reported: a release takes minutes, a deliberate close is final. */
+/** How long a closed check: or ci-session: issue still stands for what it reported: a deliberate close is final. */
 export const RECENT_MS = 14 * 24 * 3600 * 1000;
 
-function closedRecently(i: Issue, now: number): boolean {
+/**
+ * How long a Drift issue closed without a fixed-in label still stands for it: a release follows a fix's merge
+ * within minutes, so one closed longer ago was closed without a fix (by hand, as a blip) and its Drift is live.
+ */
+export const DRIFT_CLOSED_MS = 24 * 3600 * 1000;
+
+function closedWithin(i: Issue, ms: number, now: number): boolean {
   const at = Date.parse(i.closedAt ?? "");
-  return Number.isNaN(at) || now - at < RECENT_MS;
+  return Number.isNaN(at) || now - at < ms;
 }
 
 /** The closed issue closed last (by `closedAt`, else the highest number). */
@@ -181,14 +187,14 @@ function lastClosed(closed: Issue[]): Issue | undefined {
 /**
  * The closed issue that already stands for this Drift, decided as the Feedback skill decides it: by the most
  * recently closed match, against the highest fixed-in label among all of them. It stands when that issue has no
- * fixed-in label and was closed in the last RECENT_MS (its fix is merged, not released yet; one closed longer ago
- * was closed without a fix, so the Drift is live again), or the highest fix shipped in a version newer than the
+ * fixed-in label and was closed in the last DRIFT_CLOSED_MS (its fix is merged, not released yet; one closed longer
+ * ago was closed without a fix, so the Drift is live again), or the highest fix shipped in a version newer than the
  * one checked. Null when the fix shipped at or below that version: the Drift came back.
  */
 export function pendingFix(closed: Issue[], s: Skill, now = Date.now()): Issue | null {
   const last = lastClosed(closed);
   if (!last) return null;
-  if (fixedIn(last) === null) return closedRecently(last, now) ? last : null;
+  if (fixedIn(last) === null) return closedWithin(last, DRIFT_CLOSED_MS, now) ? last : null;
   const highest = closed.map(fixedIn).filter((v): v is string => v !== null).sort(compareVersions).at(-1)!;
   return s.version !== "unknown" && compareVersions(highest, s.version) > 0 ? last : null;
 }
@@ -202,7 +208,7 @@ export function planIssues(s: Skill, o: Outcome, open: Issue[], runUrl: string |
   const exact = (title: string) => open.filter((i) => i.title === title && i.state === "OPEN").sort((a, b) => a.number - b.number)[0]?.number;
   // A check: or ci-session: issue closed in the last RECENT_MS still stands for it (closed as expected, or being
   // handled): not filed again each morning.
-  const standing = (title: string) => exact(title) ?? lastClosed(closed.filter((i) => i.title === title && closedRecently(i, now)))?.number;
+  const standing = (title: string) => exact(title) ?? lastClosed(closed.filter((i) => i.title === title && closedWithin(i, RECENT_MS, now)))?.number;
   const run = runUrl ? `\n\nRun: ${runUrl}` : "";
   if (o.result === "drift") {
     return o.drifts.map((d) => {
@@ -220,7 +226,7 @@ export function planIssues(s: Skill, o: Outcome, open: Issue[], runUrl: string |
           "```json",
           JSON.stringify(d.diff ?? [], null, 2),
           "```",
-          back ? `\nThis Drift was reported before in #${back.number} and has come back.` : "",
+          back ? `\nThis Drift was reported before in #${back.number}${fixedIn(back) === null ? ", closed without a released fix," : ""} and has come back.` : "",
           "",
           "Fix it with site-cli-creator's `fix` mode. Filed by the daily drift check." + run,
         ].join("\n"),

@@ -43,7 +43,7 @@ gh issue list --repo <owner/name> --state all --search "\"$key\" in:title"
 gh issue list --repo <owner/name> --state open --search "\"<plugin>:<skill>:<operation>:\" in:title"
 ```
 
-The second search finds the same Operation reported with another break type: one site change can reach users as two Fingerprints (`check --writes` sees a write's `request` shape change, a command sees the server's `graphql` error). When the fix in step 2a also makes those pass, close them as duplicates of `<n>` too. Branch: `git switch -c fix/<n>`.
+The second search finds the same Operation reported with another break type: one site change can reach users as two Fingerprints (`check --writes` sees a write's `request` shape change, a command sees the server's `graphql` error). When the fix in step 2a also makes those pass, leave them open and give each a `Fixes #<m>` line in the PR body (step 3): the merge closes them and the release labels them `fixed-in`, as `<n>`. One closed by hand without that label stands for its Drift in the daily check for a day only, and a PR that waits longer gets it filed again. Branch: `git switch -c fix/<n>`.
 
 ## 2a. Drift
 
@@ -117,7 +117,7 @@ A `blocked:sign-in-wall` issue is no vendor's wall: `site.signInWall` saw the si
    3. **`transport: "browser"`**, for Chrome's own TLS and JavaScript ([contracts.md](contracts.md#sitets)).
    4. **`browserWindow: true`**, for a site that refuses headless Chrome. It needs step 3's `transport: "browser"`, and also runs `check --writes`'s triggers in a window. A plugin generated before generator 0.31.0 runs them headless whatever `browserWindow` says: port `runsHeadless` (`runtime/chrome-context.ts`) and its use in `chromeWriteChecker` (`runtime/write-check.ts`; before generator 0.27.0, `runtime/check.ts`) from the Starter code.
    5. **Only what needs a person is out of scope:** a captcha that must be solved. A request the page signs one at a time may sometimes be ported: decide case by case. Close the issue saying which step failed and why; never rotate IPs or forge a fingerprint.
-3. The daily check can file its own `check:` issue ("blocked") for the same wall: close whichever came second as a duplicate, and fix once.
+3. The daily check can file its own `check:` issue ("blocked") for the same wall: fix once, keep both open, and give the one you are not fixing a `Fixes #<m>` line in the PR body too, so the merge closes both and the release labels both `fixed-in`.
 4. Add the daily check's `dailyCheck: false` only when the wall is the CI runner's address and no step helps (`check` passes on the maintainer's machine).
 
 ## 3. Bump, PR, merge
@@ -127,7 +127,7 @@ cd <plugin> && bun run bump patch && bun run test     # no bump when no release 
 git add -A && git commit -m "fix: $key" && git push -u origin HEAD
 gh pr create --title "fix: $key" --body "<what changed and why, check result>
 
-Fixes #<n>"     # add: --label unverified  when it applies
+Fixes #<n>"     # add: a Fixes #<m> line per other-Fingerprint issue from step 1; --label unverified  when it applies
 ```
 
 `$key` is the variable from step 1 (set it again through the quoted heredoc in a new shell). Body and commit message hold field paths and type names, never values.

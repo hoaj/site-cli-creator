@@ -103,6 +103,9 @@ describe("planIssues", () => {
   test("a closed one whose fix is merged but not released (no fixed-in), or released above this version, stands for it", () => {
     expect(planIssues(SKILL, drift, [], undefined, [{ number: 3, title: FP, state: "CLOSED", labels: [] }], "acme/shop-plugin")[0]!.existing).toBe(3);
     expect(planIssues(SKILL, drift, [], undefined, [{ number: 4, title: FP, state: "CLOSED", labels: [{ name: "fixed-in:v1.3.0" }] }], "acme/shop-plugin")[0]!.existing).toBe(4);
+    // A released fix above this version stands however long ago it was closed: the check runs an older binary.
+    const now = Date.parse("2026-12-18T05:00:00Z");
+    expect(planIssues(SKILL, drift, [], undefined, [{ number: 4, title: FP, state: "CLOSED", closedAt: "2026-11-01T00:00:00Z", labels: [{ name: "fixed-in:v1.3.0" }] }], "acme/shop-plugin", now)[0]!.existing).toBe(4);
   });
 
   test("several closed ones are judged as the Feedback skill does: by the most recently closed, against the highest fixed-in (review 1)", () => {
@@ -115,19 +118,23 @@ describe("planIssues", () => {
     const [p] = planIssues(SKILL, drift, [], undefined, closed, "acme/shop-plugin", now);
     expect(p!.existing).toBeUndefined();
     expect(p!.body).toContain("reported before in #7");
-    // The most recently closed one has no fixed-in yet (closed days ago): its fix is on the way, nothing new.
-    const pending = [{ ...closed[1]!, labels: [] }, { ...closed[0]!, labels: [{ name: "fixed-in:v1.0.0" }] }];
+    // The most recently closed one has no fixed-in yet (closed hours ago): its fix is on the way, nothing new.
+    const pending = [{ ...closed[1]!, closedAt: "2026-06-04T12:00:00Z", labels: [] }, { ...closed[0]!, labels: [{ name: "fixed-in:v1.0.0" }] }];
     expect(planIssues(SKILL, drift, [], undefined, pending, "acme/shop-plugin", now)[0]!.existing).toBe(7);
   });
 
-  test("a Drift issue closed long ago without a fixed-in label no longer stands for it: a new issue links it (review 3)", () => {
-    const now = Date.parse("2026-11-17T00:00:00Z");
-    const recent = [{ number: 7, title: FP, state: "CLOSED" as const, closedAt: "2026-11-10T00:00:00Z", labels: [] }];
-    expect(planIssues(SKILL, drift, [], undefined, recent, "acme/shop-plugin", now)[0]!.existing).toBe(7);
-    const old = [{ ...recent[0]!, closedAt: "2026-09-01T00:00:00Z" }];
-    const [p] = planIssues(SKILL, drift, [], undefined, old, "acme/shop-plugin", now);
-    expect(p!.existing).toBeUndefined();
-    expect(p!.body).toContain("reported before in #7");
+  test("a Drift issue closed without a fixed-in label stands for it for 24 hours, then a new issue links it (review 3, cph-activities#319)", () => {
+    const now = Date.parse("2026-12-18T05:00:00Z");
+    // Closed by hand as a blip 10 hours ago: a Drift seen once more right after is not filed again.
+    const blip = [{ number: 7, title: FP, state: "CLOSED" as const, closedAt: "2026-12-17T19:00:00Z", labels: [] }];
+    expect(planIssues(SKILL, drift, [], undefined, blip, "acme/shop-plugin", now)[0]!.existing).toBe(7);
+    // Closed two days ago and still drifting: no release follows a close without a fix, so the Drift is live again.
+    for (const closedAt of ["2026-12-16T13:25:00Z", "2026-09-01T00:00:00Z"]) {
+      const [p] = planIssues(SKILL, drift, [], undefined, [{ ...blip[0]!, closedAt }], "acme/shop-plugin", now);
+      expect(p!.existing).toBeUndefined();
+      // A stuck release looks the same from here: the body says the close had no released fix, so `fix` checks the release first.
+      expect(p!.body).toContain("This Drift was reported before in #7, closed without a released fix, and has come back.");
+    }
   });
 
   test("a check: or ci-session: issue closed in the last 14 days is not filed again; an older one is (review 3)", () => {
