@@ -64,7 +64,7 @@ Several matches are normal (a closed issue and the issue filed when it came back
 | feature request that looks like the same Task | ask the user whether to +1 it instead | only if they say it differs |
 | none | create an issue | yes |
 
-With no open match and several closed ones, judge the closed rows by the most recently closed match (`closedAt`), and compare `version` with the highest `fixed-in` label among all of them.
+With no open match and several closed ones, judge the closed rows by the most recently closed match (`closedAt`): whether it has a `fixed-in` label and when it was closed are its own, and when it has one, compare `version` with the highest `fixed-in` label among all of them. The +1 or the link goes to that match.
 
 ### 3. Draft
 
