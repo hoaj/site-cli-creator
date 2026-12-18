@@ -59,12 +59,12 @@ Several matches are normal (a closed issue and the issue filed when it came back
 |---|---|---|
 | open issue (if several, the lowest number) | +1 comment: `+1 on <version>, <os>` | no |
 | closed, `fixed-in` newer than `version` | tell the user to update the plugin and rerun | no |
-| closed, no `fixed-in` label: a bug or block, or Drift closed in the last 24 hours | tell the user a fix is merged and on its way; +1 comment so a stuck release shows | no |
+| closed, no `fixed-in` label (Drift: only when closed in the last 24 hours) | tell the user a fix is merged and on its way; +1 comment so a stuck release shows | no |
 | closed, `fixed-in` at or below `version`, or Drift closed over 24 hours ago with no `fixed-in` label (closed without a fix: a release follows a fix within minutes) | create an issue that links the closed one (it came back) | yes |
 | feature request that looks like the same Task | ask the user whether to +1 it instead | only if they say it differs |
 | none | create an issue | yes |
 
-With no open match and several closed ones, judge the closed rows by the most recently closed match (`closedAt`): whether it has a `fixed-in` label and when it was closed are its own, and when it has one, compare `version` with the highest `fixed-in` label among all of them. The +1 or the link goes to that match.
+Drift means a match titled with a Fingerprint; a `bug:` title is a bug or block, whatever its labels. With no open match and several closed ones, judge the closed rows by the most recently closed match (`closedAt`): whether it has a `fixed-in` label and when it was closed are its own, and when it has one, compare `version` with the highest `fixed-in` label among all of them. The +1 or the link goes to that match.
 
 ### 3. Draft
 

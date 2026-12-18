@@ -252,7 +252,7 @@ describe("SPEC behaviours in the skills", () => {
   test("starter feedback dedups by exact title and covers all five outcomes", () => {
     const md = read(join(GEN, "starter/feedback/SKILL.md"));
     expect(md).toContain("exactly the title");
-    for (const s of ["open issue", "closed, `fixed-in` newer", "closed, no `fixed-in` label: a bug or block, or Drift closed in the last 24 hours", "Drift closed over 24 hours ago with no `fixed-in` label", "links the closed one", "| none | create an issue"]) expect(md).toContain(s);
+    for (const s of ["open issue", "closed, `fixed-in` newer", "closed, no `fixed-in` label (Drift: only when closed in the last 24 hours)", "Drift closed over 24 hours ago with no `fixed-in` label", "links the closed one", "| none | create an issue"]) expect(md).toContain(s);
     expect(md).toContain("--label feature");
     // Drift and bugs carry their own labels, so the queue filters with one click; dedup stays by title.
     expect(md).toMatch(/\| drift \| the Fingerprint, exactly \| `drift` \|/);
