@@ -12,7 +12,7 @@ export function problem(md: string): string | null {
   try {
     description = (Bun.YAML.parse(block) as { description?: unknown } | null)?.description;
   } catch (e) {
-    return `not valid YAML (${(e as Error).message}): put the description in double quotes`;
+    return `not valid YAML (${(e as Error).message}): put the description in double quotes, with \\" for a double quote inside it`;
   }
   if (typeof description !== "string" || !description.trim()) return "no description";
   // Without quotes, " #" starts a comment: YAML reads only what is before it.
