@@ -32,6 +32,14 @@ type PageAnswer = { redirect: true } | { status: number; url: string; headers: [
 /** A transport failure the Client reports as network after its retries, like a refused connection. */
 const transportError = (code: string) => Object.assign(new Error(`browser request failed: ${code}`), { code: `browser-${code}` });
 
+/**
+ * Waits for the page's `load`. On some pages it never fires (#230): then what is still loading is stopped, so no late
+ * answer replaces the session's cookies and no late reload interrupts a request.
+ */
+async function loaded(page: Page): Promise<void> {
+  await page.waitForLoadState("load", { timeout: PAGE_TIMEOUT_MS }).catch(() => page.evaluate(() => window.stop()).catch(() => {}));
+}
+
 export function browserTransport(site: Site, options: { env: Env; note(message: string): void }): BrowserTransport {
   const { env } = options;
   const origin = effectiveOrigin(site, env);
@@ -51,7 +59,8 @@ export function browserTransport(site: Site, options: { env: Env; note(message: 
     await setCookies(context, origin, cookieHeader);
     const page = await context.newPage();
     options.note(`opening ${origin} in Chrome${headless ? " (headless)" : ""}; requests go from that tab`);
-    await page.goto(`${origin}/`, { waitUntil: "load", timeout: PAGE_TIMEOUT_MS });
+    await page.goto(`${origin}/`, { waitUntil: "commit", timeout: PAGE_TIMEOUT_MS });
+    await loaded(page);
     // A challenge page often sets its cookie and reloads after `load`: let it finish first.
     await page.waitForLoadState("networkidle", { timeout: SETTLE_MS }).catch(() => {});
     if (new URL(page.url()).origin !== new URL(origin).origin) {
@@ -129,7 +138,7 @@ export function browserTransport(site: Site, options: { env: Env; note(message: 
         }
         // The page navigated while the request was in flight (a reload, a redirect of its own). A GET
         // is safe to send again once it has loaded; anything else may have reached the site.
-        await page.waitForLoadState("load", { timeout: PAGE_TIMEOUT_MS }).catch(() => {});
+        await loaded(page);
         if ((method === "GET" || method === "HEAD") && attempt < NAVIGATION_RETRIES) continue;
         throw transportError("navigated");
       }

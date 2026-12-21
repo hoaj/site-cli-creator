@@ -300,6 +300,14 @@ ws.onmessage = () => postMessage("done");`;
 const SHARED_WORKER = `const ws = new WebSocket("ws://" + location.host + "/live/shared");
 ws.onopen = () => ws.send("from a SharedWorker");`;
 
+// Pages whose `load` never fires (#230): the image never answers, or a stylesheet that holds back the page's own scripts too.
+const NEVER_LOADS_PAGE = `<!doctype html><html><body><img src="/never-answers"><script>
+fetch("/data/profile").then((r) => r.json()).then(() => (window.loaded = true));
+</script></body></html>`;
+const STUCK_STYLESHEET_PAGE = `<!doctype html><html><head><script>
+fetch("/data/profile").then((r) => r.json()).then(() => (window.loaded = true));
+</script><link rel="stylesheet" href="/never-answers"><script>window.styled = true;</script></head><body></body></html>`;
+
 function json(body: unknown, init: ResponseInit = {}) {
   return new Response(JSON.stringify(body), {
     ...init,
@@ -319,6 +327,7 @@ const SCRIPT = `export default async (page) => {
 beforeAll(() => {
   work = mkdtempSync(join(tmpdir(), "capture-test-"));
   writeFileSync(join(work, "script.ts"), SCRIPT);
+  writeFileSync(join(work, "loaded.ts"), "export default async (page) => {\n  await page.waitForFunction(() => window.loaded === true);\n};\n");
   writeFileSync(join(work, "broken.ts"), "export default async () => { throw new Error('nope'); };\n");
   writeFileSync(join(work, "signed-in.ts"), "export default async (page) => {\n  await page.waitForFunction(() => !!window.loaded);\n  const state = await page.evaluate(() => window.loaded);\n  if (state !== 'yes') throw new Error('page did not load: ' + state);\n};\n");
   // Opens the shop in a second window, closes the Task window, then never finishes on its own.
@@ -383,6 +392,12 @@ beforeAll(() => {
       if (url.pathname === "/shared-worker.js") return new Response(SHARED_WORKER, { headers: { "content-type": "text/javascript" } });
       if (url.pathname.startsWith("/api/") || url.pathname.endsWith(".json")) blockedReceived.push(`${req.method} ${url.pathname}`);
       if (url.pathname === "/") return new Response(PAGE, { headers: { "content-type": "text/html" } });
+      if (url.pathname === "/never-loads") return new Response(NEVER_LOADS_PAGE, { headers: { "content-type": "text/html" } });
+      if (url.pathname === "/stuck-stylesheet") return new Response(STUCK_STYLESHEET_PAGE, { headers: { "content-type": "text/html" } });
+      if (url.pathname === "/never-answers") {
+        srv.timeout(req, 0); // Bun would close the idle connection after 10 s, and `load` would fire
+        return new Promise<Response>(() => {});
+      }
       if (url.pathname === "/guarded") return new Response(GUARDED_PAGE, { headers: { "content-type": "text/html" } });
       if (url.pathname === "/needs-me") return new Response(NEEDS_ME_PAGE, { headers: { "content-type": "text/html" } });
       if (url.pathname === "/hop") return Response.redirect(`http://127.0.0.1:${server.port}/api/after-redirect`, 302);
@@ -550,6 +565,28 @@ function assertNoValues(text: string) {
 }
 
 describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
+  for (const path of ["/never-loads", "/stuck-stylesheet"]) {
+    test(`a start page whose load event never fires still gets its --script (#230): ${path}`, async () => {
+      const r = await capture(join(work, `${path.slice(1)}-skill`), ["--script", join(work, "loaded.ts")], path);
+      expect(r.code, r.stderr).toBe(0);
+      expect(r.out.stoppedBy).toBe("script finished");
+      expect(r.out.operations.map((o: { operation: string }) => o.operation)).toContain("GET /data/profile");
+      expect(r.stderr).toContain("still loading after 10 s");
+    }, 90_000);
+  }
+
+  test("a start page that cannot be reached still fails before the --script (#230)", async () => {
+    const skill = join(work, "unreachable-skill");
+    const dropper = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { open: (s) => void s.end(), data() {} } });
+    try {
+      const r = await capture(skill, ["--script", join(work, "loaded.ts"), "--url", `http://127.0.0.1:${dropper.port}/`]);
+      expect(r.code).toBe(1);
+      expect(r.everything).toContain("could not open --url");
+    } finally {
+      dropper.stop(true);
+    }
+  }, 90_000);
+
   test("read Task: shapes only, writes aborted, other hosts ignored", async () => {
     writesReceived = [];
     const r = await capture(join(work, "read-skill"), ["--script", join(work, "script.ts")]);

@@ -30,10 +30,10 @@ describe("manifests", () => {
   const paths = [".claude-plugin/plugin.json", ".cursor-plugin/plugin.json", ".github/plugin/plugin.json"];
   const manifests = paths.map((p) => JSON.parse(read(join(PLUGIN, p))));
 
-  test("version 0.35.4, both skills exist", () => {
+  test("version 0.35.5, both skills exist", () => {
     manifests.forEach((m) => {
       expect(m.name).toBe("site-cli-creator");
-      expect(m.version).toBe("0.35.4");
+      expect(m.version).toBe("0.35.5");
       expect(m.skills).toEqual(["./skills/site-cli-creator", "./skills/site-cli-creator-feedback"]);
       for (const s of m.skills) expect(existsSync(join(PLUGIN, s, "SKILL.md"))).toBe(true);
     });
@@ -497,7 +497,10 @@ describe.skipIf(!IN_REPO)(`generator CI workflow${REPO_REASON}`, () => {
       const edit = text.indexOf("gh release edit");
       expect(text).toContain("--draft --target \"$GITHUB_SHA\"");
       expect(text).toContain("--generate-notes");
-      expect(text).toContain('gh release upload "$TAG" "dist/$SKILL-$TARGET$ext" --clobber');
+      expect(text).toContain('gh release upload "$TAG" dist/* --clobber');
+      // One build job per skill: a skill × target matrix passes GitHub's 256 jobs at 52 skills, and nothing is released (#229).
+      expect(text).toMatch(/\n      matrix:\n        skill: [^\n]+\n    defaults:/);
+      expect(text).toContain("for target in darwin-arm64 darwin-x64 linux-x64 linux-arm64 windows-x64; do");
       expect(text).toContain("--draft=false");
       expect(draft).toBeGreaterThan(-1);
       expect(upload).toBeGreaterThan(draft);
