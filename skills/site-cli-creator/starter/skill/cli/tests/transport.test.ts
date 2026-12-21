@@ -298,6 +298,21 @@ describe.skipIf(skip)("transport browser", () => {
     expect(await run(["ok", "show"], app({ origin: stuck.url.origin, transport: "browser" }))).toEqual({ output: { id: "ok", total: 0 }, code: 0 });
   }, 60_000);
 
+  test("a slow front page is waited for: nothing is sent before its load event has set the site's cookie (#232, review)", async () => {
+    const slow = Bun.serve({
+      port: 0,
+      idleTimeout: 0,
+      fetch: async (req) => {
+        const { pathname } = new URL(req.url);
+        if (pathname === "/") return new Response(`<!doctype html><img src="/slow"><script>onload = () => { document.cookie = "ok=1; path=/"; };</script>`, { headers: { "content-type": "text/html" } });
+        if (pathname === "/slow") return Bun.sleep(17_000).then(() => new Response("", { status: 404 }));
+        return cookieOf(req, "ok") === "1" ? Response.json({ id: "ok", total: 0 }) : new Response("blocked", { status: 403 });
+      },
+    });
+    minis.push(slow);
+    expect(await run(["ok", "show"], app({ origin: slow.url.origin, transport: "browser" }))).toEqual({ output: { id: "ok", total: 0 }, code: 0 });
+  }, 60_000);
+
   test("a front page that reloads itself once its script has run is waited for (review)", async () => {
     const mini = miniSite(
       () =>
