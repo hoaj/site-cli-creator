@@ -132,6 +132,9 @@ async function launch(profile: string, headless: boolean): Promise<BrowserContex
 /** How often a headed Capture reminds stderr that it is still recording (SITE_CLI_CAPTURE_HINT_MS overrides). */
 const HINT_MS = Number(process.env.SITE_CLI_CAPTURE_HINT_MS) || 30_000;
 
+/** How long the start page may take to load: on some pages `load` never fires (a map, a widget or a stylesheet that never answers, #230). */
+const LOAD_MS = 10_000;
+
 /** How long a failed --script waits for the stop its failure may come from (the Task window closing). */
 const STOP_GRACE_MS = 1_000;
 
@@ -604,7 +607,10 @@ async function drive(page: Page, stop: Stop, { startUrl, script, explore }: Opti
   let scriptError: Error | undefined;
   let stoppedBy: string;
   try {
-    await page.goto(startUrl);
+    await page.goto(startUrl, { waitUntil: "commit" });
+    await page.waitForLoadState("load", { timeout: LOAD_MS }).catch(() => {
+      if (!page.isClosed()) progress(`the start page is still loading after ${LOAD_MS / 1000} s; going on without waiting for the rest`);
+    });
   } catch (error) {
     if (script) scriptError = new Error(`could not open --url: ${firstLine((error as Error).message)}`);
     else progress(`could not open --url (${firstLine((error as Error).message)}); navigate in the browser`);

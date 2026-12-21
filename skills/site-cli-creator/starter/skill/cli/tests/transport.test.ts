@@ -283,6 +283,21 @@ describe.skipIf(skip)("transport browser", () => {
     }
   }, 60_000);
 
+  test("a front page whose load event never fires still gives a tab to send from (#230)", async () => {
+    const stuck = Bun.serve({
+      port: 0,
+      idleTimeout: 0, // Bun would close the idle connection after 10 s, and `load` would fire
+      fetch: (req) => {
+        const { pathname } = new URL(req.url);
+        if (pathname === "/") return new Response(`<!doctype html><script>document.cookie = "ok=1; path=/";</script><link rel="stylesheet" href="/never-answers"><script></script>`, { headers: { "content-type": "text/html" } });
+        if (pathname === "/never-answers") return new Promise<Response>(() => {});
+        return cookieOf(req, "ok") === "1" ? Response.json({ id: "ok", total: 0 }) : new Response("blocked", { status: 403 });
+      },
+    });
+    minis.push(stuck);
+    expect(await run(["ok", "show"], app({ origin: stuck.url.origin, transport: "browser" }))).toEqual({ output: { id: "ok", total: 0 }, code: 0 });
+  }, 60_000);
+
   test("a front page that reloads itself once its script has run is waited for (review)", async () => {
     const mini = miniSite(
       () =>

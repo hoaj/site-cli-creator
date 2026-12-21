@@ -15,6 +15,8 @@ import { effectiveOrigin, type Env, type Fetch, type Site } from "./site";
 export type BrowserTransport = { fetch: Fetch; cookies(cookieHeader?: string): Promise<Record<string, string>>; close(): Promise<void> };
 
 const PAGE_TIMEOUT_MS = 30_000;
+/** How long the front page may take to load: on some pages `load` never fires (#230). */
+const LOAD_MS = 10_000;
 /** How long the front page may keep loading after `load` (a challenge that reloads, late scripts). */
 const SETTLE_MS = 5_000;
 const REQUEST_TIMEOUT_MS = 60_000;
@@ -51,7 +53,8 @@ export function browserTransport(site: Site, options: { env: Env; note(message: 
     await setCookies(context, origin, cookieHeader);
     const page = await context.newPage();
     options.note(`opening ${origin} in Chrome${headless ? " (headless)" : ""}; requests go from that tab`);
-    await page.goto(`${origin}/`, { waitUntil: "load", timeout: PAGE_TIMEOUT_MS });
+    await page.goto(`${origin}/`, { waitUntil: "commit", timeout: PAGE_TIMEOUT_MS });
+    await page.waitForLoadState("load", { timeout: LOAD_MS }).catch(() => {});
     // A challenge page often sets its cookie and reloads after `load`: let it finish first.
     await page.waitForLoadState("networkidle", { timeout: SETTLE_MS }).catch(() => {});
     if (new URL(page.url()).origin !== new URL(origin).origin) {
