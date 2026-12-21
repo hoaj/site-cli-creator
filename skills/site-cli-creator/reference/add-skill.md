@@ -81,7 +81,7 @@ Run [add-task.md](add-task.md) from step 3 for the first Task (its Capture exist
 
 ## 6. Description
 
-Rewrite the `description` in `<skill>/SKILL.md` to name the site and the Tasks, starting with "Use when", and the `## When NOT to use` list to name what the skill leaves out (writes it lacks, other people's accounts). Leave the lines between `<!-- never:start -->` and `<!-- never:end -->` alone: `regen` writes the `never` list there.
+Rewrite the `description` in `<skill>/SKILL.md` to name the site and the Tasks, starting with "Use when" (one line in double quotes, with `\"` for a double quote inside it: without them YAML refuses a colon and a space, and the skill does not load), and the `## When NOT to use` list to name what the skill leaves out (writes it lacks, other people's accounts). Leave the lines between `<!-- never:start -->` and `<!-- never:end -->` alone: `regen` writes the `never` list there.
 
 ## 7. Bump and PR
 
