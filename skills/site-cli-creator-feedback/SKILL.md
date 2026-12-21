@@ -1,6 +1,6 @@
 ---
 name: site-cli-creator-feedback
-description: Files a problem with the site-cli-creator generator as a GitHub issue on hoaj/site-cli-creator, after the user approves the text. Use when the Capture tool or another generator tool fails or records wrong shapes, a mode (new, add-skill, add-task, fix) breaks or misleads, a bug in a generated plugin traces back to the Starter code, or the generator's guidance turned out wrong (a bug); or when the generator cannot do what the maintainer needs (a feature request); or when the user says "report this" about site-cli-creator. Not for a generated plugin's own Drift, bugs or feature requests: those go to that plugin's <plugin>-feedback skill.
+description: "Files a problem with the site-cli-creator generator as a GitHub issue on hoaj/site-cli-creator, after the user approves the text. Use when the Capture tool or another generator tool fails or records wrong shapes, a mode (new, add-skill, add-task, fix) breaks or misleads, a bug in a generated plugin traces back to the Starter code, or the generator's guidance turned out wrong (a bug); or when the generator cannot do what the maintainer needs (a feature request); or when the user says \"report this\" about site-cli-creator. Not for a generated plugin's own Drift, bugs or feature requests: those go to that plugin's <plugin>-feedback skill."
 ---
 
 # site-cli-creator feedback

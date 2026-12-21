@@ -288,7 +288,7 @@ The envelope is everything the Feedback skill needs, and the CLI is responsible 
   - **Discovery:** `help` lists each command's output shape compactly. An MCP tool with an object output carries `outputSchema` (`z.toJSONSchema(output, { io: "input" })`, without `additionalProperties: false`, since the printed value may carry keys the schema does not name); a write tool has no `outputSchema` (its dry run is not its output, and a tool with one must return structured content): its dry run and result are sent as before, and the result is still checked. A tool whose output is not an object has none, and an error result never carries `structuredContent` where an `outputSchema` is advertised.
 
 **SKILL.md** (about 45–60 lines):
-1. Frontmatter with only `name` and `description`. The version goes in an HTML comment below it, because a `version:` key breaks Copilot.
+1. Frontmatter with only `name` and `description`. The version goes in an HTML comment below it, because a `version:` key breaks Copilot. The frontmatter is YAML: a `description` with a colon and a space, or a space and a `#`, is in double quotes.
 2. A short intro (session, network and input failures never go to the Feedback skill):
    - `bin/<skill>` is in this skill's folder, and output is JSON;
    - write commands: show the user the dry run and get an explicit yes before rerunning with `--confirm`;

@@ -390,6 +390,7 @@ describe.skipIf(!realStarterReady)("against the real Starter code", () => {
       "scripts/version-check.ts",
       "scripts/browser-tests.ts",
       "tests/version-sync.test.ts",
+      "tests/skill-frontmatter.test.ts",
       "tests/browser-tests.test.ts",
       "generated.json",
       "README.md",
