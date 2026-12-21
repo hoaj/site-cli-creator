@@ -143,9 +143,10 @@ jobs:
       contents: write
     strategy:
       fail-fast: true
+      # One job per skill builds every target: GitHub allows 256 jobs in a matrix, and one per
+      # skill and target would pass that at 52 skills.
       matrix:
         skill: ${{ fromJSON(needs.plan.outputs.skills) }}
-        target: [darwin-arm64, darwin-x64, linux-x64, linux-arm64, windows-x64]
     defaults:
       run:
         working-directory: __PLUGIN_DIR__/skills/${{ matrix.skill }}/cli
@@ -162,14 +163,15 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.plan.outputs.tag }}
           SKILL: ${{ matrix.skill }}
-          TARGET: ${{ matrix.target }}
         run: |
-          ext=""
-          if [ "$TARGET" = windows-x64 ]; then ext=".exe"; fi
-          bun build.ts "bun-$TARGET" "dist/$SKILL-$TARGET$ext"
+          for target in darwin-arm64 darwin-x64 linux-x64 linux-arm64 windows-x64; do
+            ext=""
+            if [ "$target" = windows-x64 ]; then ext=".exe"; fi
+            bun build.ts "bun-$target" "dist/$SKILL-$target$ext"
+          done
           ls -la dist
           # --clobber: a rerun of a failed run replaces what an earlier attempt uploaded.
-          gh release upload "$TAG" "dist/$SKILL-$TARGET$ext" --clobber
+          gh release upload "$TAG" dist/* --clobber
 
   publish:
     needs: [plan, build]

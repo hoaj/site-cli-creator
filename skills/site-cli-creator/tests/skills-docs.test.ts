@@ -497,7 +497,10 @@ describe.skipIf(!IN_REPO)(`generator CI workflow${REPO_REASON}`, () => {
       const edit = text.indexOf("gh release edit");
       expect(text).toContain("--draft --target \"$GITHUB_SHA\"");
       expect(text).toContain("--generate-notes");
-      expect(text).toContain('gh release upload "$TAG" "dist/$SKILL-$TARGET$ext" --clobber');
+      expect(text).toContain('gh release upload "$TAG" dist/* --clobber');
+      // One build job per skill: a skill × target matrix passes GitHub's 256 jobs at 52 skills, and nothing is released (#229).
+      expect(text).toMatch(/\n      matrix:\n        skill: [^\n]+\n    defaults:/);
+      expect(text).toContain("for target in darwin-arm64 darwin-x64 linux-x64 linux-arm64 windows-x64; do");
       expect(text).toContain("--draft=false");
       expect(draft).toBeGreaterThan(-1);
       expect(upload).toBeGreaterThan(draft);
