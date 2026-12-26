@@ -18,14 +18,17 @@ const BLOCK_PAGES: [RegExp, string][] = [
   [/captcha-delivery\.com/i, "datadome"],
   [/px-captcha|_pxCaptcha/i, "perimeterx"],
   [/Incapsula incident/i, "imperva"],
+  // Shown to some addresses on every request, with status 200.
+  [/<title>One moment, please\.\.\.<\/title>|Access denied by Imunify360/i, "imunify360"],
   // Akamai's Access Denied page writes them as HTML entities.
   // Its reference has four parts (#18.5b3c1002.1700000000.1a2b3c): an ordinary "Reference #2.1" is no block.
   [/errors(?:\.|&#46;)edgesuite(?:\.|&#46;)net|Reference(?: |&#32;)(?:#|&#35;)\d+(?:(?:\.|&#46;)[0-9a-f]+){3}\b/i, "akamai"],
 ];
-/** A refusal of an API call as JSON (DataDome's captcha url, PerimeterX's block script), never data. */
+/** A refusal of an API call as JSON (DataDome's captcha url, PerimeterX's block script, Imunify360's message), never data. */
 const BLOCK_JSON: [RegExp, string][] = [
   [/captcha-delivery\.com/i, "datadome"],
   [/"blockScript"\s*:/, "perimeterx"],
+  [/Access denied by Imunify360/i, "imunify360"],
 ];
 /**
  * A captcha or "checking your browser" wall: only as a refusal, and never a page with a password

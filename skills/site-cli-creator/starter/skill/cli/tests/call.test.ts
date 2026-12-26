@@ -1560,6 +1560,8 @@ describe("bot block: network with `blocked`, never Drift, no sign-in spent on it
       [html(`<div id="px-captcha"></div>`, 403), "perimeterx"],
       [html("Request unsuccessful. Incapsula incident ID: 0-0", 403), "imperva"],
       [html(`<div class="g-recaptcha"></div>`, 403), "captcha"],
+      [html(`<title>One moment, please...</title><div id="text">Please wait while your request is being verified...</div>`), "imunify360"],
+      [json({ message: "Access denied by Imunify360 bot-protection. IPs used for automation should be whitelisted" }, 403), "imunify360"],
     ];
     for (const [res, vendor] of cases) expect((await blocked(() => res.clone())).e.details.blocked).toBe(vendor);
   });
