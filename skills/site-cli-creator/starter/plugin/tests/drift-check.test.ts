@@ -175,6 +175,23 @@ describe("planIssues", () => {
     expect(p!.body).not.toContain("dailyCheck: false");
   });
 
+  test("Imunify360 refuses some of the runners' addresses, not the CLI: a day the site did not answer, until every run for three days met it", () => {
+    const wall = classify(5, JSON.stringify({ error: { kind: "network", message: "m", blocked: "imunify360" } }));
+    expect(wall).toMatchObject({ result: "network", kind: "imunify360" });
+    const now = Date.parse("2026-11-17T05:20:00Z");
+    // Two unlucky addresses in a row are no lasting refusal.
+    expect(lastingWall(SKILL, wall, { "shop:shop:imunify360": "2026-11-16T05:20:00Z" }, now)).toBe(wall);
+    // A row of the other kind is not its own, either way round.
+    const walls: Record<string, string> = { "shop:shop": "2026-11-10T05:20:00Z" };
+    expect(lastingWall(SKILL, wall, walls, now)).toBe(wall);
+    expect(walls).toEqual({ "shop:shop:imunify360": "2026-11-17T05:20:00.000Z" });
+    const signIn = classify(5, JSON.stringify({ error: { kind: "network", blocked: "sign-in-wall" } }));
+    expect(lastingWall(SKILL, signIn, { "shop:shop:imunify360": "2026-11-10T05:20:00Z" }, now)).toBe(signIn);
+    const [p] = planIssues(SKILL, lastingWall(SKILL, wall, { "shop:shop:imunify360": "2026-11-14T05:30:00Z" }, now), [], undefined, [], "acme/shop-plugin");
+    expect(p).toMatchObject({ title: "check: shop:shop: the daily check failed (blocked)", labels: ["bug"] });
+    expect(p!.body).toContain("dailyCheck: false");
+  });
+
   test("a secret the workflow does not pass, or one with no session in it, is said in the issue itself", () => {
     const [issue] = planIssues(SKILL, { result: "error", detail: "drift-check.yml does not pass the skill's session", drifts: [], kind: "secret" }, [], undefined, [], "acme/shop-plugin");
     expect(issue!.body).toContain("drift-check.yml does not pass the skill's session");
