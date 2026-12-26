@@ -14,7 +14,7 @@
 //   exit 5 (network)  reported in the run's summary only; a sign-in wall (blocked "sign-in-wall") too, until it
 //                     has been seen on every run for a day (--walls keeps since when; --dry-run leaves it as it was): then
 //                     "check: <plugin>:<skill>: the daily check failed (sign-in-wall)", label bug; so is Imunify360
-//                     (blocked "imunify360"), which refuses some runners' addresses only, filed as (blocked)
+//                     (blocked "imunify360"), which refuses some runners' addresses only, after three days, filed as (blocked)
 //
 // A skill whose site.ts says `dailyCheck: false` (the maintainer's answer when add-skill asked) is left out.
 // A login skill is checked only when the secret SESSION_<PLUGIN>_<SKILL> holds its session.json
@@ -136,21 +136,26 @@ export function classify(code: number, stdout: string): Outcome {
 
 /** How long a sign-in wall must have been seen, on every run, before it is filed: a day, less the schedule's delays. */
 export const WALL_LASTS_MS = 20 * 3600 * 1000;
+/** The same for Imunify360, by the runner's address: three days, since a daily run may well draw a refused one twice in a row. */
+export const ADDRESS_WALL_LASTS_MS = 68 * 3600 * 1000;
 
 /**
  * A sign-in wall seen on every run for WALL_LASTS_MS is no busy address but a site that now wants a sign-in for the
- * content (SPEC §10): an error, filed once. So is Imunify360 on every run: it refuses more than the odd address. `walls` holds, per `<plugin>:<skill>`, when the wall was first seen in an
- * unbroken row of walled runs (drift-check.yml keeps the file between runs); any other outcome ends the row.
+ * content (SPEC §10): an error, filed once. So is Imunify360 on every run for
+ * ADDRESS_WALL_LASTS_MS: it refuses more than the odd address. `walls` holds, per `<plugin>:<skill>` (Imunify360's with
+ * `:imunify360` after it), when the wall was first seen in an unbroken row of walled runs (drift-check.yml keeps the file between runs); any other outcome ends the row.
  */
 export function lastingWall(s: Skill, o: Outcome, walls: Record<string, string>, now = Date.now()): Outcome {
-  const key = `${s.plugin}:${s.skill}`;
-  if (o.kind !== "sign-in-wall" && o.kind !== "imunify360") {
-    delete walls[key];
-    return o;
-  }
+  const signIn = `${s.plugin}:${s.skill}`;
+  const address = `${signIn}:imunify360`;
+  if (o.kind !== "sign-in-wall") delete walls[signIn];
+  if (o.kind !== "imunify360") delete walls[address];
+  if (o.kind !== "sign-in-wall" && o.kind !== "imunify360") return o;
+  const byAddress = o.kind === "imunify360";
+  const key = byAddress ? address : signIn;
   walls[key] ??= new Date(now).toISOString();
-  if (now - Date.parse(walls[key]) < WALL_LASTS_MS) return o;
-  if (o.kind === "imunify360") return { result: "error", detail: `the site's Imunify360 has refused the runner on every run since ${walls[key]}`, drifts: [], kind: "blocked" };
+  if (now - Date.parse(walls[key]) < (byAddress ? ADDRESS_WALL_LASTS_MS : WALL_LASTS_MS)) return o;
+  if (byAddress) return { result: "error", detail: `the site's Imunify360 has refused the runner on every run since ${walls[key]}`, drifts: [], kind: "blocked" };
   return { result: "error", detail: `the site has shown the runner its sign-in page on every run since ${walls[key]}`, drifts: [], kind: "sign-in-wall" };
 }
 
