@@ -162,7 +162,7 @@ Two limits to know about:
 - **Sites with a login:** the daily check skips such a site until you store a login for the site as a GitHub secret, and you have to renew that login when it expires. You can also turn the daily check off for a site.
 - **Changed meaning:** the check looks at the shape of the answer. A field that keeps its name and type but now means something else can slip through.
 
-The fix doesn't start by itself. If you want that, [cph-activities](https://github.com/hoaj/cph-activities/tree/main/fixer) shows one way to let a cloud agent do it.
+The fix doesn't start by itself. If you want that, [hvaskerder](https://github.com/hoaj/hvaskerder/tree/main/maintainer) shows one way to let a cloud agent do it.
 
 ## How it compares
 
@@ -205,7 +205,7 @@ With [WebMCP](https://developer.chrome.com/docs/ai/webmcp), a site offers its ow
 
 ## More examples
 
-- [cph-activities](https://github.com/hoaj/cph-activities): events in Copenhagen, from many sites in one plugin.
+- [hvaskerder](https://github.com/hoaj/hvaskerder): events in Copenhagen, from many sites in one plugin.
 - [boligher](https://github.com/hoaj/boligher): rental homes from Danish landlords.
 - [logbuy](https://github.com/hoaj/logbuy-plugin): employee deals, on a site that needs a login.
 
