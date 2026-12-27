@@ -64,7 +64,7 @@ Every mode that adds or changes a Task runs this loop. Steps are in [reference/a
 - Command names are `<noun> <verb>` in English (`subscription show`, `bill list`), one per Task; the file is `commands/<noun>-<verb>.ts`.
 - `registry.ts` and the `## Commands` table are written only by `regen.ts`. Edit everything else in the plugin freely: it owns its files.
 - Only the release build compiles. Run the CLI from source while developing: `cd <skill>/cli && bun src/main.ts <command>`. Set `SITE_CLI_NONINTERACTIVE=1` on those runs: an expired login then exits 4 at once instead of opening Chrome and waiting up to 10 minutes (run `login`, then rerun a read; a write that got the sign-in page may have taken effect: check on the site first, see [contracts.md](reference/contracts.md#sitets)).
-- **Friction is feedback.** Whenever the generator gets in the way in any mode (a tool fails or misleads, guidance is wrong or missing, a step needed a workaround, guesswork or several tries), offer the sibling skill `site-cli-creator-feedback` when it happens, so the next plugin built with this skill goes smoother; then go on with the workaround.
+- **Friction is feedback.** Whenever the generator gets in the way in any mode (a tool fails or misleads, guidance is wrong or missing, a step needed a workaround, guesswork or several tries), offer `site-cli-creator-feedback` when it happens, so the next plugin built with this skill goes smoother; then go on with the workaround. That is this generator's own Feedback skill, a sibling of this one, filing on `hoaj/site-cli-creator`; the generated plugin's `<plugin>-feedback` is a different skill, for that plugin's own Drift, bugs and missing Tasks on its repo.
 
 ## Tools
 
