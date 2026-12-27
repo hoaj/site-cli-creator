@@ -64,7 +64,10 @@ Every mode that adds or changes a Task runs this loop. Steps are in [reference/a
 - Command names are `<noun> <verb>` in English (`subscription show`, `bill list`), one per Task; the file is `commands/<noun>-<verb>.ts`.
 - `registry.ts` and the `## Commands` table are written only by `regen.ts`. Edit everything else in the plugin freely: it owns its files.
 - Only the release build compiles. Run the CLI from source while developing: `cd <skill>/cli && bun src/main.ts <command>`. Set `SITE_CLI_NONINTERACTIVE=1` on those runs: an expired login then exits 4 at once instead of opening Chrome and waiting up to 10 minutes (run `login`, then rerun a read; a write that got the sign-in page may have taken effect: check on the site first, see [contracts.md](reference/contracts.md#sitets)).
-- **Friction is feedback.** Whenever the generator gets in the way in any mode (a tool fails or misleads, guidance is wrong or missing, a step needed a workaround, guesswork or several tries), offer `site-cli-creator-feedback` when it happens, so the next plugin built with this skill goes smoother; then go on with the workaround. That is this generator's own Feedback skill, a sibling of this one, filing on `hoaj/site-cli-creator`; the generated plugin's `<plugin>-feedback` is a different skill, for that plugin's own Drift, bugs and missing Tasks on its repo.
+- **Friction is feedback.** This generator has its own Feedback skill, `site-cli-creator-feedback`, next to this one; it files on `hoaj/site-cli-creator` so the next plugin built with this skill goes smoother. It is not the generated plugin's `<plugin>-feedback`, which files that plugin's own Drift, bugs and missing Tasks on the plugin's repo. In every mode:
+  1. **Note each friction point as it happens** and carry on with the workaround: a tool fails or misleads, guidance is wrong or missing, or a step needed a workaround, guesswork or several tries.
+  2. **Offer them at the end of the mode**, before the PR: show the list and offer `site-cli-creator-feedback` for each point, one issue per point. Don't interrupt a Capture or the user's sign-in to ask.
+  3. **A blocker is offered at once:** when the generator stops the mode and no workaround exists.
 
 ## Tools
 

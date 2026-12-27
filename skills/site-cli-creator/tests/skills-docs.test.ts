@@ -188,6 +188,7 @@ describe("skills", () => {
   test("friction in any mode goes to site-cli-creator-feedback, so the next build goes better", () => {
     const rules = read(skills.generator).split("\n## Rules\n")[1]!.split("\n## ")[0]!;
     expect(rules).toMatch(/friction.*`site-cli-creator-feedback`/i);
+    for (const s of ["`<plugin>-feedback`", "at the end of the mode", "blocker"]) expect(rules).toContain(s); // not the plugin's own Feedback skill; don't interrupt a Capture
     expect(frontmatter(read(skills.generatorFeedback)).description).toMatch(/friction/i);
   });
 
