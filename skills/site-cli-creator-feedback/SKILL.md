@@ -1,6 +1,6 @@
 ---
 name: site-cli-creator-feedback
-description: "Files a problem with the site-cli-creator generator as a GitHub issue on hoaj/site-cli-creator, after the user approves the text. Use when the Capture tool or another generator tool fails or records wrong shapes, a mode (new, add-skill, add-task, fix) breaks or misleads, a bug in a generated plugin traces back to the Starter code, or the generator's guidance turned out wrong (a bug); or when the generator cannot do what the maintainer needs (a feature request); or when the user says \"report this\" about site-cli-creator. Not for a generated plugin's own Drift, bugs or feature requests: those go to that plugin's <plugin>-feedback skill."
+description: "Files a problem with the site-cli-creator generator as a GitHub issue on hoaj/site-cli-creator, after the user approves the text. Use when the Capture tool or another generator tool fails or records wrong shapes, a mode (new, add-skill, add-task, fix) breaks or misleads, a bug in a generated plugin traces back to the Starter code, or the generator's guidance turned out wrong (a bug); when anything in the generator caused friction during a build or maintenance (a workaround, guesswork, several tries) that a fix would spare the next build; or when the generator cannot do what the maintainer needs (a feature request); or when the user says \"report this\" about site-cli-creator. Not for a generated plugin's own Drift, bugs or feature requests: those go to that plugin's <plugin>-feedback skill."
 ---
 
 # site-cli-creator feedback
@@ -16,6 +16,7 @@ Something in the generator got in the way while building or maintaining a plugin
 | A tool in `tools/` fails, prints wrong JSON, or a Capture misses or mislabels calls | bug |
 | A mode's steps fail or lead somewhere wrong; `SKILL.md` or `reference/` guidance was wrong | bug |
 | `fix` found a plugin bug in code that came from `starter/` | bug (Starter code) |
+| A step worked only after a workaround, guesswork or several tries, though nothing failed outright | bug (or feature, when a missing capability caused it) |
 | The generator lacks something the plugin needs (an auth flow, a request kind, a tool flag) | feature |
 
 Route these elsewhere:

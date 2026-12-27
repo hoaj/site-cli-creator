@@ -30,10 +30,10 @@ describe("manifests", () => {
   const paths = [".claude-plugin/plugin.json", ".cursor-plugin/plugin.json", ".github/plugin/plugin.json"];
   const manifests = paths.map((p) => JSON.parse(read(join(PLUGIN, p))));
 
-  test("version 0.35.6, both skills exist", () => {
+  test("version 0.35.7, both skills exist", () => {
     manifests.forEach((m) => {
       expect(m.name).toBe("site-cli-creator");
-      expect(m.version).toBe("0.35.6");
+      expect(m.version).toBe("0.35.7");
       expect(m.skills).toEqual(["./skills/site-cli-creator", "./skills/site-cli-creator-feedback"]);
       for (const s of m.skills) expect(existsSync(join(PLUGIN, s, "SKILL.md"))).toBe(true);
     });
@@ -183,6 +183,13 @@ describe("skills", () => {
     expect(md).not.toMatch(/--label|[?&]labels=|gh label/);
     expect(md).toContain("https://github.com/hoaj/site-cli-creator/security"); // a vulnerability is never a public issue
     expect(md).not.toContain("hoaj/skills");
+  });
+
+  test("friction in any mode goes to site-cli-creator-feedback, so the next build goes better", () => {
+    const rules = read(skills.generator).split("\n## Rules\n")[1]!.split("\n## ")[0]!;
+    expect(rules).toMatch(/friction.*`site-cli-creator-feedback`/i);
+    for (const s of ["`<plugin>-feedback`", "at the end of the mode", "never holds up the PR", "file nothing", "blocker"]) expect(rules).toContain(s); // not the plugin's own Feedback skill; don't interrupt a Capture; an unattended run must not stall waiting for a yes
+    expect(frontmatter(read(skills.generatorFeedback)).description).toMatch(/friction/i);
   });
 
   test("starter files use only known placeholder tokens", () => {
