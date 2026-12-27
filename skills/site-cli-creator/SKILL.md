@@ -64,6 +64,7 @@ Every mode that adds or changes a Task runs this loop. Steps are in [reference/a
 - Command names are `<noun> <verb>` in English (`subscription show`, `bill list`), one per Task; the file is `commands/<noun>-<verb>.ts`.
 - `registry.ts` and the `## Commands` table are written only by `regen.ts`. Edit everything else in the plugin freely: it owns its files.
 - Only the release build compiles. Run the CLI from source while developing: `cd <skill>/cli && bun src/main.ts <command>`. Set `SITE_CLI_NONINTERACTIVE=1` on those runs: an expired login then exits 4 at once instead of opening Chrome and waiting up to 10 minutes (run `login`, then rerun a read; a write that got the sign-in page may have taken effect: check on the site first, see [contracts.md](reference/contracts.md#sitets)).
+- **Friction is feedback.** Whenever the generator gets in the way in any mode (a tool fails or misleads, guidance is wrong or missing, a step needed a workaround, guesswork or several tries), offer the sibling skill `site-cli-creator-feedback` when it happens, so the next plugin built with this skill goes smoother; then go on with the workaround.
 
 ## Tools
 
@@ -113,8 +114,6 @@ Every mode that opens a PR bumps in that PR with `bun run bump`: `fix` patch, `a
 
 - Branch `<mode>/<short-slug>`; title `<mode>: <what changed>`; body lists Tasks, Operations and Contracts touched, the `check` result, and `Fixes #<n>` for every issue it resolves (the release labels those issues `fixed-in:vX.Y.Z`, `fixed-in:<plugin>-vX.Y.Z` in a shared repo).
 - In Claude Code, review and merge every PR you open yourself; any other agent merges only a Drift `fix` without `unverified`. Wait for green, fix what your review finds, merge. When the pipeline fails, fix it and review again before merging. Steps and the three cases that stop for the maintainer's answer: [reference/merge.md](reference/merge.md).
-- A generator problem (a tool fails, this guidance misleads, Starter code is wrong): offer `site-cli-creator-feedback`.
-
 ## Maintainer handover
 
 The maintainer is whoever ran `new`, named in `generated.json` (`maintainer`) and the plugin's `README.md`. A handover is an ordinary PR with a patch bump in which a person with admin rights on the repo and their own site account updates both. After it merges, reopen the `needs-account` issues their account can perform and run `add-task` for them.
