@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { copyExpected } from "../fixtures/expected/copy";
 import { generatorVersion, SKILL_ROOT } from "../tools/lib/paths";
 import { unmetRequirements, versionAtLeast, type Gh, type Probe } from "../tools/lib/requirements";
-import { applyLayout, copyTemplate, findTokens } from "../tools/lib/template";
+import { applyAuth, applyLayout, copyTemplate, findTokens } from "../tools/lib/template";
 import { cleanEnv, runTool, toolPath, type ToolResult } from "./tool";
 
 const NEW = toolPath("new");
@@ -458,6 +458,40 @@ describe.skipIf(!realStarterReady)("against the real Starter code", () => {
     expect(readFileSync(workflow, "utf8")).toBe(before);
   });
 
+  test("add-skill writes only what --auth needs: no login block for none, no bootstrap for login, wording to match (#240)", () => {
+    const dir = join(work, "auth");
+    const env = { STARTER_DIR: REAL_STARTER };
+    expect(run(NEW, newArgs(dir, ["--no-labels"]), env).code).toBe(0);
+    for (const auth of ["none", "login"]) {
+      expect(run(ADD_SKILL, ["--dir", dir, "--skill", auth, "--origin", "https://www.shop.example", "--auth", auth, "--daily-check", "off"], env).code).toBe(0);
+    }
+    const read = (skill: string, rel: string) => readFileSync(join(dir, "skills", skill, rel), "utf8");
+    const description = (skill: string) => (Bun.YAML.parse(/^---\n([\s\S]*?)\n---\n/.exec(read(skill, "SKILL.md"))![1]!) as { description: string }).description;
+
+    const none = read("none", "cli/src/site.ts");
+    expect(none).not.toMatch(/^\s*login:/m);
+    expect(none).toMatch(/^\s*\/\/ bootstrap: async/m); // only some public APIs need a cookie or token first
+    expect(none).toContain("signInWall");
+    const noneMd = read("none", "SKILL.md");
+    expect(description("none")).not.toContain("their own data");
+    expect(description("none")).toContain("public pages");
+    expect(noneMd).not.toContain("| 4 | session |");
+    expect(noneMd).not.toMatch(/`login`/);
+    expect(noneMd).toContain("`sign-in-wall`");
+
+    const login = read("login", "cli/src/site.ts");
+    expect(login).toMatch(/^\s*login: \{/m);
+    expect(login).not.toContain("bootstrap");
+    expect(login).not.toContain("signInWall");
+    const loginMd = read("login", "SKILL.md");
+    expect(description("login")).toContain("their own data");
+    expect(loginMd).toContain("| 4 | session |");
+    expect(loginMd).not.toContain("sign-in-wall");
+    expect(findTokens(dir)).toEqual([]);
+    // Cutting a block leaves valid TypeScript in either auth.
+    for (const site of [none, login]) new Bun.Transpiler({ loader: "ts" }).transformSync(site);
+  });
+
   test("the generated skill's runtime tests pass once the placeholders are filled", () => {
     const cli = join(work, "real", "skills", "shop", "cli");
     symlinkSync(join(SKILL_ROOT, "..", "..", "node_modules"), join(cli, "node_modules"));
@@ -756,5 +790,17 @@ describe("applyLayout with CRLF", () => {
     expect(applyLayout(text, "shared")).toBe("a\r\n  paths: x\r\n\r\nb\r\n");
     expect(applyLayout(text, "standalone")).toBe("a\r\n  gone\r\nb\r\n");
     expect(applyLayout("x\n#@shared y\n", "shared")).toBe("x\ny\n");
+  });
+});
+
+describe("applyAuth", () => {
+  test("keeps the auth's blocks without their markers and drops the other's, in TypeScript and with CRLF (#240)", () => {
+    const ts = "a\n  //#@login\n  login: {},\n  // #@none\n  // bootstrap\n  //#@end\nb\n";
+    expect(applyAuth(ts, "login")).toBe("a\n  login: {},\nb\n");
+    expect(applyAuth(ts, "none")).toBe("a\n  // bootstrap\nb\n");
+    const md = "a\r\n#@login\r\nsigned in\r\n#@end\r\nb\r\n";
+    expect(applyAuth(md, "none")).toBe("a\r\nb\r\n");
+    expect(applyAuth(md, "login")).toBe("a\r\nsigned in\r\nb\r\n");
+    expect(applyAuth("x #@login\n", "none")).toBe("x #@login\n"); // a marker is a line of its own
   });
 });

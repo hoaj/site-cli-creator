@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { z } from "zod";
 import { buildRequest, decodeBody } from "../src/runtime/call";
-import { extractHtml } from "../src/runtime/html";
+import { extractHtml, fastScriptJson, type HtmlFields } from "../src/runtime/html";
 import { defineOperation } from "../src/runtime/operation";
 import { client, failure, fakeFetch, html as htmlResponse, makeDeps, makeSite, tempHome } from "./helpers";
 
@@ -136,6 +136,91 @@ two</a> and <a href="/b"><em>Name</em> three</a><br>Name four<br></p></div><div 
   test("inline JSON that no longer parses is Drift; a selector the parser refuses is a Contract bug", () => {
     expect(extractHtml("<script id='s'>{not json</script>", { s: { css: "#s", json: true } })).toEqual({ ok: false, path: "s", code: "invalid_json" });
     expect(() => extractHtml(PAGE, { bad: "li[" })).toThrow(/selector/);
+  });
+});
+
+describe("{ css: \"script#<id>\", json: true } without parse5 (#238)", () => {
+  const FIELDS = { data: { css: "script#__NEXT_DATA__", json: true } };
+  const DATA = `{"props":{"pageProps":{"title":"Planted Title","items":[1,2]}},"page":"/x"}`;
+  const ICON = `<svg viewBox="0 0 8 8"><g><path d="M0 0h8"/><circle r="1"></circle></g><style>.a{fill:red}</style></svg>`;
+  /** parse5's answer: a text field in the Operation keeps it off the fast path. */
+  const viaParse5 = (page: string) => {
+    const out = extractHtml(page, { ...FIELDS, off: "p" });
+    if (out.ok) delete out.value.off;
+    return out;
+  };
+  const page = (body: string) =>
+    `<!DOCTYPE html><html lang="da"><head><meta charset="utf-8"><title>Planted &amp; Title</title><style>a>b{}</style>` +
+    `<script src="/a.js" defer=""></script><script>window.x = "</div>";</script></head><body><div id="__next">${ICON}<p>x</div>${body}</body></html>`;
+
+  // Pages the fast path reads: the same value as parse5, without it.
+  const handled: Record<string, string> = {
+    "id then type": page(`<script id="__NEXT_DATA__" type="application/json">${DATA}</script>`),
+    "type first, more attributes": page(`<script type="application/json" crossorigin nonce=abc id="__NEXT_DATA__">${DATA}</script>`),
+    "unquoted id": page(`<script id=__NEXT_DATA__ type=application/json>${DATA}</script>`),
+    "single quotes, upper-case tag and end tag": page(`<SCRIPT Type='application/json' ID='__NEXT_DATA__'>${DATA}</SCRIPT >`),
+    "> inside a quoted attribute": page(`<script data-x="a>b" id="__NEXT_DATA__" data-y='<script id="__NEXT_DATA__">'>${DATA}</script>`),
+    "CRLF and tabs in the JSON": page(`<script id="__NEXT_DATA__">\r\n\t${DATA.replace(",", ",\r\n")}\r\n</script>`),
+    "a fragment, no document": `<div><script id="__NEXT_DATA__" type="application/json">${DATA}</script></div>`,
+    "look-alikes in a comment, a script, a textarea, a title, an attribute and a noscript": page(
+      `<!-- <script id="__NEXT_DATA__">{"decoy":1}</script> --><!----><!--->` +
+        `<script>var s = '<script id="__NEXT_DATA__">{"decoy":2}<\\/script>';</script>` +
+        `<textarea><script id="__NEXT_DATA__">{"decoy":3}</script></textarea><title><script id="__NEXT_DATA__">{"decoy":4}</script></title>` +
+        `<div title='<script id="__NEXT_DATA__">{"decoy":5}</script>'></div><noscript><script id="__NEXT_DATA__">{"decoy":6}</script></noscript>` +
+        `<script id="__NEXT_DATA__">${DATA}</script>`,
+    ),
+    "another element with the id first": page(`<div id="__NEXT_DATA__">{"decoy":1}</div><script id="__NEXT_DATA__">${DATA}</script>`),
+    "inside a table": page(`<table><tr><td>a</td></tr><script id="__NEXT_DATA__">${DATA}</script></table>`),
+  };
+  for (const [name, html] of Object.entries(handled)) {
+    test(`read without parse5, as parse5 reads it: ${name}`, () => {
+      const expected = viaParse5(html);
+      expect(expected).toEqual({ ok: true, value: { data: JSON.parse(DATA) } });
+      expect(fastScriptJson(html, FIELDS)).toEqual(expected.ok ? expected.value : {});
+      expect(extractHtml(html, FIELDS)).toEqual(expected);
+    });
+  }
+
+  // Pages it is not sure of: parse5 reads them, so the answer stays parse5's.
+  const unsure: Record<string, string> = {
+    "no such script": page(`<script id="other">${DATA}</script>`),
+    "another case of the id": page(`<script id="__next_data__">${DATA}</script>`),
+    "invalid JSON": page(`<script id="__NEXT_DATA__">{"a":</script>`),
+    "empty": page(`<script id="__NEXT_DATA__"></script>`),
+    "two of them": page(`<script id="__NEXT_DATA__">{"first":1}</script><script id="__NEXT_DATA__">${DATA}</script>`),
+    "an id written with a character reference": page(`<script id="&#95;_NEXT_DATA__">{"first":1}</script><script id="__NEXT_DATA__">${DATA}</script>`),
+    "in a template": page(`<template><script id="__NEXT_DATA__">{"t":1}</script></template><script id="__NEXT_DATA__">${DATA}</script>`),
+    "in an svg": page(`<svg><script id="__NEXT_DATA__">{"svg":1}</script></svg>`),
+    "after an svg that HTML breaks out of": page(`<svg><div></div><script id="__NEXT_DATA__">${DATA}</script>`),
+    "after a select": page(`<select><style><script id="__NEXT_DATA__">{"s":1}</script></style></select><script id="__NEXT_DATA__">${DATA}</script>`),
+    "a script holding <!--": page(`<script><!-- <script></script> --></script><script id="__NEXT_DATA__">${DATA}</script>`),
+    "no end tag": page(`<script id="__NEXT_DATA__">${DATA}`),
+    "an unclosed comment": `<!-- <script id="__NEXT_DATA__">${DATA}</script>`,
+    "a NUL in a string": page(`<script id="__NEXT_DATA__">{"a":"x\u0000y"}</script>`),
+    // parse5 reads a fragment in a <template>'s context: a top-level <col> leaves it in "in column group", which drops the script.
+    "a fragment that starts with a <col>": `<col><script id="__NEXT_DATA__">${DATA}</script>`,
+  };
+  for (const [name, html] of Object.entries(unsure)) {
+    test(`left to parse5: ${name}`, () => {
+      expect(fastScriptJson(html, FIELDS)).toBeUndefined();
+      expect(extractHtml(html, FIELDS)).toEqual(viaParse5(html));
+    });
+  }
+
+  test("only an Operation whose every field is exactly { css: \"script#<id>\", json: true }", () => {
+    const html = handled["id then type"]!;
+    expect(fastScriptJson(html, { a: FIELDS.data, b: { css: "script#__NEXT_DATA__", json: true } })).toEqual({ a: JSON.parse(DATA), b: JSON.parse(DATA) });
+    for (const fields of [
+      { data: { css: "script#__NEXT_DATA__", json: true, all: true } },
+      { data: { css: "script#__NEXT_DATA__", json: true, attr: "id" } },
+      { data: { css: "#__NEXT_DATA__", json: true } },
+      { data: { css: "body script#__NEXT_DATA__", json: true } },
+      { data: { css: "script#a\\.b", json: true } },
+      { data: FIELDS.data, title: "title" },
+      {},
+    ] as HtmlFields[]) {
+      expect(fastScriptJson(html, fields), JSON.stringify(fields)).toBeUndefined();
+    }
   });
 });
 

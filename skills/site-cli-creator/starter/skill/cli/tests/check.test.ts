@@ -1,6 +1,6 @@
 // check: chain order, --op, drift aggregation, write checks (with a fake checker; the Chrome
 // path is covered in browser.test.ts).
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
@@ -156,6 +156,42 @@ describe("check over reads", () => {
     expect(e.kind).toBe("drift");
     expect(e.drifts.map((d: { operation: string }) => d.operation)).toEqual(["getCustomer"]);
     expect(calls.filter((c) => c.url.includes("/api/orders")).length).toBe(0);
+  });
+
+  test("a site that never answers: after a network failure check reads on only for its first 60 s, so many reads end as network inside the drift check's limit (#242)", async () => {
+    const reads = ["a", "b", "c", "d"].map((n) => defineOperation({ ...getOrder, name: `GET /api/${n}`, rest: { method: "GET", path: `/api/${n}` }, variables: z.object({}), needs: {} }));
+    let now = Date.now();
+    const { fetch, calls } = fakeFetch(() => {
+      setSystemTime(new Date((now += 30_000))); // each attempt waits out task.ts's 30 s request timeout
+      throw new DOMException("The operation timed out.", "TimeoutError");
+    });
+    setSystemTime(new Date(now));
+    try {
+      const e = await check(client(makeSite(), makeDeps(fetch, home.dir).deps), reads, {}).catch((x) => x);
+      expect(e.kind).toBe("network");
+      expect(calls).toHaveLength(3); // the first read's three tries; the other three reads are skipped
+    } finally {
+      setSystemTime();
+    }
+  });
+
+  test("a site that answers again after a network failure: reads begun after 60 s still run, so a later Drift is reported (#242)", async () => {
+    const read = (n: string) => defineOperation({ name: `GET /api/${n}`, effect: "read", rest: { method: "GET", path: `/api/${n}` }, variables: z.object({}), response: z.object({ up: z.boolean() }) });
+    let now = Date.now();
+    const { fetch, calls } = fakeFetch((r) => {
+      setSystemTime(new Date((now += 15_000))); // every request takes 15 s: /api/a fails by 45 s, /api/b answers by 60 s, /api/c begins at 60 s
+      if (r.url.endsWith("/api/a")) return json({}, 503);
+      return json({ up: r.url.endsWith("/api/b") ? true : "yes" });
+    });
+    setSystemTime(new Date(now));
+    try {
+      const e = await check(client(makeSite(), makeDeps(fetch, home.dir).deps), [read("a"), read("b"), read("c")], {}).catch((x) => x);
+      expect(e.kind).toBe("drift");
+      expect(e.drifts.map((d: { operation: string }) => d.operation)).toEqual(["GET /api/c"]);
+      expect(calls.map((c) => new URL(c.url).pathname)).toEqual(["/api/a", "/api/a", "/api/a", "/api/b", "/api/c"]);
+    } finally {
+      setSystemTime();
+    }
   });
 
   test("a non-drift failure stops check with that kind", async () => {

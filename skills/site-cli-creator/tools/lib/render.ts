@@ -85,12 +85,14 @@ export function wireSessions(root: string, lines: string[]): boolean {
 }
 
 /**
- * Copies starter/skill into `skillDir` and sets the plugin `version` in its three pins (SKILL.md,
- * cli/package.json, site.ts), plus a `.gitignore` holding `bin/` when the Starter has none. Returns the
- * written paths relative to `skillDir`.
+ * Copies starter/skill into `skillDir`, keeping the blocks of the skill's auth (`tokens.AUTH`), and sets the plugin
+ * `version` in its three pins (SKILL.md, cli/package.json, site.ts), plus a `.gitignore` holding `bin/` when the Starter
+ * has none. Returns the written paths relative to `skillDir`.
  */
 export function copySkillStarter(skillStarter: string, skillDir: string, tokens: Tokens, layout: Layout, version: string): string[] {
-  const files = copyTemplate(skillStarter, skillDir, tokens, { layout });
+  const auth = tokens.AUTH;
+  if (auth !== "login" && auth !== "none") fail(`a CLI skill's auth must be login or none, got "${auth}"`);
+  const files = copyTemplate(skillStarter, skillDir, tokens, { layout, auth });
   const pins: [string, (path: string, version: string) => void][] = [
     ["SKILL.md", setSkillMdVersion],
     ["cli/package.json", setPackageVersion],

@@ -5,6 +5,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { transportName } from "./call";
 import { chromeLaunchOptions, chromeNotFound, findChrome } from "./chrome";
 import { Failure } from "./envelope";
 import type { Env, Fetch } from "./site";
@@ -22,7 +23,7 @@ export async function selftest(options: SelftestOptions): Promise<SelftestResult
     status = res.status;
     await res.body?.cancel().catch(() => {});
   } catch (e) {
-    throw new Failure("network", `selftest: fetch failed (${(e as { code?: string })?.code || (e as Error)?.name || "error"}).`);
+    throw new Failure("network", `selftest: fetch failed (${transportName(e)}).`);
   }
   if (!options.chrome) return { ok: true, fetch: status };
 

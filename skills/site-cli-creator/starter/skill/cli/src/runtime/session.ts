@@ -2,13 +2,13 @@
 // session.json (0600) and, for login skills, profile/ (the tool-owned Chrome user-data dir).
 // renew.lock exists only while a run renews the session (login.refresh).
 // SITE_CLI_HOME overrides the dir (tests, and the Deploy skill's separate sign-in for a server).
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, closeSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import type { Account } from "./envelope";
-import type { Env } from "./site";
+import type { Env, Site } from "./site";
 
 export type Session = {
   headers: Record<string, string>;
@@ -23,8 +23,18 @@ export type Session = {
   fromProfile?: string;
   /** What login.refresh.keep kept (a refresh token): renew trades it for a new session. Never logged. */
   refresh?: Record<string, string>;
+  /** auth "none": the bootstrapStamp() of the bootstrap that fetched it. Another one's session is not reused. */
+  bootstrapStamp?: string;
   savedAt: string;
 };
+
+/**
+ * The plugin version and bootstrap's own code, hashed: a session.json saved under another stamp (or none) is not reused,
+ * so a bootstrap that a release or a dev edit changed runs again on the next run, without anyone deleting session.json.
+ */
+export function bootstrapStamp(site: Pick<Site, "version" | "bootstrap">): string {
+  return `${site.version} ${createHash("sha256").update(String(site.bootstrap)).digest("hex").slice(0, 16)}`;
+}
 
 /**
  * What the Setup page accepts as a Session: the shape `login` writes. Unknown keys are stripped

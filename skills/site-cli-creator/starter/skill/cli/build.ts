@@ -53,6 +53,10 @@ async function main(argv: string[]): Promise<number> {
     // No minify: the bug key uses function names from stack frames. The embedded source map
     // maps frames back to src/ paths.
     sourcemap: "linked",
+    // Precompiled JavaScriptCore bytecode: startup skips parsing the bundle (playwright-core, the MCP SDK, zod,
+    // parse5), most of a short command's CPU (#238). ESM, since main.ts awaits at top level.
+    bytecode: true,
+    format: "esm",
   }).catch((err: unknown) => ({ success: false as const, logs: [err] }));
   if (!result.success) {
     for (const log of result.logs) console.error(log);

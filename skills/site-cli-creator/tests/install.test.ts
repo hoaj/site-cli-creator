@@ -486,6 +486,9 @@ describe("build.ts", () => {
         expect(build.stderr.toString()).toContain(`built ${outfile} for ${HOST}`);
         expect(build.exitCode).toBe(0);
         expect(readdirSync(join(dir, "dist"))).toEqual([EXE]);
+        // The bundle is embedded as precompiled bytecode (#238): its pragma line, not the one Bun's own runtime holds
+        // (that one is followed by another pragma line).
+        expect(/\/\/ @bun @bytecode\n(?!\/\/ @bun)/.test(readFileSync(outfile, "latin1")), "bytecode pragma").toBe(true);
 
         rmSync(join(dir, "node_modules"), { recursive: true, force: true });
         const ok = Bun.spawnSync([outfile], { cwd: tmpdir() });

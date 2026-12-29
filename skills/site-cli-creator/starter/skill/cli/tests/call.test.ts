@@ -1,14 +1,19 @@
 // The classification table (SPEC §10), row by row, against a fake fetch.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { once } from "node:events";
 import { existsSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { createServer, type AddressInfo, type Socket } from "node:net";
 import { join } from "node:path";
 import { z } from "zod";
 import { blockSignal, buildRequest, Client, type Deps } from "../src/runtime/call";
-import { ContractError, DryRun, errorEnvelope, Failure } from "../src/runtime/envelope";
+import { mcpServer, run } from "../src/main";
+import { defineCommand } from "../src/runtime/command";
+import { ContractError, DryRun, errorEnvelope, Failure, WRITE_NOT_RESENT } from "../src/runtime/envelope";
 import { defineOperation } from "../src/runtime/operation";
-import { loadSession, saveSession } from "../src/runtime/session";
+import { bootstrapStamp, loadSession, saveSession } from "../src/runtime/session";
 import { SIGN_IN_WALL } from "../src/runtime/site";
-import { client, failure, fakeFetch, getCustomer, getOrder, html, json, listProducts, loginSite, makeDeps, makeSite, ORIGIN, renameOrder, tempHome } from "./helpers";
+import { defaultDeps } from "../src/runtime/task";
+import { callTool, client, errorOf, failure, fakeFetch, getCustomer, getOrder, html, json, listProducts, loginSite, makeApp, makeDeps, makeSite, ORIGIN, renameOrder, tempHome, textOf } from "./helpers";
 
 let home: ReturnType<typeof tempHome>;
 beforeEach(() => (home = tempHome()));
@@ -185,6 +190,135 @@ describe("network", () => {
     const tooMany = fakeFetch(() => json({}, 429));
     await failure(client(makeSite(), makeDeps(tooMany.fetch, home.dir).deps, true).call(renameOrder, { orderId: "1", name: "x" }));
     expect(tooMany.calls).toHaveLength(3);
+  });
+
+  test("a site that accepts the connection and never answers: plain fetch gives up on each attempt, then network (#242)", async () => {
+    const sockets = new Set<Socket>();
+    const server = createServer((socket) => void sockets.add(socket)).listen(0, "127.0.0.1");
+    await once(server, "listening");
+    try {
+      const site = makeSite({ origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}` });
+      // No fake fetch: defaultDeps' own plain fetch, its timeout cut to 200 ms.
+      const own: Partial<Deps> = { env: { SITE_CLI_HOME: home.dir }, sleep: async () => {}, retryDelays: [0, 0], note: () => {} };
+      const started = Date.now();
+      const f = await failure(new Client(site, defaultDeps({ site, operations: [getCustomer], commands: [], deps: own }, 200)).call(getCustomer, { customerId: "C-1" }));
+      expect(f.kind).toBe("network");
+      expect(f.fingerprint).toBeUndefined();
+      expect(f.message).toContain("connection failed: TimeoutError");
+      expect(sockets.size).toBe(3); // each read attempt was sent and timed out
+      expect(Date.now() - started).toBeLessThan(3_000);
+    } finally {
+      for (const socket of sockets) socket.destroy();
+      server.close();
+    }
+  });
+
+  test("a hook's request that timed out is network, never a bug Fingerprint (#242)", async () => {
+    const thrown = [
+      [new DOMException("The operation timed out.", "TimeoutError"), "TimeoutError"], // what Bun's fetch throws when its signal times out
+      [Object.assign(new TypeError("The socket connection was closed unexpectedly"), { code: "ECONNRESET" }), "ECONNRESET"],
+    ] as const;
+    for (const [error, name] of thrown) {
+      const { fetch } = fakeFetch(() => {
+        throw error;
+      });
+      const site = makeSite({ bootstrap: async (ctx) => (await ctx.fetch(`${ctx.origin}/`), { headers: {} }) });
+      const f = await failure(client(site, makeDeps(fetch, home.dir).deps).call(getCustomer, { customerId: "C-1" }));
+      expect(f.kind).toBe("network");
+      expect(f.fingerprint).toBeUndefined();
+      expect(f.message).toContain(`connection failed: ${name}`);
+    }
+    // A hook's own programming error stays the bug it is, even with a code.
+    const { fetch } = fakeFetch(() => json({}));
+    const broken = makeSite({ bootstrap: async () => (new URL("::not a url"), { headers: {} }) });
+    const bug = await client(broken, makeDeps(fetch, home.dir).deps).call(getCustomer, { customerId: "C-1" }).catch((e) => e);
+    expect(bug).toBeInstanceOf(TypeError);
+    // So does a file the hook cannot read: an E-code, but the system's (it names its syscall), not the request's.
+    const reads = makeSite({ bootstrap: async () => (readFileSync(join(home.dir, "missing.json")), { headers: {} }) });
+    const fsBug = await client(reads, makeDeps(fetch, home.dir).deps).call(getCustomer, { customerId: "C-1" }).catch((e) => e);
+    expect(fsBug).not.toBeInstanceOf(Failure);
+    expect(fsBug.code).toBe("ENOENT");
+  });
+});
+
+describe("a write that may have reached the site and got no answer (#242)", () => {
+  const put = defineCommand({ name: "order put", summary: "x", args: z.object({ name: z.string() }), uses: [renameOrder], run: async ({ name }, { call }) => call(renameOrder, { orderId: "7", name }) });
+  const gqlWrite = { ...getCustomer, name: "saveCustomer", effect: "write" as const };
+  const gqlPut = defineCommand({ name: "customer save", summary: "x", args: z.object({}), uses: [gqlWrite], run: async (_a, { call }) => call(gqlWrite, { customerId: "C-1" }) });
+  /** The error envelope of the CLI run and of the MCP tool call, each on a fresh app. */
+  const envelopes = async (command: ReturnType<typeof defineCommand>, deps: () => Deps, site = makeSite()) => {
+    const app = () => makeApp(site, deps(), { commands: [command], operations: [...command.uses] });
+    const words = command.name.split(" ");
+    const flags = command === put ? ["--name", "N"] : [];
+    const cli = errorOf((await run(["--confirm", ...words, ...flags], app())).output);
+    const mcp = textOf(await callTool(mcpServer(app()), words.join("_"), { ...(command === put && { name: "N" }), confirm: true })).error;
+    return [cli, mcp];
+  };
+  const expectMayHaveRun = (e: Record<string, any>) => {
+    expect(e.kind).toBe("network");
+    expect(e.writeNotResent).toBe(true);
+    expect(e.message).toContain("may have taken effect");
+    expect(e.message).toContain("not sent again");
+    expect(e.next).toStartWith(WRITE_NOT_RESENT);
+    expect(e.next).toContain("isn't responding");
+  };
+
+  test("a write the site takes and answers only after the request timed out: one request, network with writeNotResent, on the CLI and MCP", async () => {
+    let received = 0;
+    const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: async () => (received++, await Bun.sleep(600), json({ ok: true })) });
+    try {
+      const site = makeSite({ origin: `http://127.0.0.1:${server.port}` });
+      // No fake fetch: defaultDeps' own plain fetch, its timeout cut to 200 ms.
+      const own: Partial<Deps> = { env: { SITE_CLI_HOME: home.dir }, sleep: async () => {}, retryDelays: [0, 0], note: () => {} };
+      const bounded = () => defaultDeps({ site, operations: [], commands: [], deps: own }, 200);
+      const [cli, mcp] = await envelopes(put, bounded, site);
+      for (const e of [cli, mcp]) {
+        expectMayHaveRun(e);
+        expect(e.message).toContain("connection failed: TimeoutError");
+      }
+      expect(received).toBe(2); // one request a run, never sent again
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("a write answered 5xx or with a GraphQL server error: network with writeNotResent, on the CLI and MCP", async () => {
+    const five = fakeFetch(() => json({}, 503));
+    for (const e of await envelopes(put, () => makeDeps(five.fetch, home.dir).deps)) expectMayHaveRun(e);
+    expect(five.calls).toHaveLength(2);
+    const gql = fakeFetch(() => json({ data: null, errors: [{ extensions: { code: "INTERNAL_SERVER_ERROR" } }] }));
+    for (const e of await envelopes(gqlPut, () => makeDeps(gql.fetch, home.dir).deps)) expectMayHaveRun(e);
+    expect(gql.calls).toHaveLength(2);
+  });
+
+  test("after a write that ran, it is another write's warning, after WRITE_RAN, on the CLI and MCP", async () => {
+    const ran = json({ data: { getCustomer: { id: "C-1", name: "n" } }, errors: [{ message: "x", path: ["getCustomer", "name"], extensions: { code: "UNAUTHENTICATED" } }] });
+    const both = defineCommand({ name: "both writes", summary: "x", args: z.object({}), uses: [gqlWrite, renameOrder], run: async (_a, { call }) => {
+      await call(gqlWrite, { customerId: "C-1" }).catch(() => undefined);
+      return call(renameOrder, { orderId: "7", name: "N" });
+    } });
+    const f = fakeFetch((r) => (r.method === "POST" ? ran.clone() : json({}, 503)));
+    for (const e of await envelopes(both, () => makeDeps(f.fetch, home.dir).deps)) {
+      expect(e.kind).toBe("network");
+      expect(e.writeRan).toBe(true);
+      expect(e.otherWriteNotResent).toBe(true);
+      expect(e.next).toStartWith("Tell the user the write ran on the site");
+      expect(e.next).toContain(`For another write of the same run: ${WRITE_NOT_RESENT}`);
+    }
+  });
+
+  test("a write that never left (connection refused, DNS) or was refused with 429 is not marked", async () => {
+    const thrown = (code: string) => fakeFetch(() => {
+      throw Object.assign(new Error("connect failed"), { code });
+    });
+    for (const f of [thrown("ConnectionRefused"), thrown("ENOTFOUND"), fakeFetch(() => json({}, 429))]) {
+      for (const e of await envelopes(put, () => makeDeps(f.fetch, home.dir).deps)) {
+        expect(e.kind).toBe("network");
+        expect(e.writeNotResent).toBeUndefined();
+        expect(e.message).not.toContain("may have taken effect");
+        expect(e.next).not.toContain(WRITE_NOT_RESENT);
+      }
+    }
   });
 });
 
@@ -703,9 +837,9 @@ describe("auth login", () => {
     });
 
     test("on auth none with a bootstrap from an earlier run, nothing proves it current: bootstrap is rerun, the write not sent again, and no Drift: what bootstrap fetched likely expired (#153, #154 review, review)", async () => {
-      saveSession(home.dir, { headers: { "x-csrf": "stale" }, ids: {} });
       let boots = 0;
       const site = makeSite({ bootstrap: async () => ({ headers: { "x-csrf": `t${++boots}` } }) });
+      saveSession(home.dir, { headers: { "x-csrf": "stale" }, ids: {}, bootstrapStamp: bootstrapStamp(site) });
       const { fetch, calls } = fakeFetch(ranButUnauthenticated);
       const { deps } = makeDeps(fetch, home.dir);
       const c = client(site, deps, true);
@@ -775,7 +909,7 @@ describe("auth none", () => {
   test("401 → bootstrap reruns once → retry succeeds", async () => {
     let boots = 0;
     const site = makeSite({ bootstrap: async () => ({ headers: { "x-csrf": `t${++boots}` } }) });
-    saveSession(home.dir, { headers: { "x-csrf": "stale" }, ids: {} });
+    saveSession(home.dir, { headers: { "x-csrf": "stale" }, ids: {}, bootstrapStamp: bootstrapStamp(site) });
     const { fetch } = fakeFetch((r) => (r.headers["x-csrf"] === "t1" ? json({ data: { getCustomer: { id: "C", name: "n" } } }) : json({}, 401)));
     const { deps, loginCalls } = makeDeps(fetch, home.dir);
     await client(site, deps).call(getCustomer, { customerId: "C" });
@@ -823,7 +957,7 @@ describe("auth none", () => {
     let boots = 0;
     const order: string[] = [];
     const site = makeSite({ bootstrap: async () => (order.push("bootstrap"), { headers: { "x-csrf": `t${++boots}` } }) });
-    saveSession(home.dir, { headers: { "x-csrf": "stale" }, ids: {} });
+    saveSession(home.dir, { headers: { "x-csrf": "stale" }, ids: {}, bootstrapStamp: bootstrapStamp(site) });
     const { fetch } = fakeFetch((r) => (r.headers["x-csrf"] === "t1" ? json({ data: { getCustomer: { id: "C", name: "n" } } }) : json({}, 401)));
     const { deps } = makeDeps(fetch, home.dir);
     deps.release = async () => void order.push("release");
@@ -840,6 +974,31 @@ describe("auth none", () => {
     await client(site, deps).call(getCustomer, { customerId: "C" });
     expect(boots).toBe(1);
     expect(calls.map((c) => c.headers.cookie)).toEqual(["c1", "c1"]);
+  });
+
+  test("a session.json another bootstrap or plugin version saved is not reused: bootstrap reruns first, so a fix to it needs no deleted session.json (cold read)", async () => {
+    // The fix: a bot wall that lets through only a request with the cookie the page's script sets.
+    const walled = (r: { headers: Record<string, string> }) => (r.headers.cookie === "shop_bw=1" ? json({ data: { getCustomer: { id: "C", name: "n" } } }) : html("<!doctype html><title>Just a moment...</title><div id=cf-chl-widget>Checking your browser</div>", 403));
+    const before = makeSite({ bootstrap: async () => ({ headers: {} }) });
+    const after = makeSite({ bootstrap: async () => ({ headers: { cookie: "shop_bw=1" } }) });
+    expect(bootstrapStamp(after)).not.toBe(bootstrapStamp(before));
+    expect(bootstrapStamp({ ...before, version: "9.9.9" })).not.toBe(bootstrapStamp(before));
+    for (const saved of [bootstrapStamp(before), undefined]) {
+      saveSession(home.dir, { headers: {}, ids: {}, ...(saved && { bootstrapStamp: saved }) });
+      const { fetch, calls } = fakeFetch(walled);
+      const { deps, notes } = makeDeps(fetch, home.dir);
+      const out: any = await client(after, deps).call(getCustomer, { customerId: "C" });
+      expect(out.data.getCustomer.id).toBe("C");
+      expect(calls).toHaveLength(1);
+      expect(notes.join("\n")).toContain("rerunning bootstrap");
+      expect(loadSession(home.dir)!).toMatchObject({ headers: { cookie: "shop_bw=1" }, bootstrapStamp: bootstrapStamp(after) });
+    }
+    // The same bootstrap's session is reused, so a block it meets is reported without another bootstrap.
+    let boots = 0;
+    const same = makeSite({ bootstrap: async () => (boots++, { headers: {} }) });
+    saveSession(home.dir, { headers: {}, ids: {}, bootstrapStamp: bootstrapStamp(same) });
+    const e = await failure(client(same, makeDeps(fakeFetch(walled).fetch, home.dir).deps).call(getCustomer, { customerId: "C" }));
+    expect([e.kind, e.details.blocked, boots]).toEqual(["network", "cloudflare", 0]);
   });
 
   describe("bootstrap's ctx.pageRequest (#103)", () => {
@@ -918,7 +1077,7 @@ describe("auth none", () => {
 
   test("still 403 after bootstrap → drift auth, never session", async () => {
     const site = makeSite({ bootstrap: async () => ({ headers: {} }) });
-    saveSession(home.dir, { headers: {}, ids: {} });
+    saveSession(home.dir, { headers: {}, ids: {}, bootstrapStamp: bootstrapStamp(site) });
     const { fetch } = fakeFetch(() => json({}, 403));
     const f = await failure(client(site, makeDeps(fetch, home.dir).deps).call(getCustomer, { customerId: "C" }));
     expect(f.kind).toBe("drift");
@@ -1095,6 +1254,56 @@ describe("drift", () => {
     const away = fakeFetch(() => new Response(null, { status: 302, headers: { location: "https://elsewhere.test/x" } }));
     const f = await failure(client(makeSite(), makeDeps(away.fetch, home.dir).deps).call(getOrder, { orderId: "1" }));
     expect(f.fingerprint).toBe("acme:shop:GET /api/orders/{orderId}:http::302");
+  });
+
+  /** A fetch that redirects every request off `location`'s host there, and answers an order on it. */
+  const redirectTo = (location: string) =>
+    fakeFetch((r) => (new URL(r.url).hostname === new URL(location).hostname ? json({ id: "1", total: 2 }) : new Response(null, { status: 301, headers: { location } })));
+
+  test("site.redirectHosts: a read follows a redirect to a listed https host; other hosts, http and writes stay off-site (#238)", async () => {
+    const sisters = makeSite({ redirectHosts: /shop\.example\.(dk|se)/ });
+    const dk = redirectTo("https://shop.example.dk/api/orders/1");
+    const out: any = await client(sisters, makeDeps(dk.fetch, home.dir).deps).call(getOrder, { orderId: "1" });
+    expect(out.total).toBe(2);
+    expect(dk.calls.map((c) => new URL(c.url).hostname)).toEqual([new URL(ORIGIN).hostname, "shop.example.dk"]);
+
+    // The pattern matches the whole host name, anchored or not: no prefix, suffix or label around it.
+    for (const location of [
+      "https://shop.example.de/api/orders/1",
+      "http://shop.example.dk/api/orders/1",
+      "https://shop.example.dk.elsewhere.test/api/orders/1",
+      "https://evilshop.example.dk/api/orders/1",
+    ]) {
+      const f = await failure(client(sisters, makeDeps(redirectTo(location).fetch, home.dir).deps).call(getOrder, { orderId: "1" }));
+      expect(f.fingerprint).toBe("acme:shop:GET /api/orders/{orderId}:http::301");
+    }
+    const write = redirectTo("https://shop.example.dk/api/orders/1");
+    const w = await failure(client(sisters, makeDeps(write.fetch, home.dir).deps, true).call(renameOrder, { orderId: "1", name: "New" }));
+    expect(w.fingerprint).toBe("acme:shop:PATCH /api/orders/{orderId}:http::301");
+    expect(write.calls).toHaveLength(1);
+  });
+
+  test("site.redirectHosts: the hop drops the session's authorization, and its cookie off the site's domain, as guardFetch's (#238)", async () => {
+    saved({ authorization: "Bearer cached", cookie: "sid=1" });
+    const site = loginSite({ redirectHosts: /shop\.example\.dk|api\.shop\.example\.test/ });
+    const away = redirectTo("https://shop.example.dk/api/orders/1");
+    await client(site, makeDeps(away.fetch, home.dir).deps).call(getOrder, { orderId: "1" });
+    expect(away.calls[0].headers.authorization).toBe("Bearer cached");
+    expect(away.calls[1].headers.authorization).toBeUndefined();
+    expect(away.calls[1].headers.cookie).toBeUndefined();
+
+    const sub = redirectTo("https://api.shop.example.test/api/orders/1");
+    await client(site, makeDeps(sub.fetch, home.dir).deps).call(getOrder, { orderId: "1" });
+    expect(sub.calls[1].headers.authorization).toBeUndefined();
+    expect(sub.calls[1].headers.cookie).toBe("sid=1");
+  });
+
+  test("site.redirectHosts: site.never applies on a listed host as on the origin (#238)", async () => {
+    const site = makeSite({ redirectHosts: /shop\.example\.dk/, never: [{ path: "/account/delete", why: "deletes the account" }] });
+    const away = redirectTo("https://shop.example.dk/account/delete");
+    const e = await client(site, makeDeps(away.fetch, home.dir).deps).call(getOrder, { orderId: "1" }).catch((x) => x);
+    expect(e.name).toBe("NeverSent");
+    expect(away.calls).toHaveLength(1);
   });
 });
 

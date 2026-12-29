@@ -93,6 +93,8 @@ class Mismatch {
 
 /** Picks `fields` out of `html`. Never throws for the page's content; a selector the parser refuses is a ContractError. */
 export function extractHtml(html: string, fields: HtmlFields): Extracted {
+  const fast = fastScriptJson(html, fields);
+  if (fast) return { ok: true, value: fast };
   const doc = parseHtml(html);
   try {
     return { ok: true, value: pick(doc, fields, "") };
@@ -100,6 +102,158 @@ export function extractHtml(html: string, fields: HtmlFields): Extracted {
     if (e instanceof Mismatch) return { ok: false, path: e.path, code: e.code };
     throw e;
   }
+}
+
+const SCRIPT_ID = /^script#([A-Za-z_][\w-]*)$/;
+
+/**
+ * `fields` read without parse5, when each is exactly `{ css: "script#<id>", json: true }` (`__NEXT_DATA__`): the
+ * script's text sliced off the raw page and parsed, in a fraction of a millisecond where parse5 takes tens on a large
+ * page (#238). Undefined, so parse5 reads the page, whenever that is not the answer parse5 would give for certain:
+ * no such script, invalid JSON, or a page `scriptText` is not sure of.
+ */
+export function fastScriptJson(html: string, fields: HtmlFields): Record<string, unknown> | undefined {
+  const entries = Object.entries(fields);
+  if (entries.length === 0) return undefined;
+  const out: Record<string, unknown> = {};
+  for (const [name, field] of entries) {
+    if (typeof field !== "object" || Object.keys(field).length !== 2 || !("css" in field) || field.json !== true) return undefined;
+    const id = SCRIPT_ID.exec(field.css)?.[1];
+    const text = id === undefined ? undefined : scriptText(html, id);
+    if (text === undefined) return undefined;
+    try {
+      out[name] = JSON.parse(text);
+    } catch {
+      return undefined;
+    }
+  }
+  return out;
+}
+
+const isWs = (c: string | undefined) => c === " " || c === "\n" || c === "\t" || c === "\r" || c === "\f";
+/** Elements whose content the HTML tokenizer reads as text up to their own end tag. */
+const RAW_TEXT = new Set(["script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes", "noscript"]);
+/**
+ * HTML elements after which the scan cannot follow parse5: inert content, or an insertion mode that drops start tags
+ * (a fragment's top-level `<col>` puts parse5 in "in column group", which ignores every later script).
+ */
+const UNSURE = new Set(["template", "plaintext", "select", "frameset", "col"]);
+/** Tags in <svg> or <math> that leave it or hold HTML again (the HTML standard's "in foreign content" rules), and scripts. */
+const FOREIGN_UNSURE = new Set([
+  "b", "big", "blockquote", "body", "br", "center", "code", "dd", "div", "dl", "dt", "em", "embed", "h1", "h2", "h3", "h4", "h5", "h6",
+  "head", "hr", "i", "img", "li", "listing", "menu", "meta", "nobr", "ol", "p", "pre", "ruby", "s", "small", "span", "strong", "strike",
+  "sub", "sup", "table", "tt", "u", "ul", "var", "font", "foreignobject", "desc", "title", "annotation-xml", "mi", "mo", "mn", "ms", "mtext", "script",
+]);
+
+type Tag = { name: string; attrs: Map<string, string>; selfClosing: boolean; next: number };
+
+/** The tag at `s[i]` (`<name` or `</name`) as the HTML tokenizer reads it: name and attributes lower-cased (the first of a name wins). */
+function readTag(s: string, i: number): Tag | undefined {
+  let j = s[i + 1] === "/" ? i + 2 : i + 1;
+  const start = j;
+  while (j < s.length && !isWs(s[j]) && s[j] !== "/" && s[j] !== ">") j++;
+  const tag: Tag = { name: s.slice(start, j).toLowerCase(), attrs: new Map(), selfClosing: false, next: 0 };
+  while (j < s.length) {
+    const c = s[j]!;
+    if (isWs(c)) j++;
+    else if (c === ">") return { ...tag, next: j + 1 };
+    else if (c === "/") {
+      j++;
+      if (s[j] === ">") return { ...tag, selfClosing: true, next: j + 1 };
+    } else {
+      const from = j++; // the first character is part of the name, "=" included
+      while (j < s.length && !isWs(s[j]) && s[j] !== "/" && s[j] !== ">" && s[j] !== "=") j++;
+      const name = s.slice(from, j).toLowerCase();
+      while (j < s.length && isWs(s[j])) j++;
+      let value = "";
+      if (s[j] === "=") {
+        j++;
+        while (j < s.length && isWs(s[j])) j++;
+        const quote = s[j];
+        if (quote === '"' || quote === "'") {
+          const close = s.indexOf(quote, j + 1);
+          if (close < 0) return undefined;
+          value = s.slice(j + 1, close);
+          j = close + 1;
+        } else {
+          const from = j;
+          while (j < s.length && !isWs(s[j]) && s[j] !== ">") j++;
+          value = s.slice(from, j);
+        }
+      }
+      if (!tag.attrs.has(name)) tag.attrs.set(name, value);
+    }
+  }
+  return undefined; // the input ends inside the tag
+}
+
+/**
+ * The text of the page's one HTML `<script>` whose id is `id`, read off the raw string with the HTML tokenizer's rules
+ * for tags, comments and raw text. Undefined when there is none or more than one, and wherever parse5 might read the
+ * page otherwise: a NUL, an unclosed tag, comment or raw-text element, a script holding `<!--`, an id written with a
+ * character reference, `<template>`, `<select>`, `<plaintext>`, `<frameset>`, `<col>`, or `<svg>`/`<math>` content beyond
+ * plain nested elements.
+ */
+function scriptText(s: string, id: string): string | undefined {
+  if (s.includes("\0")) return undefined;
+  const foreign: string[] = []; // the open <svg> or <math> and the elements inside it
+  let found: string | undefined;
+  for (let i = s.indexOf("<"); i >= 0; i = s.indexOf("<", i)) {
+    const next = s[i + 1] ?? "";
+    if (s.startsWith("<!--", i)) {
+      if (s.startsWith("<!-->", i)) i += 5;
+      else if (s.startsWith("<!--->", i)) i += 6;
+      else {
+        const dashes = s.indexOf("-->", i + 4);
+        const bang = s.indexOf("--!>", i + 4);
+        if (dashes < 0 && bang < 0) return undefined;
+        i = bang < 0 || (dashes >= 0 && dashes < bang) ? dashes + 3 : bang + 4;
+      }
+    } else if (next === "!" || next === "?" || (next === "/" && s[i + 2] !== undefined && !/[A-Za-z>]/.test(s[i + 2]!))) {
+      if (foreign.length > 0 && s.startsWith("<![CDATA[", i)) return undefined;
+      const end = s.indexOf(">", i + 2); // a doctype or a bogus comment
+      if (end < 0) return undefined;
+      i = end + 1;
+    } else if (next === "/" && s[i + 2] === ">") i += 3;
+    else if (next === "/" && /[A-Za-z]/.test(s[i + 2] ?? "")) {
+      const tag = readTag(s, i);
+      if (!tag) return undefined;
+      if (foreign.length > 0) {
+        const at = foreign.lastIndexOf(tag.name);
+        if (at < 0) return undefined; // an end tag that may close HTML elements around the <svg>
+        foreign.length = at;
+      }
+      i = tag.next;
+    } else if (!/[A-Za-z]/.test(next)) i++;
+    else {
+      const tag = readTag(s, i);
+      if (!tag) return undefined;
+      i = tag.next;
+      if (foreign.length > 0) {
+        if (FOREIGN_UNSURE.has(tag.name)) return undefined;
+        if (!tag.selfClosing) foreign.push(tag.name);
+      } else if (UNSURE.has(tag.name)) return undefined;
+      else if (tag.name === "svg" || tag.name === "math") {
+        if (!tag.selfClosing) foreign.push(tag.name);
+      } else if (RAW_TEXT.has(tag.name)) {
+        const close = new RegExp(`</${tag.name}[\\t\\n\\f\\r />]`, "gi");
+        close.lastIndex = i;
+        const end = close.exec(s);
+        if (!end) return undefined;
+        if (tag.name === "script") {
+          const text = s.slice(i, end.index);
+          const own = tag.attrs.get("id");
+          if (text.includes("<!--") || own?.includes("&")) return undefined;
+          if (own === id) {
+            if (found !== undefined) return undefined;
+            found = text;
+          }
+        }
+        i = end.index;
+      }
+    }
+  }
+  return found;
 }
 
 function pick(scope: Doc | Element, fields: HtmlFields, prefix: string): Record<string, unknown> {

@@ -6,7 +6,7 @@ import { check, compareWrite, triggerVerdict, type Captured } from "../src/runti
 import { defineCommand } from "../src/runtime/command";
 import { ContractError, DryRun } from "../src/runtime/envelope";
 import { help } from "../src/runtime/help";
-import { forbiddenOperation, forbiddenRequest, neverInSource, neverProblems, NeverSent, neverRuleLabel, stripNeverList } from "../src/runtime/never";
+import { forbiddenOperation, forbiddenRequest, neverInSource, neverProblems, NeverSent, neverRuleLabel, stripSettings } from "../src/runtime/never";
 import { defineOperation } from "../src/runtime/operation";
 import { loadSession, saveSession, stateDir } from "../src/runtime/session";
 import { siteProblems, type NeverRule } from "../src/runtime/site";
@@ -136,6 +136,39 @@ describe("matching", () => {
       "src/operations/del.ts names /api/account/*/delete (Deleting the account)",
       "src/lib/gql.ts names GraphQL PlaceOrder (Placing an order: the user always pays)",
     ]);
+  });
+
+  test('a rule on every path ("/*"): the runtime refuses every request and Operation; the CI scan reads only string literals that are request paths (#241)', () => {
+    const all = makeSite({ never: [{ path: "/*", why: "Sends the site nothing" }] });
+    expect(siteProblems(all)).toEqual([]);
+    for (const url of [`${ORIGIN}`, `${ORIGIN}/`, `${ORIGIN}/api/a/b?x=1`, "https://elsewhere.example/x"]) {
+      expect(forbiddenRequest(all, { method: "GET", url })?.path).toBe("/*");
+    }
+    expect([getOrder, placeOrder, gqlPlace].map((op) => forbiddenOperation(all, op)?.path)).toEqual(["/*", "/*", "/*"]);
+    const scan = (text: string) => neverInSource(all, [{ path: "f.ts", text }]);
+    // No request: comments, a regex, a division, a message with a path in it, a relative import.
+    const quiet = [
+      "/** Reads /api/orders. */",
+      "// GET /api/me, see https://shop.example/docs",
+      "/* a block /comment */",
+      "const parts = s.split(/\\//).map((p) => p.replace(/[\"'`]/g, ''));",
+      "const half = n / 2, third = (n) / 3;",
+      'throw new Error("/api/x is gone: read it on the site");',
+      'import { x } from "../lib/x";',
+      "const q = `mutation PlaceOrder { x }`; // operationName: \"PlaceOrder\"",
+    ].join("\n");
+    expect(scan(quiet)).toEqual([]);
+    expect(scan('fetch(`${origin}/status`)')).toEqual(["f.ts names /* (Sends the site nothing)"]);
+    expect(scan('ctx.fetch(ctx.origin + "/")')).toEqual(["f.ts names /* (Sends the site nothing)"]);
+    expect(scan('fetch("https://shop.example/api/x?y=1")')).toEqual(["f.ts names /* (Sends the site nothing)"]);
+    expect(scan("rest: { method: 'GET', path: '/api/orders/:id' }")).toEqual(["f.ts names /* (Sends the site nothing)"]);
+    // A regex that starts a statement after a block's `}` is a regex: its backtick opens no template that hides the fetch.
+    expect(scan('function f() {}\n/`/.test(s);\nfetch("/api/x");')).toEqual(["f.ts names /* (Sends the site nothing)"]);
+    // A GraphQL name in a comment is no request either; in a document or an operationName it is.
+    const gql = (text: string) => neverInSource(site, [{ path: "f.ts", text }]);
+    expect(gql('// mutation PlaceOrder, or operationName: "PlaceOrder"\n/* query PlaceOrder */')).toEqual([]);
+    expect(gql('body: { "operationName": "PlaceOrder" }')).toEqual(["f.ts names GraphQL PlaceOrder (Placing an order: the user always pays)"]);
+    expect(gql(`const body = '{"operationName":"PlaceOrder","extensions":{}}';`)).toEqual(["f.ts names GraphQL PlaceOrder (Placing an order: the user always pays)"]);
   });
 
   test("siteProblems refuses a malformed never list", () => {
@@ -745,12 +778,23 @@ describe("review round 1", () => {
     ]);
   });
 
-  test("stripNeverList removes the never list from site.ts text, so the CI scan reads the hooks and not the list", () => {
+  test("stripSettings removes the never list from site.ts text, so the CI scan reads the hooks and not the list", () => {
     const text = `export default defineSite({\n  origin: "x",\n  never: [\n    { method: "POST", path: "/api/order/place*", why: "Placing an order: [the user] pays" },\n  ],\n  postLogin: async (ctx) => ctx.fetch("/api/order/place", { method: "POST" }),\n});\n`;
-    const stripped = stripNeverList(text);
+    const stripped = stripSettings(text);
     expect(stripped).not.toContain("why:");
     expect(stripped).toContain('postLogin: async (ctx) => ctx.fetch("/api/order/place", { method: "POST" })');
     expect(neverInSource(site, [{ path: "src/site.ts", text: stripped }])).toEqual(["src/site.ts names POST /api/order/place* (Placing an order: the user always pays)"]);
-    expect(stripNeverList("export default { never: [] };")).toBe("export default {  };");
+    expect(stripSettings("export default { never: [] };")).toBe("export default {  };");
+    // graphqlPath and the sign-in pages are no request site.ts sends; sessionProbe, startUrl and a hook's fetch are (#241).
+    const all = makeSite({ never: [{ path: "/*", why: "Sends the site nothing" }] });
+    const settings = `export default defineSite({\n  origin: "https://shop.example",\n  graphqlPath: "/graphql",\n  login: { startUrl: "https://shop.example/", paths: ["/login", "/sign-in"], sessionProbe: "/api/me" },\n  signInWall: { paths: ["/login"] },\n  never: [{ path: "/*", why: "x" }],\n});\n`;
+    const kept = stripSettings(settings);
+    expect(kept).toBe(`export default defineSite({\n  origin: "https://shop.example",\n  \n  login: { startUrl: "https://shop.example/",  sessionProbe: "/api/me" },\n  signInWall: {  },\n  \n});\n`);
+    expect(neverInSource(all, [{ path: "src/site.ts", text: stripSettings(settings.replace(/startUrl[^,]*, /, "").replace(/, sessionProbe: "[^"]*"/, "")) }])).toEqual([]);
+    expect(neverInSource(all, [{ path: "src/site.ts", text: kept }])).toEqual(["src/site.ts names /* (Sends the site nothing)"]);
+    // auth "none" never signs in, so its login block (add-skill writes one) names no request it sends.
+    const none = `export default defineSite({\n  auth: "none",\n  login: {\n    startUrl: "https://shop.example/",\n    tokenRequest: "/api/",\n    postLogin: async () => ({}),\n  },\n  bootstrap: async (ctx) => ({ headers: {} }),\n});\n`;
+    expect(stripSettings(none, "none")).toBe(`export default defineSite({\n  auth: "none",\n  \n  bootstrap: async (ctx) => ({ headers: {} }),\n});\n`);
+    expect(neverInSource(all, [{ path: "src/site.ts", text: stripSettings(none, "login") }])).toEqual(["src/site.ts names /* (Sends the site nothing)"]);
   });
 });

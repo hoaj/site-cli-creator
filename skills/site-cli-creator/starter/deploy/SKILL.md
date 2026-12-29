@@ -20,8 +20,13 @@ Any container host works. The image is built from `skills/<skill>/Dockerfile`, w
 - `OWNER_PASSWORD` (12+ characters) **or** `OWNER_PASSWORD_HASH`. Without one the server refuses to start.
 - `PUBLIC_URL`: the https address clients use. Some hosts' generated domains are used automatically (Railway's is).
 - Optional: `PORT` (default 8080), `TRUST_PROXY` (a number of proxies; default 1 when `PUBLIC_URL` is https, for one proxy in front, else 0), `EXTRA_REDIRECT_URIS` (comma-separated exact callback URLs; claude.ai's and loopback ones need none).
+- `SITE_CLI_PROXY`, only when the server needs a proxy (below). Without it the server sends from the host's own address.
 - A persistent volume mounted on `/data`. All state lives there; without it every deploy loses the Session and every client's sign-in.
 - Exactly one replica (Railway's default), and a health check on `GET /healthz` (recommended). The host guide says how.
+
+## A proxy
+
+Hosts send from datacenter addresses, which many sites rate-limit or block. Ask the Owner, as its own question, whether the server needs a proxy: the skill's `add-skill` answer was yes, or the site blocks or rate-limits the host's address (the tools answer a bot block, or the sign-in wall, from the server but not from the Owner's computer). No (the default): set nothing. Yes: the Owner sets `SITE_CLI_PROXY` on the host as a secret variable (the host guide says how), a comma-separated list of `http://user:password@host:port`, `https://…` or `socks5://…` from their own proxy provider, one picked per run (a `,`, `@`, `:`, `/` or `#` in the user or password %-encoded). You never need its value: never ask for it, write it into a file, a commit or a command, or repeat it. The server's log names only the proxy's host:port; an entry that is no proxy URL stops the server at start, naming `SITE_CLI_PROXY`. Added or changed later, it applies on the next deploy.
 
 ## The Owner password
 

@@ -13,7 +13,7 @@ import { defineOperation } from "../src/runtime/operation";
 import { selftest } from "../src/runtime/selftest";
 import { SIGN_IN_WALL } from "../src/runtime/site";
 import { profileDir } from "../src/runtime/session";
-import { makeSite, tempHome } from "./helpers";
+import { makeSite, proxySignIn, tempHome, testProxy, testSocks } from "./helpers";
 
 const skip = !findChrome().path || process.env.SITE_CLI_SKIP_BROWSER === "1";
 const home = tempHome();
@@ -924,6 +924,44 @@ describe.skipIf(skip)("Chrome", () => {
       expect(received).toContain("GET /hop-place");
       expect(received).toContain("GET /to-place");
       expect(received.filter((r) => r.endsWith("/api/order/place"))).toEqual([]);
+    }, 60_000);
+
+    test("SITE_CLI_PROXY: a loopback page (this machine's own server) never goes through the proxy, with a sign-in or without (#238)", async () => {
+      const proxy = await testProxy(() => ({ type: "text/html", body: "" }));
+      try {
+        for (const entry of [`http://planted-user:planted-pass@127.0.0.1:${proxy.port}`, `http://127.0.0.1:${proxy.port}`]) {
+          const seen = await pageRequest(s(), { ...env, SITE_CLI_PROXY: entry }, `${server.url.origin}/events`, "/1/indexes/");
+          expect((seen as { request: { url: string } }).request?.url).toBe(`${apiHost.url.origin}/1/indexes/events/query`);
+        }
+        // Chrome's own background requests (to Google) still go through it; none to this machine.
+        expect(proxy.heads.map((h) => h.split("\r\n")[0]).filter((l) => /localhost|127\.0\.0\.1/.test(l!))).toEqual([]);
+      } finally {
+        proxy.close();
+      }
+    }, 60_000);
+
+    test("SITE_CLI_PROXY: Chrome goes through the local relay, which signs in to an http proxy or a SOCKS5 server for it (#238)", async () => {
+      const PAGE = `<!doctype html><script>fetch("/api/after-proxy")</script>`;
+      const proxy = await testProxy(() => ({ type: "text/html", body: PAGE }));
+      const target = Bun.serve({ port: 0, fetch: () => new Response(PAGE, { headers: { "content-type": "text/html" } }) });
+      const socks = await testSocks("planted-user", "planted-pass", target.port!);
+      try {
+        // site.test resolves nowhere: only the proxy reaches it.
+        const s = makeSite({ origin: "http://site.test", bootstrapNeedsChrome: true });
+        for (const entry of [`http://planted-user:planted-pass@127.0.0.1:${proxy.port}`, `socks5://planted-user:planted-pass@127.0.0.1:${socks.port}`]) {
+          const seen = await pageRequest(s, { ...env, SITE_CLI_PROXY: entry }, "http://site.test/page", "/api/after-proxy");
+          expect((seen as { request: { url: string } }).request?.url).toBe("http://site.test/api/after-proxy");
+        }
+        // Chrome's own background requests go through it too.
+        expect(proxy.heads.map((h) => h.split("\r\n")[0])).toContain("GET http://site.test/page HTTP/1.1");
+        for (const head of proxy.heads) expect(proxySignIn(head)).toBe("planted-user:planted-pass");
+        expect(socks.asked).toContain("site.test:80");
+        expect(new Set(socks.signIns)).toEqual(new Set(["planted-user:planted-pass"]));
+      } finally {
+        proxy.close();
+        socks.close();
+        target.stop(true);
+      }
     }, 60_000);
   });
 });

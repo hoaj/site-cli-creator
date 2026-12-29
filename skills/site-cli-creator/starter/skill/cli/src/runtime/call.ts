@@ -5,6 +5,7 @@
 // | site.never forbids the request (any hop, any hook)     | bug (NeverSent), nothing sent        |
 // | transport error, 5xx, 429 (after retries)              | network                              |
 // | GraphQL data null + server error code (after retries)  | network (INTERNAL*, SERVICE_UNAVAILABLE) |
+// | a write: any of the two above but 429 and a connection that never opened | network, writeNotResent, not sent again |
 // | login: 401/403, or a read's redirect to a login host   | renew (login.refresh), else sign in again; retry; still → drift auth |
 // | login: a read's redirect to a login.paths entry, or its 2xx HTML answer showing login.signedOutSelector | as a login-host redirect; still after the sign-in → session |
 // | login: a write answered with any of the redirects or pages above                | session, not sent again; renew, else headless sign-in (never headed) |
@@ -34,11 +35,11 @@ import { onSiteDomain, siteDomain } from "./hosts";
 import { extractHtml, htmlMatches, isHtmlType, type HtmlContract } from "./html";
 import { driftFingerprint, errorName, fieldPath, zodDiff, type BreakType } from "./fingerprint";
 import { withSiteHeaders } from "./browser-headers";
-import { forbiddenOperation, forbiddenRequest, guardFetch, NeverSent } from "./never";
+import { forbiddenOperation, forbiddenRequest, guardFetch, hopDrops, NeverSent } from "./never";
 import type { Operation } from "./operation";
 import { rejectedFields } from "./rejected-fields";
-import { loadSession, saveSession, stateDir, withRenewLock, type Session } from "./session";
-import { decodeJwt, effectiveOrigin, isSignInWall, nonInteractive, SIGN_IN_WALL, signedOutSelector, signedOutUrl, signInWallSelector, type BootstrapCtx, type Env, type Fetch, type NeverRule, type PageRequest, type RefreshConfig, type Site, type SiteCtx } from "./site";
+import { bootstrapStamp, loadSession, saveSession, stateDir, withRenewLock, type Session } from "./session";
+import { decodeJwt, effectiveOrigin, isRedirectHost, isSignInWall, nonInteractive, SIGN_IN_WALL, signedOutSelector, signedOutUrl, signInWallSelector, type BootstrapCtx, type Env, type Fetch, type NeverRule, type PageRequest, type RefreshConfig, type Site, type SiteCtx } from "./site";
 
 // Where these lived before 0.27.0: a plugin's own code or tests may import them from here.
 export { blockHost, blockSignal } from "./bot-wall";
@@ -131,7 +132,7 @@ type Answer = { status: number; body: unknown; bytes?: Uint8Array; contentType?:
  * What the site answered with instead:
  * - "signed-out": its sign-in, as a redirect to a login `host`, a redirect to a login.paths page (`path`)
  *   or a page showing login.signedOutSelector (`selector`);
- * - "offsite": a redirect to another origin, or more redirects than fetchFollowing follows;
+ * - "offsite": a redirect to another origin (but a read's to a site.redirectHosts host), or more redirects than fetchFollowing follows;
  * - "blocked": the refusal of the bot protection `by` (bot-wall.ts), or a signed-out site's sign-in wall (`by` SIGN_IN_WALL).
  */
 type AnswerEnd = { kind: "signed-out"; by: "host" | "path" | "selector" } | { kind: "offsite" } | { kind: "blocked"; by: string };
@@ -309,7 +310,8 @@ export class Client {
 
   async ensureSession(): Promise<Session> {
     const cached = this.peek();
-    if (cached) return cached;
+    if (cached && !this.otherBootstrap(cached)) return cached;
+    if (cached) this.deps.note("bootstrap or the plugin version changed since session.json was saved: rerunning bootstrap");
     if (this.site.auth === "login" && this.surface === "mcp") {
       // Never signed in: nothing for a headless refresh to find, so don't spend Chrome launches on it.
       throw new Failure("session", `There is no sign-in to ${this.site.origin} yet.`);
@@ -318,6 +320,11 @@ export class Client {
     if (this.site.bootstrap && this.reauth === true) return this.bootstrap();
     this.session = { headers: {}, ids: {}, savedAt: new Date().toISOString() };
     return this.session;
+  }
+
+  /** A saved auth "none" session another bootstrap (or plugin version) fetched: what a fix to bootstrap changed is not in it. */
+  private otherBootstrap(s: Session): boolean {
+    return this.site.auth === "none" && !!this.site.bootstrap && this.reauth === true && this.persisted && s.bootstrapStamp !== bootstrapStamp(this.site);
   }
 
   private noteRefusal(e: NeverSent): void {
@@ -339,6 +346,9 @@ export class Client {
    * when the code caught that refusal (a fallback must never hide what the user has to do). So does
    * a write not sent again while it ran, when it returns: it ends with what refuseResend threw (#194, #200),
    * at once, or with `kept` (a site hook) only when the caller has saved what the hook returned (`endIfNotResent`).
+   * A site hook that ends with a transport error of its own request (refused, reset, timed out: `unanswered`) ends as
+   * network, as an Operation's request does after its retries, never as a bug in the hook (#242); its ctx.fetch still
+   * throws what fetch throws, for a hook that catches it.
    */
   async withRefusals<T>(run: () => Promise<T>, kept = false): Promise<T> {
     const before = this.refusals.count;
@@ -347,7 +357,8 @@ export class Client {
     try {
       out = await run();
     } catch (e) {
-      throw this.refusals.count > before ? this.refusals.last! : e;
+      if (this.refusals.count > before) throw this.refusals.last!;
+      throw kept && unanswered(e) ? new Failure("network", `${this.origin} isn't responding (connection failed: ${transportName(e)}).`) : e;
     }
     if (this.refusals.count > before) throw this.refusals.last!;
     if (!kept) this.endIfNotResent(notResent);
@@ -636,7 +647,7 @@ export class Client {
     const mark = this.log.notResent;
     const ctx = (): BootstrapCtx => ({ ...this.siteCtx(empty, false), pageRequest: (url, match) => this.pageRequest(url, match) });
     const r = await this.withRefusals(() => this.site.bootstrap!(ctx()), true);
-    this.session = saveSession(this.dir, { headers: r.headers ?? {}, ids: r.ids ?? {} });
+    this.session = saveSession(this.dir, { headers: r.headers ?? {}, ids: r.ids ?? {}, bootstrapStamp: bootstrapStamp(this.site) });
     this.persisted = true;
     this.fresh = true;
     this.endIfNotResent(mark);
@@ -874,6 +885,19 @@ export class Client {
   }
 
   /**
+   * Ends a write that may have reached the site and got no answer to go by (send): network, and, as refuseResend does,
+   * marked not sent again, so whatever the run then fails with says it may have taken effect, and a command that catches
+   * it still ends with it. After a write that ran, it is another write's (writeNotice). No renewal: nothing says the
+   * sign-in was lost.
+   */
+  private writeUnanswered(message: string): never {
+    if (this.log.writeRan) this.log.otherWriteNotResent = true;
+    this.log.writeNotResent = true;
+    this.log.notResent = new Failure("network", `${message} The write may have taken effect, and it was not sent again: check on the site before running it again.`, { writeNotResent: true });
+    throw this.log.notResent;
+  }
+
+  /**
    * refuseResend's headless sign-in: true when it completed. One that cannot run (no Chrome, or a Chrome that fails to launch,
    * such as on a profile another Chrome holds) or fails on the way with a session failure is a sign-in that did not complete,
    * so the write's own failure stands: `login` then shows the cause. A site.never refusal, a mistake in site.ts, a write of
@@ -911,7 +935,10 @@ export class Client {
    */
   get writeSent(): boolean { return this.log.writeSent; }
 
-  /** A write Operation got a sign-in page and was not sent again (runTask: any failure after it must say so). */
+  /**
+   * A write Operation got a sign-in page, or may have reached the site and got no answer (writeUnanswered), and was not sent
+   * again (runTask: any failure after it must say so).
+   */
   get writeNotResent(): boolean { return this.log.writeNotResent; }
 
   /** That write was a GraphQL write that ran (its root field answered): runTask marks the envelope writeRan (#156). */
@@ -921,7 +948,7 @@ export class Client {
   get otherWriteSent(): boolean { return this.log.otherWriteSent === true; }
   get otherWriteNotResent(): boolean { return this.log.otherWriteNotResent === true; }
 
-  /** What refuseResend threw for that write (the last one): its session or drift failure, or what renewing the sign-in there threw. */
+  /** What refuseResend or writeUnanswered threw for that write (the last one): its failure, or what renewing the sign-in there threw. */
   get notResent(): unknown { return this.log.notResent; }
 
   /**
@@ -1008,11 +1035,13 @@ export class Client {
     for (let attempt = 0; ; attempt++) {
       let res: Answer | undefined;
       let transport: string | undefined;
+      let left = true;
       try {
         res = await this.fetchFollowing(req);
       } catch (e) {
         if (e instanceof Failure || e instanceof NeverSent) throw e; // no Chrome to send from (transport "browser"), or site.never
-        transport = (e as { code?: string })?.code || (e as Error)?.name || "error";
+        transport = transportName(e);
+        left = !neverSent(e);
       }
       if (res?.end?.kind === "blocked") return res; // a bot wall answers the same way again: call() reports it
       const serverError = res && op.graphql !== undefined ? gqlServerError(res.body) : undefined;
@@ -1023,6 +1052,9 @@ export class Client {
       const why =
         transport !== undefined ? `connection failed: ${transport}` : res!.status < 500 && serverError ? `GraphQL ${serverError}` : `HTTP ${res!.status}`;
       if (!retryable || attempt >= delays.length) {
+        // A write that may have reached the site (a timeout, a reset, a 5xx, a GraphQL server error; not a connection that
+        // never opened) may have taken effect: marked as refuseResend marks one, so every envelope from here on says so (#242).
+        if (!retryable && left) this.writeUnanswered(`${this.origin} isn't responding (${why}).`);
         throw new Failure("network", `${this.origin} isn't responding (${why}).`);
       }
       this.deps.note(`${op.name}: ${why}, retrying`);
@@ -1032,14 +1064,14 @@ export class Client {
 
   /** fetch with redirects followed by hand: a login-host redirect means logged out, an off-site one is reported. */
   private async fetchFollowing(req: Request): Promise<Answer> {
-    let { url, method, body } = req;
+    let { url, method, body, headers } = req;
     // A read may pass through the site's own sign-in page on its way to the page (a valid session forwarded on): only an
     // answer that ends on a login.paths page is signed out. Any other method stops at the first hop onto one.
     const read = req.method === "GET" || req.method === "HEAD";
     const signInPage = (u: string) => signedOutUrl(this.site, u, this.origin);
     for (let hop = 0; hop < 6; hop++) {
       // deps.fetch is site.never's guard: every hop is checked, a redirect may lead to a forbidden path.
-      const r = await this.deps.fetch(url, { method, headers: req.headers, body, redirect: "manual" });
+      const r = await this.deps.fetch(url, { method, headers, body, redirect: "manual" });
       const location = r.headers.get("location");
       if (r.status < 300 || r.status >= 400 || !location) {
         const { body, bytes } = await readBody(r);
@@ -1063,7 +1095,12 @@ export class Client {
       if (read && isSignInWall(this.site, next.href, this.origin)) return redirect({ kind: "blocked", by: SIGN_IN_WALL });
       const signIn = signInPage(next.href); // `next` is resolved, so a relative Location counts too
       if (signIn === "host" || (signIn === "path" && !read)) return redirect({ kind: "signed-out", by: signIn });
-      if (next.origin !== new URL(url).origin) return redirect({ kind: "offsite" });
+      if (next.origin !== new URL(url).origin) {
+        // site.redirectHosts: a read may follow the site to one of its own other hosts, without the headers fetch drops.
+        if (!read || !isRedirectHost(this.site, next)) return redirect({ kind: "offsite" });
+        const drops = hopDrops(new URL(url), next, siteDomain(this.origin));
+        headers = Object.fromEntries(Object.entries(headers).filter(([name]) => !drops.includes(name.toLowerCase())));
+      }
       if (r.status === 303 || ((r.status === 301 || r.status === 302) && method !== "GET" && method !== "HEAD")) {
         method = "GET";
         body = undefined;
@@ -1170,6 +1207,25 @@ const NEVER_SENT = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "EHOSTUNRE
 function neverSent(e: unknown): boolean {
   const code = (e as { code?: unknown })?.code ?? (e as { cause?: { code?: unknown } })?.cause?.code;
   return typeof code === "string" && NEVER_SENT.has(code);
+}
+
+/** What a network failure names a transport error by: its code (ECONNRESET, browser-tab), else its name (TimeoutError, whose DOMException code is a number). */
+export function transportName(e: unknown): string {
+  const code = (e as { code?: unknown })?.code;
+  return (typeof code === "string" && code) || (e as Error)?.name || "error";
+}
+
+/** Codes of a connection that broke or never opened (Bun's fetch, Node's: ECONNRESET, ENOTFOUND), and transport "browser"'s. */
+const UNANSWERED = /^((?!ERR_)E[A-Z_]+|ConnectionRefused|ConnectionClosed|FailedToOpenSocket|browser-.+)$/;
+
+/**
+ * A request that got no answer: a connection error, or its signal timed out (TimeoutError). Not a programming error with
+ * a code (ERR_INVALID_URL), a file the hook cannot read (ENOENT: a system error names its syscall, fetch's never does),
+ * fetch's TypeError for a redirect loop, nor a hook's own AbortError.
+ */
+function unanswered(e: unknown): boolean {
+  const { code, syscall } = (e ?? {}) as { code?: unknown; syscall?: unknown };
+  return (typeof code === "string" && UNANSWERED.test(code) && syscall === undefined) || (e as Error)?.name === "TimeoutError";
 }
 
 /** Ids in key order, so two sessions' ids compare equal whatever order postLogin returned them in. */

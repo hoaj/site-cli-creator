@@ -6,7 +6,7 @@ import { ContractError, type Surface } from "./envelope";
 import { stripNoise, topLevelDefinitions } from "./graphql";
 import { onSiteDomain, siteDomain } from "./hosts";
 import type { Method, Operation } from "./operation";
-import type { Fetch, NeverRule, Site } from "./site";
+import type { Auth, Fetch, NeverRule, Site } from "./site";
 
 const METHODS: string[] = ["GET", "POST", "PUT", "PATCH", "DELETE"] satisfies Method[];
 const GRAPHQL_NAME = /^[_A-Za-z][_0-9A-Za-z]*$/;
@@ -219,62 +219,157 @@ export function neverProblems(site: Site, operations: Operation[]): string[] {
   });
 }
 
-/**
- * The paths a source text names: every run of characters that is no space or quote and holds a path,
- * with a URL's scheme and host or a template's leading `${…}` (an origin) taken off, cut at `?` or
- * `#`. `at` is where it stands in the text. `//` (a comment) is no path.
- */
-function sourcePaths(text: string): { path: string; at: number }[] {
-  const out: { path: string; at: number }[] = [];
-  for (const m of text.matchAll(/[^\s"'`]+/g)) {
-    const token = m[0]
-      .replace(/^[})]+/, "")
-      .replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]*/i, "")
-      .replace(/^(?:\$\{[^}]*\})+/, "");
-    if (!token.startsWith("/") || token.startsWith("//")) continue;
-    const path = token.split(/[?#]/)[0]!.replace(/[),;.]+$/, "").replace(/\/{2,}/g, "/");
-    if (path) out.push({ path, at: m.index! });
+/** A token of TypeScript source, comments left out: a string or template literal (`text` without its quotes), a regex literal, a word or one punctuation character. */
+type Token = { kind: "string" | "regex" | "word" | "punct"; text: string; at: number; end: number };
+
+/** Words after which a `/` opens a regex literal, not a division (as it does after any punctuation but `)` and `]`: after a block's `}` it starts a statement). */
+const BEFORE_REGEX = new Set(["return", "typeof", "case", "do", "else", "in", "of", "new", "delete", "void", "throw", "instanceof", "yield", "await"]);
+
+/** Where the string or template literal that opens at `i` ends (after its closing quote). A template's `${…}` may hold strings and braces. */
+function literalEnd(text: string, i: number): number {
+  const quote = text[i]!;
+  for (let j = i + 1; j < text.length; j++) {
+    const ch = text[j]!;
+    if (ch === "\\") j++;
+    else if (ch === quote) return j + 1;
+    else if (ch === "\n" && quote !== "`") return j;
+    else if (quote === "`" && ch === "$" && text[j + 1] === "{") {
+      for (let depth = 0, k = j + 1; k < text.length; k++) {
+        const c = text[k]!;
+        if (c === '"' || c === "'" || c === "`") k = literalEnd(text, k) - 1;
+        else if (c === "{") depth++;
+        else if (c === "}" && --depth === 0) {
+          j = k;
+          break;
+        }
+      }
+    }
+  }
+  return text.length;
+}
+
+/** Where the regex literal that opens at `i` ends (after its flags). */
+function regexEnd(text: string, i: number): number {
+  let inClass = false;
+  for (let j = i + 1; j < text.length; j++) {
+    const ch = text[j]!;
+    if (ch === "\\") j++;
+    else if (ch === "\n") return j;
+    else if (ch === "[") inClass = true;
+    else if (ch === "]") inClass = false;
+    else if (ch === "/" && !inClass) {
+      let k = j + 1;
+      while (k < text.length && /[a-z]/i.test(text[k]!)) k++;
+      return k;
+    }
+  }
+  return text.length;
+}
+
+/** The tokens of a source text, so the CI scan reads its string literals and not its comments, regexes or other text. */
+function tokens(text: string): Token[] {
+  const out: Token[] = [];
+  for (let i = 0; i < text.length; ) {
+    const ch = text[i]!;
+    const prev = out[out.length - 1];
+    if (/\s/.test(ch)) {
+      i++;
+      continue;
+    }
+    if (text.startsWith("//", i) || text.startsWith("/*", i)) {
+      const close = text.indexOf(text[i + 1] === "/" ? "\n" : "*/", i + 2);
+      i = close === -1 ? text.length : close + (text[i + 1] === "/" ? 0 : 2);
+      continue;
+    }
+    let kind: Token["kind"] = "punct";
+    let end = i + 1;
+    if (ch === '"' || ch === "'" || ch === "`") {
+      kind = "string";
+      end = literalEnd(text, i);
+    } else if (ch === "/" && (!prev || (prev.kind === "punct" && !")]".includes(prev.text)) || (prev.kind === "word" && BEFORE_REGEX.has(prev.text)))) {
+      kind = "regex";
+      end = regexEnd(text, i);
+    } else if (/[\w$]/.test(ch)) {
+      kind = "word";
+      while (end < text.length && /[\w$]/.test(text[end]!)) end++;
+    }
+    const closed = kind === "string" && end - 1 > i && text[end - 1] === ch;
+    out.push({ kind, text: kind === "string" ? text.slice(i + 1, closed ? end - 1 : end) : text.slice(i, end), at: i, end });
+    i = end;
   }
   return out;
 }
 
-const QUOTED_METHOD = /["'`](GET|POST|PUT|PATCH|DELETE)["'`]/gi;
+const isPunct = (t: Token | undefined, chars: string) => t?.kind === "punct" && chars.includes(t.text);
+
+/**
+ * The request paths a source text names: each string literal that is a path, or a URL or a template
+ * whose origin (a scheme and host, or a leading `${…}`) is taken off, cut at `?` or `#`, with no space
+ * in it outside a `${…}`. `at` is where the literal stands. Comments, regexes, other text and a
+ * literal like `//host`, `../lib/x` or a message with a path in it name none.
+ */
+function sourcePaths(toks: Token[]): { path: string; at: number }[] {
+  const out: { path: string; at: number }[] = [];
+  for (const t of toks) {
+    if (t.kind !== "string") continue;
+    const rest = t.text.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]*/i, "").replace(/^(?:\$\{[^}]*\})+/, "");
+    if (!rest.startsWith("/") || rest.startsWith("//")) continue;
+    const path = rest.split(/[?#]/)[0]!;
+    if (!/\s/.test(path.replace(/\$\{[^}]*\}/g, ""))) out.push({ path: path.replace(/\/{2,}/g, "/"), at: t.at });
+  }
+  return out;
+}
+
+const METHOD = /^(GET|POST|PUT|PATCH|DELETE)$/i;
 /** How far from a path a quoted method may stand to be that request's method (a Contract's rest, a fetch's init). */
 const METHOD_REACH = 200;
 
 /** The method a path in source is sent with: the nearest quoted method within METHOD_REACH, else GET (fetch's default). */
-function methodNear(text: string, at: number): string {
+function methodNear(toks: Token[], at: number): string {
   let best: { method: string; distance: number } | undefined;
-  for (const m of text.matchAll(QUOTED_METHOD)) {
-    const distance = Math.abs(m.index! - at);
-    if (distance <= METHOD_REACH && (!best || distance < best.distance)) best = { method: m[1]!.toUpperCase(), distance };
+  for (const t of toks) {
+    if (t.kind !== "string" || !METHOD.test(t.text)) continue;
+    const distance = Math.abs(t.at - at);
+    if (distance <= METHOD_REACH && (!best || distance < best.distance)) best = { method: t.text.toUpperCase(), distance };
   }
   return best?.method ?? "GET";
 }
 
 /**
- * One line per source file that names a request site.never forbids, matched as the runtime would:
- * - a path rule: a path the text names (sourcePaths) that the rule's glob covers, the same anchored,
- *   case-insensitive glob the runtime uses (`*` covers `:id` and `${id}` written in a template), and
- *   for a rule with a method, sent with that method: the quoted method nearest to it, else GET. So a
- *   GET of /api/cart next to a POST /api/cart rule, or a POST of another path in the same file, is
- *   no match;
- * - a GraphQL rule: its name after `query`, `mutation` or `subscription`, or quoted (an
- *   operationName), case-insensitive. A field or a path holding the same word is no match.
+ * Whether a source text names GraphQL `name`: in a string literal after `query`, `mutation` or `subscription`, or as a
+ * quoted operationName value (an object's, or in a literal that holds a JSON body).
+ */
+function namesGraphql(toks: Token[], name: string): boolean {
+  const n = escapeRegExp(name);
+  const inLiteral = new RegExp(`\\b(?:query|mutation|subscription)\\s+${n}(?![\\w$])|\\boperationName["']?\\s*:\\s*["'\`]${n}["'\`]`, "i");
+  const isName = (t: Token | undefined) => t?.kind === "string" && t.text.toLowerCase() === name.toLowerCase();
+  return toks.some(
+    (t, i) => (t.kind === "string" && inLiteral.test(t.text)) || (t.text === "operationName" && t.kind !== "regex" && isPunct(toks[i + 1], ":") && isName(toks[i + 2])),
+  );
+}
+
+/**
+ * One line per source file that names a request site.never forbids, matched as the runtime would,
+ * in its string literals only (a comment, a regex or a division names no request):
+ * - a path rule: a request path a literal holds (sourcePaths) that the rule's glob covers, the same
+ *   anchored, case-insensitive glob the runtime uses (`*` covers `:id` and `${id}` written in a
+ *   template, and `/*` every path), and for a rule with a method, sent with that method: the quoted
+ *   method nearest to it, else GET. So a GET of /api/cart next to a POST /api/cart rule, or a POST of
+ *   another path in the same file, is no match;
+ * - a GraphQL rule: its name after `query`, `mutation` or `subscription`, or quoted as an
+ *   operationName, case-insensitive. A field or a path holding the same word is no match.
  * A best effort before release: the runtime refuses every real request either way.
  */
 export function neverInSource(site: Site, files: { path: string; text: string }[]): string[] {
   const list = rules(site);
   return files.flatMap((f) => {
-    const paths = sourcePaths(f.text);
+    const toks = tokens(f.text);
+    const paths = sourcePaths(toks);
     return list
       .filter((rule) => {
-        if (rule.path === undefined) {
-          const name = escapeRegExp(rule.graphql!);
-          return new RegExp(`\\b(?:query|mutation|subscription)\\s+${name}(?![\\w$])|\\boperationName["']?\\s*:\\s*["'\`]${name}["'\`]`, "i").test(f.text);
-        }
+        if (rule.path === undefined) return namesGraphql(toks, rule.graphql!);
         const glob = globRe(rule.path);
-        return paths.some((p) => glob.test(p.path) && (!rule.method || methodNear(f.text, p.at) === rule.method));
+        return paths.some((p) => glob.test(p.path) && (!rule.method || methodNear(toks, p.at) === rule.method));
       })
       .map((rule) => `${f.path} names ${describeRule(rule)}`);
   });
@@ -318,6 +413,17 @@ const isGuarded = (f: Fetch) => (f as { [GUARDED]?: true })[GUARDED] === true;
 /** Headers that describe a body: dropped when a redirect turns the request into a GET, as fetch does. */
 const BODY_HEADERS = ["content-type", "content-length", "content-encoding", "content-language", "content-location"];
 
+
+/**
+ * The headers a redirect hop from `from` to `next` goes without, as fetch's: a hop to another origin without
+ * `authorization` and `proxy-authorization`; one off the site's domain (`domain`, siteDomain), or from https to
+ * http, also without the cookie. guardFetch and the Client's fetchFollowing (site.redirectHosts) both drop them.
+ */
+export function hopDrops(from: URL, next: URL, domain: string): string[] {
+  if (next.origin === from.origin) return [];
+  const auth = ["authorization", "proxy-authorization"];
+  return !onSiteDomain(domain, next.hostname) || (from.protocol === "https:" && next.protocol !== "https:") ? [...auth, "cookie"] : auth;
+}
 
 /** `to` (a fetch that only adds headers around `from`) is as guarded as `from` is, so guardFetch leaves it as it is. */
 export function keepGuard(from: Fetch, to: Fetch): Fetch {
@@ -379,12 +485,7 @@ export function guardFetch(site: Site, fetch: Fetch, onRefuse?: (refused: NeverS
       if ((res.status === 307 || res.status === 308) && body instanceof ReadableStream) {
         throw new TypeError("fetch cannot follow a 307/308 redirect that resends a stream body");
       }
-      const from = new URL(url);
-      if (next.origin !== from.origin) {
-        headers.delete("authorization");
-        headers.delete("proxy-authorization");
-        if (!onSiteDomain(domain, next.hostname) || (from.protocol === "https:" && next.protocol !== "https:")) headers.delete("cookie");
-      }
+      for (const h of hopDrops(new URL(url), next, domain)) headers.delete(h);
       refuse({ method, url: next.href, body: text });
       await res.body?.cancel().catch(() => {});
       url = next.href;
@@ -404,30 +505,39 @@ export function neverNext(rule: NeverRule, site: { plugin: string; skill: string
 }
 
 /**
- * site.ts's text without its `never: [ … ]` list (and the comma after it), so a scan of the hooks
- * does not find the list itself. Brackets inside strings and comments are skipped.
+ * site.ts settings that name no request site.ts itself sends: the never list, graphqlPath (only
+ * GraphQL Operations post there, and never-sent checks those in the registry) and the sign-in pages
+ * login.paths and signInWall.paths recognise.
  */
-export function stripNeverList(text: string): string {
-  const start = /\bnever\s*:\s*\[/.exec(text);
-  if (!start) return text;
-  let depth = 0;
-  for (let i = start.index + start[0].length - 1; i < text.length; i++) {
-    const ch = text[i]!;
-    if (ch === '"' || ch === "'" || ch === "`") {
-      for (i++; i < text.length && text[i] !== ch; i++) if (text[i] === "\\") i++;
-    } else if (ch === "/" && text[i + 1] === "/") {
-      while (i < text.length && text[i] !== "\n") i++;
-    } else if (ch === "/" && text[i + 1] === "*") {
-      i = text.indexOf("*/", i + 2);
-      if (i === -1) return text;
-      i++;
-    } else if (ch === "[") depth++;
-    else if (ch === "]" && --depth === 0) {
-      const end = text[i + 1] === "," ? i + 2 : i + 1;
-      return text.slice(0, start.index) + text.slice(end);
-    }
+const SETTINGS = ["never", "graphqlPath", "paths"];
+
+/**
+ * site.ts's text without its SETTINGS (each `key: value` and the comma after it), and for auth
+ * "none" its `login` block too (a CLI that never signs in sends none of it), so the CI scan reads
+ * the hooks and the requests the CLI sends (sessionProbe, login.startUrl), not the rules.
+ * Brackets inside strings and comments are skipped.
+ */
+export function stripSettings(text: string, auth?: Auth): string {
+  const settings = new Set(auth === "none" ? [...SETTINGS, "login"] : SETTINGS);
+  const toks = tokens(text);
+  let out = "";
+  let from = 0;
+  for (let i = 0; i < toks.length; i++) {
+    const key = toks[i]!;
+    if (key.kind !== "word" || !settings.has(key.text) || !isPunct(toks[i + 1], ":") || (i > 0 && !isPunct(toks[i - 1], "{,"))) continue;
+    let j = i + 2;
+    if (isPunct(toks[j], "[{")) {
+      for (let depth = 0; j < toks.length; j++) {
+        if (isPunct(toks[j], "[{(")) depth++;
+        else if (isPunct(toks[j], "]})") && --depth === 0) break;
+      }
+    } else if (toks[j]?.kind !== "string") continue;
+    if (j >= toks.length) break;
+    out += text.slice(from, key.at);
+    from = isPunct(toks[j + 1], ",") ? toks[j + 1]!.end : toks[j]!.end;
+    i = j;
   }
-  return text;
+  return out + text.slice(from);
 }
 
 /** site.never for `help` and the MCP instructions: each rule's label and reason. */

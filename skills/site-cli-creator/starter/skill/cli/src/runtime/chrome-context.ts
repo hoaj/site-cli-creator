@@ -5,9 +5,10 @@ import type { BrowserContext, Cookie, Page, Request } from "playwright-core";
 import { blockSignal, SIGN_IN_WALL } from "./bot-wall";
 import { chromeLaunchOptions, chromeNotFound, findChrome } from "./chrome";
 import { parsedBody } from "./decode-body";
-import { Failure, ProfileUnavailable } from "./envelope";
+import { Failure, note, ProfileUnavailable } from "./envelope";
 import { loginHostName, onSiteDomain, siteDomain } from "./hosts";
 import { forbiddenRequest, neverList } from "./never";
+import { LOOPBACK_BYPASS, pickProxy, proxyLabel, startProxyRelay, type Relay } from "./proxy";
 import { effectiveOrigin, isLoginHost, isSignInWall, isTest, signInWallSelector, tokenMatches, type Env, type NeverRule, type PageRequest, type Site } from "./site";
 
 /**
@@ -87,12 +88,21 @@ export async function launch(site: Site, userDataDir: string, headless: boolean,
   const missing = chromeMissing(site, env);
   if (missing) throw missing;
   const { chromium } = await import("playwright-core");
-  return chromium.launchPersistentContext(userDataDir, {
-    ...chromeLaunchOptions(findChrome(env)),
-    headless,
-    baseURL: effectiveOrigin(site, env),
-    viewport: headless ? { width: 1280, height: 900 } : null,
-  });
+  const { proxy, relay } = await chromeProxy(env);
+  try {
+    const context = await chromium.launchPersistentContext(userDataDir, {
+      ...chromeLaunchOptions(findChrome(env)),
+      headless,
+      baseURL: effectiveOrigin(site, env),
+      viewport: headless ? { width: 1280, height: 900 } : null,
+      ...(proxy && { proxy }),
+    });
+    if (relay) context.on("close", () => relay.close());
+    return context;
+  } catch (error) {
+    relay?.close();
+    throw error;
+  }
 }
 
 /**
@@ -104,18 +114,46 @@ export async function launchInMemory(site: Site, headless: boolean, env: Env = p
   const missing = chromeMissing(site, env);
   if (missing) throw missing;
   const { chromium } = await import("playwright-core");
-  const browser = await chromium.launch({ ...chromeLaunchOptions(findChrome(env)), headless });
+  const { proxy, relay } = await chromeProxy(env);
+  let browser;
   try {
-    return await browser.newContext({
+    browser = await chromium.launch({ ...chromeLaunchOptions(findChrome(env)), headless, ...(proxy && { proxy }) });
+  } catch (error) {
+    relay?.close();
+    throw error;
+  }
+  try {
+    const context = await browser.newContext({
       baseURL: effectiveOrigin(site, env),
       viewport: headless ? { width: 1280, height: 900 } : null,
       storageState: state,
       ...(options.blockServiceWorkers && { serviceWorkers: "block" as const }),
     });
+    if (relay) context.on("close", () => relay.close());
+    return context;
   } catch (error) {
     await browser.close().catch(() => {});
+    relay?.close();
     throw error;
   }
+}
+
+/**
+ * The proxy every Chrome the CLI opens goes through (SITE_CLI_PROXY, proxy.ts; defaultDeps leaves the run's one entry in
+ * env), noted by host:port: the entry itself, or for one with a sign-in the local relay, which signs in for Chrome
+ * (Chrome's --proxy-server carries no sign-in); never for a loopback URL (LOOPBACK_BYPASS). The caller closes `relay`
+ * when Chrome closes. None when unset.
+ */
+async function chromeProxy(env: Env): Promise<{ proxy?: { server: string; bypass: string }; relay?: Relay }> {
+  const picked = pickProxy(env);
+  if (!picked) return {};
+  note(`Chrome goes through the proxy ${proxyLabel(picked)} (SITE_CLI_PROXY)`);
+  if (picked.username === undefined && picked.password === undefined) {
+    const u = new URL(picked.url);
+    return { proxy: { server: `${u.protocol}//${u.host}`, bypass: LOOPBACK_BYPASS } };
+  }
+  const relay = await startProxyRelay(picked, { token: false }); // Chrome sends no sign-in (proxy.ts)
+  return { proxy: { server: relay.server, bypass: LOOPBACK_BYPASS }, relay };
 }
 
 /** Closes a context from launch() or launchInMemory(), and the browser launchInMemory() started. */

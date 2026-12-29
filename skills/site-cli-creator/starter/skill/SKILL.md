@@ -1,6 +1,10 @@
 ---
 name: __SKILL__
+#@login
 description: Use when the user wants to read or change their own data on __ORIGIN__ through the __SKILL__ CLI. Use the Commands table to see which Tasks it covers.
+#@none
+description: Use when the user wants to read public pages of __ORIGIN__ through the __SKILL__ CLI. Use the Commands table to see which Tasks it covers.
+#@end
 ---
 <!-- version: 0.1.0 -->
 
@@ -18,7 +22,11 @@ description: Use when the user wants to read or change their own data on __ORIGI
 |---|---|---|
 <!-- commands:end -->
 
-Built-ins: `help` (commands, flags, exit codes as JSON; `<command> --help` prints one command's flags), `check [--op <name>] [--writes]`, `doctor`, `version`, and `login` when the site needs one. Global flags: `--account <id>`, `--confirm`.
+#@login
+Built-ins: `help` (commands, flags, exit codes as JSON; `<command> --help` prints one command's flags), `check [--op <name>] [--writes]`, `doctor`, `version` and `login`. Global flags: `--account <id>`, `--confirm`.
+#@none
+Built-ins: `help` (commands, flags, exit codes as JSON; `<command> --help` prints one command's flags), `check [--op <name>] [--writes]`, `doctor` and `version`. Global flags: `--account <id>`, `--confirm`.
+#@end
 
 Run the command the user's question needs. There is no setup step; recover only on failure.
 
@@ -33,10 +41,14 @@ A failure is `{"error": {"kind", "message", "next", ...}}` with a fixed exit cod
 | 2 | input | Fix the flags (see `__SKILL__ help`) |
 | 2, error lists accounts | input | Ask the user which account, then pass `--account <id>` on this and later calls |
 | 3 | drift | Stop. Offer to file it with `__PLUGIN__-feedback`, passing the envelope. File only on a yes |
-| 4 | session | Run `__SKILL__ login`; the user signs in in the Chrome window; rerun the command (only skills with `login` exit 4) |
+#@login
+| 4 | session | Run `__SKILL__ login`; the user signs in in the Chrome window; rerun the command |
+#@end
 | 5 | network | Tell the user the site isn't responding, and stop |
 | 5, error has `blocked` | network | Tell the user the site refused the request as automated traffic, and stop; do not retry to find out. Ask the user whether it happens every time; if so, offer a bug report with `__PLUGIN__-feedback` (the site blocks the CLI). File only on a yes |
+#@none
 | 5, `blocked` is `sign-in-wall` | network | Tell the user the site showed its sign-in page instead, as it does to busy signed-out visitors, and stop; do not retry now or work around it. Try again in a few hours; offer a bug report only if it still happens after a day |
+#@end
 | The CLI can't do what the user asked | | Offer a feature request with `__PLUGIN__-feedback` |
 | The user asks whether it works, or a failure looks odd | | Run `__SKILL__ check` and report what it prints |
 
@@ -44,7 +56,9 @@ On Drift the site has changed away from what the CLI understands. Stop the task 
 
 ## When NOT to use
 
+#@login
 - Anyone else's account on __ORIGIN__.
+#@end
 - Anything the Commands table does not list: offer a feature request instead of improvising, except what the lines at the end of this list name, which the user always does on the site.
 - Bulk scraping or automated polling of the site.
 <!-- never:start -->
