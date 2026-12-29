@@ -1,6 +1,7 @@
 // Fakes for driving the runtime without a site, Chrome or the user's home dir.
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
+import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
@@ -336,3 +337,113 @@ export const mcpRequest = (accessToken: string | null, method: string, params?: 
   },
   body: JSON.stringify(rpc(method, params)),
 });
+
+// ---- SITE_CLI_PROXY (#238): a forward proxy and a SOCKS5 server on 127.0.0.1, both wanting a sign-in ----
+
+/** A server on 127.0.0.1 with a random port. */
+async function listen(server: net.Server): Promise<{ port: number; close(): void }> {
+  const sockets = new Set<net.Socket>();
+  server.on("connection", (s) => {
+    sockets.add(s);
+    s.on("close", () => sockets.delete(s));
+    s.on("error", () => s.destroy());
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return {
+    port: (server.address() as net.AddressInfo).port,
+    close: () => {
+      server.close();
+      for (const s of sockets) s.destroy();
+    },
+  };
+}
+
+/**
+ * A forward proxy that answers every plain-http request itself, from `answer(url)`, and records each request's head
+ * (`heads`); a CONNECT gets 200 and a tunnel that echoes what it is sent. It checks no sign-in: the test reads
+ * Proxy-Authorization from `heads`.
+ */
+export async function testProxy(answer: (url: string) => { type: string; body: string }) {
+  const heads: string[] = [];
+  const server = net.createServer((c) => {
+    let buf = Buffer.alloc(0);
+    c.on("data", (d: Buffer) => {
+      buf = Buffer.concat([buf, d]);
+      for (let end = buf.indexOf("\r\n\r\n"); end >= 0; end = buf.indexOf("\r\n\r\n")) {
+        const head = buf.subarray(0, end).toString("latin1");
+        buf = buf.subarray(end + 4);
+        heads.push(head);
+        const [method, url] = head.split(" ");
+        if (method === "CONNECT") {
+          c.removeAllListeners("data");
+          c.write("HTTP/1.1 200 Connection established\r\n\r\n");
+          if (buf.length) c.write(buf);
+          c.on("data", (more: Buffer) => c.write(more));
+          return;
+        }
+        const { type, body } = answer(url!);
+        c.write(`HTTP/1.1 200 OK\r\ncontent-type: ${type}\r\ncontent-length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
+      }
+    });
+  });
+  return { heads, ...(await listen(server)) };
+}
+
+/** The user:password a head's Proxy-Authorization carries, decoded, or undefined. */
+export function proxySignIn(head: string): string | undefined {
+  const basic = /^proxy-authorization: basic (\S+)$/im.exec(head)?.[1];
+  return basic === undefined ? undefined : Buffer.from(basic, "base64").toString();
+}
+
+/**
+ * A SOCKS5 server that wants `user`/`password` (RFC 1929) and connects every CONNECT by host name, whatever the name,
+ * to 127.0.0.1:`to`; `asked` records each `host:port` asked for, `signIns` each `user:password` offered.
+ */
+export async function testSocks(user: string, password: string, to: number) {
+  const asked: string[] = [];
+  const signIns: string[] = [];
+  const server = net.createServer((c) => {
+    let buf = Buffer.alloc(0);
+    let step = 0;
+    const onData = (d: Buffer) => {
+      buf = Buffer.concat([buf, d]);
+      if (step === 0 && buf.length >= 2 && buf.length >= 2 + buf[1]!) {
+        const methods = buf.subarray(2, 2 + buf[1]!);
+        buf = buf.subarray(2 + buf[1]!);
+        if (!methods.includes(2)) return void c.end(Buffer.from([5, 0xff]));
+        c.write(Buffer.from([5, 2]));
+        step = 1;
+      }
+      if (step === 1 && buf.length >= 2 && buf.length >= 3 + buf[1]! && buf.length >= 3 + buf[1]! + buf[2 + buf[1]!]!) {
+        const ul = buf[1]!;
+        const pl = buf[2 + ul]!;
+        const offered = `${buf.subarray(2, 2 + ul)}:${buf.subarray(3 + ul, 3 + ul + pl)}`;
+        signIns.push(offered);
+        buf = buf.subarray(3 + ul + pl);
+        const good = offered === `${user}:${password}`;
+        c.write(Buffer.from([1, good ? 0 : 1]));
+        if (!good) return void c.end();
+        step = 2;
+      }
+      if (step === 2 && buf.length >= 5 && buf[3] === 3 && buf.length >= 7 + buf[4]!) {
+        const n = buf[4]!;
+        asked.push(`${buf.subarray(5, 5 + n)}:${buf.readUInt16BE(5 + n)}`);
+        const rest = buf.subarray(7 + n);
+        step = 3;
+        c.off("data", onData);
+        c.pause();
+        const up = net.connect(to, "127.0.0.1", () => {
+          c.write(Buffer.from([5, 0, 0, 1, 127, 0, 0, 1, 0, 0]));
+          if (rest.length) up.write(rest);
+          c.pipe(up);
+          up.pipe(c);
+          c.resume();
+        });
+        up.on("error", () => c.destroy());
+        c.on("close", () => up.destroy());
+      }
+    };
+    c.on("data", onData);
+  });
+  return { asked, signIns, ...(await listen(server)) };
+}

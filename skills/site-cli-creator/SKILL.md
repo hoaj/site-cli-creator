@@ -60,6 +60,7 @@ Every mode that adds or changes a Task runs this loop. Steps are in [reference/a
 - `effect` is declared from what the Operation does to the user's data, never from its method. A GraphQL mutation that only reads is `read`.
 - `site.ts`'s `never` list holds what the maintainer decided the plugin must never send (placing an order, paying). No Task, Contract or command may match it, and `regen` refuses one that does ([reference/contracts.md](reference/contracts.md#sitets)).
 - GraphQL Operations carry a trimmed query: only the fields the Contract reads, under the frontend's `operationName`.
+- A CLI that runs from hosted addresses, or on a site that blocks the user's, may send through the user's own proxy (`SITE_CLI_PROXY`, off unless set): asked once in [reference/add-skill.md](reference/add-skill.md#1-ask).
 - Personal data is never stored or logged: `postLogin` returns chain-root ids only, and nothing writes values into captures, issues, PR text or commit messages. Shapes and type names only.
 - Command names are `<noun> <verb>` in English (`subscription show`, `bill list`), one per Task; the file is `commands/<noun>-<verb>.ts`.
 - `registry.ts` and the `## Commands` table are written only by `regen.ts`. Edit everything else in the plugin freely: it owns its files.

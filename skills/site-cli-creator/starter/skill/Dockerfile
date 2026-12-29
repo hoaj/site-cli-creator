@@ -1,6 +1,7 @@
 # Remote mode for the __SKILL__ CLI skill: `__SKILL__ mcp --http` behind the Owner's sign-in.
 # Build context: this folder (skills/__SKILL__/). The host provides OWNER_PASSWORD or
-# OWNER_PASSWORD_HASH, and PUBLIC_URL (Railway: a generated domain sets RAILWAY_PUBLIC_DOMAIN).
+# OWNER_PASSWORD_HASH, and PUBLIC_URL (Railway: a generated domain sets RAILWAY_PUBLIC_DOMAIN);
+# SITE_CLI_PROXY only when the site needs a proxy (a secret: never set it here).
 FROM oven/bun:1.4.3 AS build
 WORKDIR /src/cli
 COPY cli/package.json cli/bun.lock* ./

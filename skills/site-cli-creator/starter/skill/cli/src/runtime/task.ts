@@ -12,6 +12,7 @@ import { chromeLogin } from "./login";
 import { neverNext, NeverSent } from "./never";
 import type { Operation } from "./operation";
 import { assertOutputSchema, checkOutput } from "./output";
+import { pickProxy, proxiedFetch } from "./proxy";
 import type { RemoteConfig } from "./remote-config";
 import type { Session } from "./session";
 import type { Fetch, Site } from "./site";
@@ -44,14 +45,21 @@ export const REQUEST_TIMEOUT_MS = 30_000;
 
 /** `requestTimeoutMs`: tests cut it short. */
 export function defaultDeps(app: App, requestTimeoutMs = REQUEST_TIMEOUT_MS): Deps {
-  const env = app.deps?.env ?? process.env;
+  const given = app.deps?.env ?? process.env;
+  // SITE_CLI_PROXY (proxy.ts): checked here, before any request, and one entry picked for the whole run. The run's env
+  // holds only that entry, so every Chrome the run opens goes through the same proxy as its plain fetch.
+  const proxy = pickProxy(given);
+  const env = proxy ? { ...given, SITE_CLI_PROXY: proxy.url } : given;
+  const proxied = proxy && proxiedFetch(proxy, app.deps?.note ?? note);
   // transport "browser": requests leave from a Chrome tab on the site; release() closes that Chrome.
   const tab = app.site.transport === "browser" && !app.deps?.fetch ? browserTransport(app.site, { env, note: app.deps?.note ?? note }) : undefined;
-  // Every plain-fetch request (the Operations', every hook's ctx.fetch, renew's, selftest's) is bounded, keeping its own signal.
+  // Every plain-fetch request (the Operations', every hook's ctx.fetch, renew's, selftest's) goes through the picked
+  // proxy, if any, and is bounded, keeping its own signal.
+  const send: Fetch = proxied ? proxied.fetch : (input, init) => fetch(input, init);
   const bounded: Fetch = (input, init) => {
     const own = init?.signal ?? (input instanceof Request ? input.signal : undefined);
     const timeout = AbortSignal.timeout(requestTimeoutMs);
-    return fetch(input, { ...init, signal: own ? AbortSignal.any([own, timeout]) : timeout });
+    return send(input, { ...init, signal: own ? AbortSignal.any([own, timeout]) : timeout });
   };
   // Plain fetch sends the user's Chrome's user-agent and an accept-language unless the request names its own (#111).
   const browserLike = withBrowserHeaders(bounded, defaultSources(env));
@@ -60,14 +68,17 @@ export function defaultDeps(app: App, requestTimeoutMs = REQUEST_TIMEOUT_MS): De
     // login.refresh.renew: never through transport "browser"'s Chrome; a test's fake fetch when it gave one.
     plainFetch: app.deps?.fetch ?? browserLike,
     ...(tab && { cookies: (cookie?: string) => tab.cookies(cookie) }), // hooks' ctx.cookies() under transport "browser"
-    env,
     login: (headless, options) => chromeLogin(app.site, { headless, note, env, fromProfile: options?.fromProfile }),
     pageRequest: (url, match) => pageRequest(app.site, env, url, match),
-    release: async () => tab?.close(),
+    release: async () => {
+      await tab?.close();
+      proxied?.close();
+    },
     sleep: (ms) => Bun.sleep(ms),
     retryDelays: [500, 1500],
     note,
     ...app.deps,
+    env, // over app.deps' own: the same env, with only the picked SITE_CLI_PROXY entry
   };
 }
 

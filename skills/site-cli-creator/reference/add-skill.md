@@ -14,6 +14,7 @@ Done when the skill's Tasks pass `check --writes`, and (outside `new`) the PR, w
 | Tasks | plain words, one per line; or "explore first" when the user can't name them yet ([explore.md](explore.md)) | "see my subscription and price" |
 | never | what the skill must never do on this site, whatever a later Task needs; or "nothing" | "place an order or pay; delete the account" |
 | daily check | whether the plugin repo's daily drift check runs this skill's read-only `check` each morning: `on` or `off` (`--daily-check`) | `on` |
+| proxy | whether the CLI needs a proxy: `no` or `yes` (below); no flag, no file | `no` |
 
 For `login`, confirm the maintainer's own account can perform every Task.
 
@@ -23,6 +24,11 @@ Ask **daily check** with your question tool (AskUserQuestion in Claude Code; els
 - **Off:** the skill is left out, for a site that must not see traffic from CI (it bans datacenter addresses, its terms forbid automated use) or one whose sign-in cannot last in CI. Drift is then found only when a user reports it.
 
 In a shared repo (`pluginDir` other than `.`) the repo's own schedule decides whether it reads the answer. A plugin in its own repo made before generator 0.18.0 has no `.github/workflows/drift-check.yml`: ask anyway (the answer is kept for when it gets one) and say that nothing checks the skill daily until the workflow is added.
+
+Ask **proxy** once, as its own question with two options: will this CLI run from hosted, datacenter addresses (a cloud routine, a server such as the Deploy skill's, an Apify actor), or does the site already rate-limit or block the user's address?
+
+- **No (the default):** nothing is set up. The CLI sends from the machine's own address.
+- **Yes:** nothing in the plugin changes either. The Starter code reads `SITE_CLI_PROXY` at run time, so it can also be turned on later with only the variable. Tell the user how to set it themselves (you never need its value): a comma-separated list of `http://user:password@host:port`, `https://…` or `socks5://…`, one picked per run, with any `,`, `@`, `:`, `/` or `#` in the user or password %-encoded (`,` is `%2C`). It goes in the user's own environment when the CLI runs on their computer, and as a secret variable on the host when it runs on a server (the Deploy skill asks for it). Never write it, or any part of it, into the plugin's files, `site.ts`, a Capture, a test, an issue or a PR. A run notes only `requests go through the proxy <host:port>` on stderr; an entry that is no proxy URL ends it as input (exit 2) before any request.
 
 Ask for **never** every time, and propose the usual ones for the site: placing an order, paying, deleting the account, changing the address or the delivery. Writes go through `--confirm`, but an agent can pass it, and a later `add-task` or `fix` can add a Contract nobody meant to allow. Step 4 turns the answer into `site.ts`'s `never` list.
 
