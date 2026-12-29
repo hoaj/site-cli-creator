@@ -152,7 +152,7 @@ async function chromeProxy(env: Env): Promise<{ proxy?: { server: string; bypass
     const u = new URL(picked.url);
     return { proxy: { server: `${u.protocol}//${u.host}`, bypass: LOOPBACK_BYPASS } };
   }
-  const relay = await startProxyRelay(picked);
+  const relay = await startProxyRelay(picked, { token: false }); // Chrome sends no sign-in (proxy.ts)
   return { proxy: { server: relay.server, bypass: LOOPBACK_BYPASS }, relay };
 }
 

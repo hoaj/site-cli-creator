@@ -169,6 +169,54 @@ describe("pickProxy", () => {
   });
 });
 
+/** The Proxy-Authorization a relay's `server` URL stands for: its own token. */
+const relayToken = (server: string) => {
+  const u = new URL(server);
+  return `Basic ${Buffer.from(`${decodeURIComponent(u.username)}:${decodeURIComponent(u.password)}`).toString("base64")}`;
+};
+
+describe("the relay's own sign-in", () => {
+  /** What the relay answers `first` (a request line) sent with `auth` as its Proxy-Authorization (none when undefined), once it closes or answers. */
+  function send(port: number, first: string, auth: string | undefined): Promise<string> {
+    return new Promise((resolve, reject) => {
+      let got = "";
+      const c = net.connect(port, "127.0.0.1", () => c.write(`${first}\r\nHost: site.test\r\n${auth === undefined ? "" : `Proxy-Authorization: ${auth}\r\n`}\r\n`));
+      c.on("data", (d) => {
+        got += d.toString();
+        if (got.includes("\r\n\r\n")) {
+          c.destroy();
+          resolve(got);
+        }
+      });
+      c.on("close", () => resolve(got));
+      c.on("error", reject);
+    });
+  }
+
+  test("a request without the relay's own random token gets 407 and never reaches the proxy; with it, it goes on (#238)", async () => {
+    const proxy = await testProxy(() => ({ type: "text/plain", body: "" }));
+    closers.push(proxy.close);
+    const relay = await startProxyRelay({ url: "", protocol: "http:", host: "127.0.0.1", port: proxy.port, username: "planted-user", password: "planted-pass" });
+    closers.push(relay.close);
+    const server = new URL(relay.server);
+    const port = Number(server.port);
+    for (const first of ["CONNECT site.test:443 HTTP/1.1", "GET http://site.test/ HTTP/1.1"]) {
+      for (const auth of [undefined, "Basic b2xkOm9sZA==", `Basic ${Buffer.from(`${decodeURIComponent(server.username)}:x`).toString("base64")}`]) {
+        const got = await send(port, first, auth);
+        expect(got.split("\r\n")[0]).toBe("HTTP/1.1 407 Proxy Authentication Required");
+        expect(got).toMatch(/^proxy-authenticate: basic/im);
+      }
+    }
+    expect(proxy.heads).toEqual([]);
+    expect((await send(port, "CONNECT site.test:443 HTTP/1.1", relayToken(relay.server))).split("\r\n")[0]).toBe("HTTP/1.1 200 Connection established");
+    expect(proxy.heads).toHaveLength(1);
+    expect(proxySignIn(proxy.heads[0]!)).toBe("planted-user:planted-pass");
+    const other = await startProxyRelay({ url: "", protocol: "http:", host: "127.0.0.1", port: proxy.port });
+    closers.push(other.close);
+    expect(new URL(other.server).password).not.toBe(server.password); // a fresh token per relay
+  });
+});
+
 describe("the relay's CONNECT tunnel, which HTTPS takes", () => {
   /** Sends CONNECT, then `data`, through a relay to `proxy`; what came back, once it ends with `data`. */
   async function tunnel(proxy: Proxy, data: string): Promise<string> {
@@ -177,7 +225,7 @@ describe("the relay's CONNECT tunnel, which HTTPS takes", () => {
     const port = Number(new URL(relay.server).port);
     return new Promise((resolve, reject) => {
       let got = "";
-      const c = net.connect(port, "127.0.0.1", () => c.write(`CONNECT site.test:443 HTTP/1.1\r\nHost: site.test:443\r\nProxy-Authorization: Basic b2xkOm9sZA==\r\n\r\n${data}`));
+      const c = net.connect(port, "127.0.0.1", () => c.write(`CONNECT site.test:443 HTTP/1.1\r\nHost: site.test:443\r\nProxy-Authorization: ${relayToken(relay.server)}\r\n\r\n${data}`));
       c.on("data", (d) => {
         got += d.toString();
         if (got.endsWith(data)) {
@@ -212,7 +260,7 @@ describe("the relay's CONNECT tunnel, which HTTPS takes", () => {
     closers.push(relay.close);
     const got = await new Promise<string>((resolve, reject) => {
       let text = "";
-      const c = net.connect(Number(new URL(relay.server).port), "127.0.0.1", () => c.write("CONNECT site.test:443 HTTP/1.1\r\nHost: site.test:443\r\n\r\n"));
+      const c = net.connect(Number(new URL(relay.server).port), "127.0.0.1", () => c.write(`CONNECT site.test:443 HTTP/1.1\r\nHost: site.test:443\r\nProxy-Authorization: ${relayToken(relay.server)}\r\n\r\n`));
       c.on("data", (d) => (text += d.toString()));
       c.on("close", () => resolve(text));
       c.on("error", reject);

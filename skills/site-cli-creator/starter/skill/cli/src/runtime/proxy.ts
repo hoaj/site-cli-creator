@@ -5,11 +5,14 @@
 // Chrome then use the machine's own address, as before.
 // An entry holds a password: no error, note or log ever shows any of an entry but the picked one's host:port.
 //
-// The relay: a proxy on 127.0.0.1 with no sign-in that passes each connection on to the entry's proxy, signing in for
-// the client. Chrome needs it for an entry with a sign-in (its --proxy-server carries none, and Playwright's own proxy
-// sign-in intercepts every request, which turns Chrome's HTTP cache off); plain fetch for socks5, which Bun's fetch
-// lacks. HTTPS (CONNECT) is what sites use; a plain http request and its answer get `Connection: close`, so each one
-// is signed in.
+// The relay: a proxy on 127.0.0.1 that passes each connection on to the entry's proxy, signing in for the client. Chrome
+// needs it for an entry with a sign-in (its --proxy-server carries none, and Playwright's own proxy sign-in intercepts
+// every request, which turns Chrome's HTTP cache off); plain fetch for socks5, which Bun's fetch lacks. HTTPS (CONNECT)
+// is what sites use; a plain http request and its answer get `Connection: close`, so each one is signed in.
+// Any local process can reach 127.0.0.1, so a relay with `token` takes only requests signed in with its own random
+// token, the user:password of its `server` URL, and answers any other with 407: no one else on the machine uses the
+// user's proxy through it. Chrome's relay has none, since Chrome can send no sign-in without Playwright's.
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import net from "node:net";
 import tls from "node:tls";
 import { Failure } from "./envelope";
@@ -101,10 +104,19 @@ export function proxiedFetch(proxy: Proxy, note: (message: string) => void): { f
   };
 }
 
+/** `server`: the relay's http:// URL, with its token as user:password when it has one (never shown in a note or error). */
 export type Relay = { server: string; close(): void };
 
-/** Starts a relay to `proxy` on 127.0.0.1 (ports chosen by the system); `server` is its http:// URL. */
-export function startProxyRelay(proxy: Proxy): Promise<Relay> {
+/** Starts a relay to `proxy` on 127.0.0.1 (ports chosen by the system), with a fresh random token unless `token` is false. */
+export function startProxyRelay(proxy: Proxy, { token = true }: { token?: boolean } = {}): Promise<Relay> {
+  const secret = token ? randomBytes(24).toString("hex") : undefined;
+  const expected = secret && Buffer.from(`Basic ${Buffer.from(`relay:${secret}`).toString("base64")}`);
+  const signedIn = (headers: string[]) => {
+    if (!expected) return true;
+    const given = headers.find((l) => /^proxy-authorization:/i.test(l))?.replace(/^[^:]*:\s*/, "").trim();
+    const got = Buffer.from(given ?? "");
+    return got.length === expected.length && timingSafeEqual(got, expected);
+  };
   const sockets = new Set<net.Socket>();
   const keep = (s: net.Socket) => {
     sockets.add(s);
@@ -127,6 +139,7 @@ export function startProxyRelay(proxy: Proxy): Promise<Relay> {
       const [first = "", ...headers] = head.subarray(0, end).toString("latin1").split("\r\n");
       const [method = "", target = "", version = "HTTP/1.1"] = first.split(" ");
       const connect = method === "CONNECT";
+      if (!signedIn(headers)) return void client.end('HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="relay"\r\ncontent-length: 0\r\n\r\n');
       // Neither a sign-in the client sent nor its keep-alive goes on: the relay signs in, once per connection.
       const kept = headers.filter((l) => !/^(proxy-authorization|proxy-connection|connection):/i.test(l));
       if (!connect) kept.push("Connection: close");
@@ -176,7 +189,7 @@ export function startProxyRelay(proxy: Proxy): Promise<Relay> {
     server.listen(0, "127.0.0.1", () => {
       const { port } = server.address() as net.AddressInfo;
       resolve({
-        server: `http://127.0.0.1:${port}`,
+        server: `http://${secret ? `relay:${secret}@` : ""}127.0.0.1:${port}`,
         close: () => {
           server.close();
           for (const s of sockets) s.destroy();
