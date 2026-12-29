@@ -398,6 +398,18 @@ describe("SPEC behaviours in the skills", () => {
     const step4 = read(join(GEN, "reference/upgrade.md")).split("## 4. site.ts")[1]?.split("\n## ")[0] ?? "";
     for (const marker of ["//#@login", "//#@none", "//#@end"]) expect(step4).toContain(marker);
   });
+
+  test("where a dev run keeps its state, and SITE_CLI_HOME for a throwaway build, is said where agents run the CLI from source (#239)", () => {
+    const rule = read(join(GEN, "SKILL.md")).split("\n").find((l) => l.includes("Run the CLI from source while developing")) ?? "";
+    const step4 = read(join(GEN, "reference/add-skill.md")).split("## 4. Fill in `site.ts`")[1]?.split("\n## ")[0] ?? "";
+    for (const doc of [rule, step4]) {
+      expect(doc).toContain("~/.<plugin>/");
+      expect(doc).toContain("SITE_CLI_HOME");
+      // An agent's shell often starts fresh for every command, so an `export` never reaches the next run.
+      expect(doc).not.toContain("export SITE_CLI_HOME");
+      expect(doc).toContain("SITE_CLI_HOME=<that dir>");
+    }
+  });
 });
 
 describe.skipIf(!IN_REPO)(`generator CI workflow${REPO_REASON}`, () => {
