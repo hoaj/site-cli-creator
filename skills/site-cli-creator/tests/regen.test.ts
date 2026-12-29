@@ -459,4 +459,30 @@ describe.skipIf(!realStarterReady)("against the real Starter code and the fixtur
       expect(refused.out.error.message).toContain("operations/closeAccount.ts: DELETE /api/account matches site.never DELETE /api/account* (Deleting the account)");
     }, 30_000);
   }
+
+  test('a never rule on every path ("/*") passes never-sent in a skill that sends nothing, and still catches a request (#241)', () => {
+    const plugin = join(work, "real-never-all");
+    const spawn = (tool: string, args: string[]) => {
+      const r = runTool(tool, args, { STARTER_DIR: REAL_STARTER });
+      expect(r.code, JSON.stringify(r.out) + r.stderr).toBe(0);
+    };
+    spawn(NEW, ["--dir", plugin, "--plugin", "shop", "--repo", "acme/shop", "--description", "d", "--maintainer", "octo", "--no-labels", "--skip-checks"]);
+    spawn(ADD_SKILL, ["--dir", plugin, "--skill", "shop", "--origin", "http://127.0.0.1:9", "--auth", "none", "--daily-check", "off"]);
+    const cli = join(plugin, "skills", "shop", "cli");
+    symlinkSync(join(GENERATOR_ROOT, "node_modules"), join(cli, "node_modules"));
+    const site = join(cli, "src/site.ts");
+    // add-skill's site.ts as it is, its login block kept: auth "none" never signs in, so it names no request.
+    const scaffolded = readFileSync(site, "utf8");
+    expect(scaffolded).toContain("login: {");
+    writeFileSync(site, scaffolded.replace("never: [],", 'never: [{ path: "/*", why: "This skill sends the site nothing" }],'));
+    // Comments, a regex and a division name no request.
+    write(join(cli, "src/lib/util.ts"), '/** Splits a/b paths. */\nexport const parts = (s: string) => s.split(/\\//); // e.g. /api/x\nexport const half = (n: number) => n / 2;\n');
+    const neverSent = () => Bun.spawnSync([process.execPath, "test", "tests/never-sent.test.ts"], { cwd: cli, env: { ...process.env, SITE_CLI_TEST: "1" }, stdout: "pipe", stderr: "pipe" });
+    const clean = neverSent();
+    expect(clean.exitCode, clean.stderr.toString()).toBe(0);
+    write(join(cli, "src/lib/call.ts"), "export const ping = (o: string) => fetch(`${o}/status`);\n");
+    const caught = neverSent();
+    expect(caught.exitCode).toBe(1);
+    expect(caught.stderr.toString()).toContain("src/lib/call.ts names /* (This skill sends the site nothing)");
+  }, 30_000);
 });
