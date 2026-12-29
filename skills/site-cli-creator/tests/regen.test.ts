@@ -471,9 +471,9 @@ describe.skipIf(!realStarterReady)("against the real Starter code and the fixtur
     const cli = join(plugin, "skills", "shop", "cli");
     symlinkSync(join(GENERATOR_ROOT, "node_modules"), join(cli, "node_modules"));
     const site = join(cli, "src/site.ts");
-    // add-skill's site.ts as it is, its login block kept: auth "none" never signs in, so it names no request.
+    // add-skill's site.ts as it is: auth "none" gets no login block (#240), and its graphqlPath names no request.
     const scaffolded = readFileSync(site, "utf8");
-    expect(scaffolded).toContain("login: {");
+    expect(scaffolded).not.toMatch(/^\s*login:/m);
     writeFileSync(site, scaffolded.replace("never: [],", 'never: [{ path: "/*", why: "This skill sends the site nothing" }],'));
     // Comments, a regex and a division name no request.
     write(join(cli, "src/lib/util.ts"), '/** Splits a/b paths. */\nexport const parts = (s: string) => s.split(/\\//); // e.g. /api/x\nexport const half = (n: number) => n / 2;\n');

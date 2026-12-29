@@ -62,7 +62,7 @@ Before going on, `grep -rn '^<<<<<<< ' <plugin>` must find nothing, and each `bi
 
 ## 4. site.ts
 
-`site.ts` is the site's code and is never merged, but the new runtime (`cli/src/runtime/site.ts`) may expect a field the Starter's `site.ts` gained (`siteTemplateDiff`). For each CLI skill, add what the runtime requires with the value the diff shows as its default, keeping every site value as it is. The typecheck in step 5 names any field still missing.
+`site.ts` is the site's code and is never merged, but the new runtime (`cli/src/runtime/site.ts`) may expect a field the Starter's `site.ts` gained (`siteTemplateDiff`). For each CLI skill, add what the runtime requires with the value the diff shows as its default, keeping every site value as it is. The diff is of the Starter file itself, which holds both auths: lines from `//#@login` or `//#@none` to the next such line or `//#@end` are for that auth only, so take only the skill's own (`add-skill` cut the other's). The typecheck in step 5 names any field still missing.
 
 **The daily drift check.** When `added` holds `.github/workflows/drift-check.yml` (a plugin in its own repo), it checks every CLI skill each morning unless its `site.ts` says `dailyCheck: false`. Ask the maintainer, for each CLI skill whose `site.ts` has no `dailyCheck` line, the question `add-skill` asks ([add-skill.md](add-skill.md), daily check), and write the answer as `dailyCheck: true` or `false` in its `site.ts`. Without an answer (the maintainer said to go on without them), leave the line out, which means on, and list those skills in the PR.
 

@@ -1,6 +1,5 @@
 // The site this CLI skill wraps. Written by add-skill, then edited by the agent from the Capture.
-// auth "login": keep `login`, delete `bootstrap`. auth "none": keep `bootstrap` only if the
-// public API needs a cookie or token first, and delete `login`. Never store personal data.
+// Never store personal data.
 import { defineSite, type Auth } from "./runtime/site";
 
 export default defineSite({
@@ -21,6 +20,7 @@ export default defineSite({
   // starts once per run. browserWindow: true when it also refuses headless Chrome (check --writes's triggers too).
   // headers: { "x-requested-with": "XMLHttpRequest" }, // sent with every request to the origin, for a site that refuses plain fetch without them
   // transport: "browser",
+  //#@login
   login: {
     startUrl: "__ORIGIN__/",
     hosts: [],
@@ -40,10 +40,14 @@ export default defineSite({
     // renew; see the generator's reference/contracts.md): an expired session is then renewed with
     // plain fetch, without Chrome, also on a remote server.
   },
-  bootstrap: async () => ({ headers: {} }),
-  // auth "none" only: a public site that shows a busy signed-out visitor its sign-in page instead
-  // of the content. Name it, and it exits 5 (blocked "sign-in-wall") instead of Drift:
+  //#@none
+  // Only when the public API wants a cookie or token first (one the front page sets): fetch it here, and every
+  // request sends the headers it returns.
+  // bootstrap: async () => ({ headers: {} }),
+  // A public site that shows a busy signed-out visitor its sign-in page instead of the content.
+  // Name it, and it exits 5 (blocked "sign-in-wall") instead of Drift:
   // signInWall: { paths: ["/login"], selector: "form#login" },
+  //#@end
   // Non-GET requests the pages send that change no data (token refresh, post-login), so
   // check --writes lets them through; every other non-GET is aborted while a trigger runs.
   readOnlyRequests: [],

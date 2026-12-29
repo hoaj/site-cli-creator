@@ -51,6 +51,30 @@ export function applyLayout(text: string, layout: Layout): string {
   );
 }
 
+/** A CLI skill's `--auth` (SPEC §2 add-skill). */
+export type Auth = "login" | "none";
+
+/**
+ * An auth block in starter/skill: a line that is only `#@login` or `#@none` (after any indentation, and after `//` in
+ * TypeScript) starts one, kept in that auth and dropped in the other; it runs to the next such line or to `#@end`. The
+ * marker lines themselves disappear. As comments, the Starter file stays valid (and type-checked) in place.
+ */
+const AUTH_LINE = /^[ \t]*(?:\/\/ ?)?#@(login|none|end)[ \t]*\r?\n?$/;
+const AUTH_MARKER = /^[ \t]*(?:\/\/ ?)?#@(?:login|none|end)[ \t]*\r?$/m;
+
+export function applyAuth(text: string, auth: Auth): string {
+  let keep = true;
+  return text
+    .split(/(?<=\n)/)
+    .filter((line) => {
+      const marker = AUTH_LINE.exec(line)?.[1];
+      if (marker === undefined) return keep;
+      keep = marker === "end" || marker === auth;
+      return false;
+    })
+    .join("");
+}
+
 export function fillTokens(text: string, tokens: Tokens): string {
   return text.replace(TOKEN_PATTERN, (match, name: TokenName) => tokens[name] ?? match);
 }
@@ -71,8 +95,8 @@ function walk(dir: string, visit: (path: string) => void, root = dir, skip?: (re
 }
 
 /**
- * Copies every file under `src` into `dest`, keeping the lines of `layout` (default standalone),
- * replacing tokens in text contents and in path names, and keeping file modes (install.sh stays
+ * Copies every file under `src` into `dest`, keeping the lines of `layout` (default standalone) and, given
+ * `auth`, the blocks of that auth, replacing tokens in text contents and in path names, and keeping file modes (install.sh stays
  * executable). `skip` leaves out a path relative to `src`, written with "/" on every OS (a folder
  * skips all below it).
  * Never overwrites an existing file. Returns the written paths relative to `dest`.
@@ -81,7 +105,7 @@ export function copyTemplate(
   src: string,
   dest: string,
   tokens: Tokens,
-  opts: { layout?: Layout; skip?: (rel: string) => boolean } = {},
+  opts: { layout?: Layout; auth?: Auth; skip?: (rel: string) => boolean } = {},
 ): string[] {
   const written: string[] = [];
   walk(
@@ -90,7 +114,8 @@ export function copyTemplate(
       const rel = fillTokens(relative(src, file), tokens);
       const target = join(dest, rel);
       const raw = readFileSync(file);
-      const content = isBinary(raw) ? raw : fillTokens(applyLayout(raw.toString("utf8"), opts.layout ?? "standalone"), tokens);
+      const text = raw.toString("utf8");
+      const content = isBinary(raw) ? raw : fillTokens(applyLayout(opts.auth ? applyAuth(text, opts.auth) : text, opts.layout ?? "standalone"), tokens);
       mkdirSync(join(target, ".."), { recursive: true });
       try {
         writeFileSync(target, content, { flag: "wx" });
@@ -107,7 +132,7 @@ export function copyTemplate(
   return written.sort();
 }
 
-/** Lists every known placeholder and layout marker still present in a tree (contents or paths). */
+/** Lists every known placeholder and layout or auth marker still present in a tree (contents or paths). */
 export function findTokens(dir: string): { file: string; token: string }[] {
   const found: { file: string; token: string }[] = [];
   walk(dir, (file) => {
@@ -115,13 +140,15 @@ export function findTokens(dir: string): { file: string; token: string }[] {
     const raw = readFileSync(file);
     const text = isBinary(raw) ? "" : raw.toString("utf8");
     for (const m of `${rel}\n${text}`.matchAll(TOKEN_PATTERN)) found.push({ file: rel, token: m[0] });
-    const marker = LAYOUT_MARKER.exec(text);
-    if (marker) found.push({ file: rel, token: marker[0].trim() });
+    for (const pattern of [LAYOUT_MARKER, AUTH_MARKER]) {
+      const marker = pattern.exec(text);
+      if (marker) found.push({ file: rel, token: marker[0].trim() });
+    }
   });
   return found;
 }
 
-/** Fails on any placeholder or layout marker left in `dir`, or, with `only`, in those paths relative to it. */
+/** Fails on any placeholder, layout or auth marker left in `dir`, or, with `only`, in those paths relative to it. */
 export function assertNoTokens(dir: string, only?: string[]): void {
   const left = findTokens(dir).filter((t) => !only || only.includes(t.file));
   if (left.length) {

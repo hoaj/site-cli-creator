@@ -2,6 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { applyAuth } from "../tools/lib/template";
 
 // tests/ → skills/site-cli-creator → skills → the repo root, which is the plugin root
 const PLUGIN = resolve(import.meta.dir, "../../..");
@@ -79,8 +80,9 @@ describe("skills", () => {
   };
 
   test("frontmatter holds only name and description", () => {
-    for (const p of Object.values(skills)) {
-      const fm = frontmatter(read(p));
+    const starterSkill = read(skills.starterSkill);
+    for (const md of [...Object.values(skills).map(read), applyAuth(starterSkill, "login"), applyAuth(starterSkill, "none")]) {
+      const fm = frontmatter(md);
       expect(Object.keys(fm).sort()).toEqual(["description", "name"]);
       expect(fm.description!.length).toBeLessThanOrEqual(1024);
     }
@@ -100,8 +102,8 @@ describe("skills", () => {
     for (const t of ["new.ts --dir", "add-skill.ts --dir", "capture.ts --skill-dir", "draft-contract.ts", "regen.ts --skill-dir", "upgrade.ts --dir"]) expect(md).toContain(t);
   });
 
-  test("starter skill SKILL.md follows SPEC §8", () => {
-    const md = read(skills.starterSkill);
+  test.each(["login", "none"] as const)("starter skill SKILL.md follows SPEC §8 (auth %s)", (auth) => {
+    const md = applyAuth(read(skills.starterSkill), auth);
     const lines = md.trimEnd().split("\n").length;
     expect(lines).toBeGreaterThanOrEqual(45);
     expect(lines).toBeLessThanOrEqual(60);
@@ -111,7 +113,7 @@ describe("skills", () => {
     expect(start).toBeGreaterThan(md.indexOf("## Commands"));
     expect(end).toBeGreaterThan(start);
     const fails = md.slice(md.indexOf("## When it fails"), md.indexOf("## When NOT to use"));
-    for (const code of ["| 1 | bug", "| 2 | input", "| 3 | drift", "| 4 | session", "| 5 | network"]) expect(fails).toContain(code);
+    for (const code of ["| 1 | bug", "| 2 | input", "| 3 | drift", ...(auth === "login" ? ["| 4 | session"] : []), "| 5 | network"]) expect(fails).toContain(code);
     for (const s of ["bash <this skill's folder>/install.sh", "Git Bash", "--account <id>", "__PLUGIN__-feedback", "check", "never work around Drift"]) expect(fails).toContain(s);
     expect(md).toContain("## When NOT to use");
   });
@@ -384,8 +386,17 @@ describe("SPEC behaviours in the skills", () => {
     expect(refused).toContain("A Capture that recorded nothing never has a refused page load");
   });
 
-  test("session row says auth none never exits 4", () => {
-    expect(read(join(GEN, "starter/skill/SKILL.md"))).toMatch(/\| 4 \| session \|.*only skills with `login`/);
+  test("only a login skill's SKILL.md has the session row; only an auth none one the sign-in-wall row (#240)", () => {
+    const md = read(join(GEN, "starter/skill/SKILL.md"));
+    expect(applyAuth(md, "login")).toContain("| 4 | session |");
+    expect(applyAuth(md, "none")).not.toContain("| 4 | session |");
+    expect(applyAuth(md, "none")).toContain("`sign-in-wall`");
+    expect(applyAuth(md, "login")).not.toContain("sign-in-wall");
+  });
+
+  test("upgrade's site.ts step says siteTemplateDiff holds both auths' blocks, so a skill takes only its own (#240)", () => {
+    const step4 = read(join(GEN, "reference/upgrade.md")).split("## 4. site.ts")[1]?.split("\n## ")[0] ?? "";
+    for (const marker of ["//#@login", "//#@none", "//#@end"]) expect(step4).toContain(marker);
   });
 });
 
