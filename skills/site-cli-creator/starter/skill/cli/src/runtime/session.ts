@@ -4,7 +4,7 @@
 // renew.lock exists only while a run renews the session (login.refresh).
 // SITE_CLI_HOME overrides the dir (tests, and the Deploy skill's separate sign-in for a server).
 import { createHash, randomBytes } from "node:crypto";
-import { chmodSync, closeSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { z } from "zod";
@@ -72,16 +72,21 @@ export function legacyStateDirs(site: Names, env: Env = process.env, home: strin
   return dirs;
 }
 
-/** A dir holding session.json or profile/: so a plugin named "docker" never takes ~/.docker for its own. */
-const looksLikeStateDir = (dir: string) => existsSync(sessionFile(dir)) || (existsSync(profileDir(dir)) && statSync(profileDir(dir)).isDirectory());
+const isDir = (path: string) => statSync(path, { throwIfNoEntry: false })?.isDirectory() ?? false;
 
 /**
- * What migrateStateDir() does: `from` is the legacy dir it moves (the first that exists and looks
- * like a state dir, only while stateDir() doesn't exist), `leftAlone` every other legacy dir that
- * exists (`doctor` names them).
+ * A dir of its own (not a symlink, which a rename would move as a link: a relative one would then
+ * point nowhere) holding session.json or profile/, so a plugin named "docker" never takes ~/.docker.
+ */
+const looksLikeStateDir = (dir: string) => !lstatSync(dir).isSymbolicLink() && (existsSync(sessionFile(dir)) || isDir(profileDir(dir)));
+
+/**
+ * What migrateStateDir() does: `from` is the legacy dir it moves (the first that is a dir and looks
+ * like a state dir, only while stateDir() doesn't exist), `leftAlone` every other legacy dir there
+ * (`doctor` names them).
  */
 export function stateDirMove(site: Names, env: Env = process.env, home: string = homedir()): { from: string | null; leftAlone: string[] } {
-  const found = legacyStateDirs(site, env, home).filter((d) => existsSync(d));
+  const found = legacyStateDirs(site, env, home).filter(isDir);
   const from = existsSync(stateDir(site, env, home)) ? null : (found.find(looksLikeStateDir) ?? null);
   return { from, leftAlone: found.filter((d) => d !== from) };
 }

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import * as session from "../src/runtime/session";
@@ -90,6 +90,23 @@ describe("moving a legacy state dir to ~/.site-cli-creator/clis/ on the first ru
     plant(pre021());
     expect(migrateStateDir(names, {}, home.dir)).toEqual({ moved: true, from: pre021(), to: newDir(), leftAlone: [current()] });
     expect(existsSync(join(current(), "config.json"))).toBe(true);
+  });
+
+  test.skipIf(process.platform === "win32")("a symlinked ~/.<plugin>/ stays where it is: a moved relative link would point nowhere", () => {
+    plant(join(home.dir, "dotfiles", "logbuy"));
+    symlinkSync(join("dotfiles", "logbuy"), current());
+    expect(migrateStateDir(names, {}, home.dir)).toEqual({ moved: false, leftAlone: [current()] });
+    expect(lstatSync(current()).isSymbolicLink()).toBe(true);
+    expect(loadSession(current())?.ids).toEqual({ customerId: "C" });
+    expect(existsSync(join(home.dir, ".site-cli-creator"))).toBe(false);
+    saveSession(newDir(), { headers: {}, ids: {} }); // the CLI goes on with the new dir
+    expect(loadSession(newDir())).not.toBeNull();
+  });
+
+  test("a file named like a legacy dir is not a dir: not moved, not named", () => {
+    writeFileSync(current(), "a dotfile");
+    expect(migrateStateDir(names, {}, home.dir)).toEqual({ moved: false, leftAlone: [] });
+    expect(readFileSync(current(), "utf8")).toBe("a dotfile");
   });
 
   test.skipIf(process.platform === "win32")("keeps the dir 0700 and session.json 0600, and creates its parents 0700", () => {

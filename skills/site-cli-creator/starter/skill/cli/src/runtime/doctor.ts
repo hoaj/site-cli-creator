@@ -94,7 +94,7 @@ export async function doctor(site: Site, options: DoctorOptions = {}) {
   const exists = options.exists ?? existsSync;
   const dir = stateDir(site, env, options.home);
   // An older build's ~/.<plugin>/, ~/.<plugin>-<skill>/ or ~/.<plugin>-<plugin>/ that run() does not
-  // move: a second one, one without session.json or profile/, or one beside the new dir. It is never
+  // move: a second one, one without session.json or profile/, a symlink, or one beside the new dir. It is never
   // merged or deleted (SPEC §7).
   const { leftAlone } = stateDirMove(site, env, options.home);
   const oldStateDir = leftAlone.length ? { oldStateDir: `${leftAlone.join(", ")}: left alone and not used (where an older build kept its state, unless another program owns a folder of that name); ${dir} is used` } : {};
