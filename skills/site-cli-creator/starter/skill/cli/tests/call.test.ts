@@ -6,12 +6,14 @@ import { createServer, type AddressInfo, type Socket } from "node:net";
 import { join } from "node:path";
 import { z } from "zod";
 import { blockSignal, buildRequest, Client, type Deps } from "../src/runtime/call";
-import { ContractError, DryRun, errorEnvelope, Failure } from "../src/runtime/envelope";
+import { mcpServer, run } from "../src/main";
+import { defineCommand } from "../src/runtime/command";
+import { ContractError, DryRun, errorEnvelope, Failure, WRITE_NOT_RESENT } from "../src/runtime/envelope";
 import { defineOperation } from "../src/runtime/operation";
 import { bootstrapStamp, loadSession, saveSession } from "../src/runtime/session";
 import { SIGN_IN_WALL } from "../src/runtime/site";
 import { defaultDeps } from "../src/runtime/task";
-import { client, failure, fakeFetch, getCustomer, getOrder, html, json, listProducts, loginSite, makeDeps, makeSite, ORIGIN, renameOrder, tempHome } from "./helpers";
+import { callTool, client, errorOf, failure, fakeFetch, getCustomer, getOrder, html, json, listProducts, loginSite, makeApp, makeDeps, makeSite, ORIGIN, renameOrder, tempHome, textOf } from "./helpers";
 
 let home: ReturnType<typeof tempHome>;
 beforeEach(() => (home = tempHome()));
@@ -236,6 +238,87 @@ describe("network", () => {
     const fsBug = await client(reads, makeDeps(fetch, home.dir).deps).call(getCustomer, { customerId: "C-1" }).catch((e) => e);
     expect(fsBug).not.toBeInstanceOf(Failure);
     expect(fsBug.code).toBe("ENOENT");
+  });
+});
+
+describe("a write that may have reached the site and got no answer (#242)", () => {
+  const put = defineCommand({ name: "order put", summary: "x", args: z.object({ name: z.string() }), uses: [renameOrder], run: async ({ name }, { call }) => call(renameOrder, { orderId: "7", name }) });
+  const gqlWrite = { ...getCustomer, name: "saveCustomer", effect: "write" as const };
+  const gqlPut = defineCommand({ name: "customer save", summary: "x", args: z.object({}), uses: [gqlWrite], run: async (_a, { call }) => call(gqlWrite, { customerId: "C-1" }) });
+  /** The error envelope of the CLI run and of the MCP tool call, each on a fresh app. */
+  const envelopes = async (command: ReturnType<typeof defineCommand>, deps: () => Deps, site = makeSite()) => {
+    const app = () => makeApp(site, deps(), { commands: [command], operations: [...command.uses] });
+    const words = command.name.split(" ");
+    const flags = command === put ? ["--name", "N"] : [];
+    const cli = errorOf((await run(["--confirm", ...words, ...flags], app())).output);
+    const mcp = textOf(await callTool(mcpServer(app()), words.join("_"), { ...(command === put && { name: "N" }), confirm: true })).error;
+    return [cli, mcp];
+  };
+  const expectMayHaveRun = (e: Record<string, any>) => {
+    expect(e.kind).toBe("network");
+    expect(e.writeNotResent).toBe(true);
+    expect(e.message).toContain("may have taken effect");
+    expect(e.message).toContain("not sent again");
+    expect(e.next).toStartWith(WRITE_NOT_RESENT);
+    expect(e.next).toContain("isn't responding");
+  };
+
+  test("a write the site takes and answers only after the request timed out: one request, network with writeNotResent, on the CLI and MCP", async () => {
+    let received = 0;
+    const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: async () => (received++, await Bun.sleep(600), json({ ok: true })) });
+    try {
+      const site = makeSite({ origin: `http://127.0.0.1:${server.port}` });
+      // No fake fetch: defaultDeps' own plain fetch, its timeout cut to 200 ms.
+      const own: Partial<Deps> = { env: { SITE_CLI_HOME: home.dir }, sleep: async () => {}, retryDelays: [0, 0], note: () => {} };
+      const bounded = () => defaultDeps({ site, operations: [], commands: [], deps: own }, 200);
+      const [cli, mcp] = await envelopes(put, bounded, site);
+      for (const e of [cli, mcp]) {
+        expectMayHaveRun(e);
+        expect(e.message).toContain("connection failed: TimeoutError");
+      }
+      expect(received).toBe(2); // one request a run, never sent again
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("a write answered 5xx or with a GraphQL server error: network with writeNotResent, on the CLI and MCP", async () => {
+    const five = fakeFetch(() => json({}, 503));
+    for (const e of await envelopes(put, () => makeDeps(five.fetch, home.dir).deps)) expectMayHaveRun(e);
+    expect(five.calls).toHaveLength(2);
+    const gql = fakeFetch(() => json({ data: null, errors: [{ extensions: { code: "INTERNAL_SERVER_ERROR" } }] }));
+    for (const e of await envelopes(gqlPut, () => makeDeps(gql.fetch, home.dir).deps)) expectMayHaveRun(e);
+    expect(gql.calls).toHaveLength(2);
+  });
+
+  test("after a write that ran, it is another write's warning, after WRITE_RAN, on the CLI and MCP", async () => {
+    const ran = json({ data: { getCustomer: { id: "C-1", name: "n" } }, errors: [{ message: "x", path: ["getCustomer", "name"], extensions: { code: "UNAUTHENTICATED" } }] });
+    const both = defineCommand({ name: "both writes", summary: "x", args: z.object({}), uses: [gqlWrite, renameOrder], run: async (_a, { call }) => {
+      await call(gqlWrite, { customerId: "C-1" }).catch(() => undefined);
+      return call(renameOrder, { orderId: "7", name: "N" });
+    } });
+    const f = fakeFetch((r) => (r.method === "POST" ? ran.clone() : json({}, 503)));
+    for (const e of await envelopes(both, () => makeDeps(f.fetch, home.dir).deps)) {
+      expect(e.kind).toBe("network");
+      expect(e.writeRan).toBe(true);
+      expect(e.otherWriteNotResent).toBe(true);
+      expect(e.next).toStartWith("Tell the user the write ran on the site");
+      expect(e.next).toContain(`For another write of the same run: ${WRITE_NOT_RESENT}`);
+    }
+  });
+
+  test("a write that never left (connection refused, DNS) or was refused with 429 is not marked", async () => {
+    const thrown = (code: string) => fakeFetch(() => {
+      throw Object.assign(new Error("connect failed"), { code });
+    });
+    for (const f of [thrown("ConnectionRefused"), thrown("ENOTFOUND"), fakeFetch(() => json({}, 429))]) {
+      for (const e of await envelopes(put, () => makeDeps(f.fetch, home.dir).deps)) {
+        expect(e.kind).toBe("network");
+        expect(e.writeNotResent).toBeUndefined();
+        expect(e.message).not.toContain("may have taken effect");
+        expect(e.next).not.toContain(WRITE_NOT_RESENT);
+      }
+    }
   });
 });
 

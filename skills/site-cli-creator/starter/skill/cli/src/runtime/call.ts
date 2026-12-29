@@ -5,6 +5,7 @@
 // | site.never forbids the request (any hop, any hook)     | bug (NeverSent), nothing sent        |
 // | transport error, 5xx, 429 (after retries)              | network                              |
 // | GraphQL data null + server error code (after retries)  | network (INTERNAL*, SERVICE_UNAVAILABLE) |
+// | a write: any of the two above but 429 and a connection that never opened | network, writeNotResent, not sent again |
 // | login: 401/403, or a read's redirect to a login host   | renew (login.refresh), else sign in again; retry; still → drift auth |
 // | login: a read's redirect to a login.paths entry, or its 2xx HTML answer showing login.signedOutSelector | as a login-host redirect; still after the sign-in → session |
 // | login: a write answered with any of the redirects or pages above                | session, not sent again; renew, else headless sign-in (never headed) |
@@ -884,6 +885,19 @@ export class Client {
   }
 
   /**
+   * Ends a write that may have reached the site and got no answer to go by (send): network, and, as refuseResend does,
+   * marked not sent again, so whatever the run then fails with says it may have taken effect, and a command that catches
+   * it still ends with it. After a write that ran, it is another write's (writeNotice). No renewal: nothing says the
+   * sign-in was lost.
+   */
+  private writeUnanswered(message: string): never {
+    if (this.log.writeRan) this.log.otherWriteNotResent = true;
+    this.log.writeNotResent = true;
+    this.log.notResent = new Failure("network", `${message} The write may have taken effect, and it was not sent again: check on the site before running it again.`, { writeNotResent: true });
+    throw this.log.notResent;
+  }
+
+  /**
    * refuseResend's headless sign-in: true when it completed. One that cannot run (no Chrome, or a Chrome that fails to launch,
    * such as on a profile another Chrome holds) or fails on the way with a session failure is a sign-in that did not complete,
    * so the write's own failure stands: `login` then shows the cause. A site.never refusal, a mistake in site.ts, a write of
@@ -921,7 +935,10 @@ export class Client {
    */
   get writeSent(): boolean { return this.log.writeSent; }
 
-  /** A write Operation got a sign-in page and was not sent again (runTask: any failure after it must say so). */
+  /**
+   * A write Operation got a sign-in page, or may have reached the site and got no answer (writeUnanswered), and was not sent
+   * again (runTask: any failure after it must say so).
+   */
   get writeNotResent(): boolean { return this.log.writeNotResent; }
 
   /** That write was a GraphQL write that ran (its root field answered): runTask marks the envelope writeRan (#156). */
@@ -931,7 +948,7 @@ export class Client {
   get otherWriteSent(): boolean { return this.log.otherWriteSent === true; }
   get otherWriteNotResent(): boolean { return this.log.otherWriteNotResent === true; }
 
-  /** What refuseResend threw for that write (the last one): its session or drift failure, or what renewing the sign-in there threw. */
+  /** What refuseResend or writeUnanswered threw for that write (the last one): its failure, or what renewing the sign-in there threw. */
   get notResent(): unknown { return this.log.notResent; }
 
   /**
@@ -1018,11 +1035,13 @@ export class Client {
     for (let attempt = 0; ; attempt++) {
       let res: Answer | undefined;
       let transport: string | undefined;
+      let left = true;
       try {
         res = await this.fetchFollowing(req);
       } catch (e) {
         if (e instanceof Failure || e instanceof NeverSent) throw e; // no Chrome to send from (transport "browser"), or site.never
         transport = transportName(e);
+        left = !neverSent(e);
       }
       if (res?.end?.kind === "blocked") return res; // a bot wall answers the same way again: call() reports it
       const serverError = res && op.graphql !== undefined ? gqlServerError(res.body) : undefined;
@@ -1033,6 +1052,9 @@ export class Client {
       const why =
         transport !== undefined ? `connection failed: ${transport}` : res!.status < 500 && serverError ? `GraphQL ${serverError}` : `HTTP ${res!.status}`;
       if (!retryable || attempt >= delays.length) {
+        // A write that may have reached the site (a timeout, a reset, a 5xx, a GraphQL server error; not a connection that
+        // never opened) may have taken effect: marked as refuseResend marks one, so every envelope from here on says so (#242).
+        if (!retryable && left) this.writeUnanswered(`${this.origin} isn't responding (${why}).`);
         throw new Failure("network", `${this.origin} isn't responding (${why}).`);
       }
       this.deps.note(`${op.name}: ${why}, retrying`);
