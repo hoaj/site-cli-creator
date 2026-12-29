@@ -14,7 +14,7 @@ import { serveStdio } from "./runtime/mcp";
 import { checkSession, mcpServer, mcpTools } from "./runtime/mcp-tools";
 import { hashPassword, MIN_PASSWORD_LENGTH, remoteConfig } from "./runtime/remote-config";
 import { selftest } from "./runtime/selftest";
-import { ensureStateDir, migrateStateDir, stateDir, stateDirMove } from "./runtime/session";
+import { ensureStateDir, migrateStateDir, newStateDir, stateDir, stateDirMove } from "./runtime/session";
 import { siteProblems, type Site } from "./runtime/site";
 import { afterWrite, assertOutputSchemas, defaultDeps, failed, ok, runTask, signedIn, type App, type RunResult } from "./runtime/task";
 
@@ -26,17 +26,19 @@ export type { App, RunResult } from "./runtime/task";
 /**
  * Moves the state dir an older build left in ~/.<plugin>/, ~/.<plugin>-<skill>/ or ~/.<plugin>-<plugin>/
  * to ~/.site-cli-creator/clis/ once (SPEC §7), so the user stays signed in. A move that fails is
- * reported and never stops the command, which goes on with the new dir.
+ * reported and never stops the command: stateDir() then goes on with the old dir, and the next run
+ * tries again.
  */
 function moveLegacyStateDir(site: Site, deps: Deps) {
-  const { from } = stateDirMove(site, deps.env);
-  if (!from) return;
+  let from: string | null = null;
   try {
+    from = stateDirMove(site, deps.env).from;
+    if (!from) return;
     const m = migrateStateDir(site, deps.env);
     if (m.moved) deps.note(`moved the state dir ${m.from} to ${m.to}; the sign-in carries over`);
   } catch (e) {
     const code = (e as NodeJS.ErrnoException)?.code ?? errorName(e);
-    deps.note(`could not move the state dir ${from} to ${stateDir(site, deps.env)} (${code}); it stays where it is, and a sign-in may be needed`);
+    deps.note(`could not move the state dir ${from} to ${newStateDir(site, deps.env)} (${code}); this run keeps using ${from}, and the next run tries the move again`);
   }
 }
 

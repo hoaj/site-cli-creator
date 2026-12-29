@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { findChrome, installHint } from "./chrome";
 import { osName } from "./envelope";
-import { loadSession, stateDir, stateDirMove } from "./session";
+import { loadSession, newStateDir, stateDir, stateDirMove } from "./session";
 import type { Env, Site } from "./site";
 
 export type Exec = (cmd: string[]) => Promise<{ code: number; stdout: string }>;
@@ -94,10 +94,11 @@ export async function doctor(site: Site, options: DoctorOptions = {}) {
   const exists = options.exists ?? existsSync;
   const dir = stateDir(site, env, options.home);
   // An older build's ~/.<plugin>/, ~/.<plugin>-<skill>/ or ~/.<plugin>-<plugin>/ that run() does not
-  // move: a second one, one without session.json or profile/, a symlink, or one beside the new dir. It is never
-  // merged or deleted (SPEC §7).
-  const { leftAlone } = stateDirMove(site, env, options.home);
+  // move: a second one, one without any of STATE_FILES, an unreadable one, a symlink, or one beside the new dir.
+  // It is never merged or deleted (SPEC §7). `from`: the one run() tried to move before doctor ran, and could not.
+  const { from, leftAlone } = stateDirMove(site, env, options.home);
   const oldStateDir = leftAlone.length ? { oldStateDir: `${leftAlone.join(", ")}: left alone and not used (where an older build kept its state, unless another program owns a folder of that name); ${dir} is used` } : {};
+  const notMoved = from ? { stateDirNotMoved: `${from} could not be moved to ${newStateDir(site, env, options.home)} (the note on stderr says why): it is used where it is, and every run tries the move again` } : {};
   const generated = readGenerated(options.generatedJson ?? generatedJsonPath(!!options.compiled, execPath), site, exists);
 
   const saved = loadSession(dir);
@@ -134,6 +135,7 @@ export async function doctor(site: Site, options: DoctorOptions = {}) {
     auth: site.auth,
     transport: site.transport ?? "fetch",
     stateDir: dir,
+    ...notMoved,
     ...oldStateDir,
     session: saved ? `saved ${saved.savedAt}` : "none",
     chrome,

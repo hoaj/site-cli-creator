@@ -1,6 +1,7 @@
 // State lives in ~/.site-cli-creator/clis/<plugin>/ for a skill named after its plugin, else
 // ~/.site-cli-creator/clis/<plugin>-<skill>/ (0700, as are the parents it creates): session.json (0600)
-// and, for login skills, profile/ (the tool-owned Chrome user-data dir).
+// and, for login skills, profile/ (the tool-owned Chrome user-data dir); in remote mode also oauth.json
+// and session-status.json (STATE_FILES lists them all).
 // renew.lock exists only while a run renews the session (login.refresh).
 // SITE_CLI_HOME overrides the dir (tests, and the Deploy skill's separate sign-in for a server).
 import { createHash, randomBytes } from "node:crypto";
@@ -55,9 +56,18 @@ type Names = { plugin: string; skill: string };
 const dirName = (site: Names) => (site.skill === site.plugin ? site.plugin : `${site.plugin}-${site.skill}`);
 
 /** SPEC §7: `~/.site-cli-creator/clis/<plugin>/` when the skill is named after its plugin, else `.../<plugin>-<skill>/`. */
-export function stateDir(site: Names, env: Env = process.env, home: string = homedir()): string {
+export function newStateDir(site: Names, env: Env = process.env, home: string = homedir()): string {
   if (env.SITE_CLI_HOME) return env.SITE_CLI_HOME;
   return join(home, ".site-cli-creator", "clis", dirName(site));
+}
+
+/**
+ * The state dir in use: newStateDir(), except while a legacy dir migrateStateDir() would move is still
+ * there (its move failed: run() tries it first). Then that one, so the user stays signed in, no new
+ * dir is made, and the next run tries the move again.
+ */
+export function stateDir(site: Names, env: Env = process.env, home: string = homedir()): string {
+  return stateDirMove(site, env, home).from ?? newStateDir(site, env, home);
 }
 
 /**
@@ -72,38 +82,62 @@ export function legacyStateDirs(site: Names, env: Env = process.env, home: strin
   return dirs;
 }
 
-const isDir = (path: string) => statSync(path, { throwIfNoEntry: false })?.isDirectory() ?? false;
+/** Every file and dir (a trailing /) the Starter writes in a state dir: one of them marks a legacy dir as a state dir. */
+export const STATE_FILES = ["session.json", "session-status.json", "oauth.json", "renew.lock", "profile/"] as const;
+
+/** A path that can't be looked at (EACCES, ...) is no dir: looking never throws. */
+const isDir = (path: string) => {
+  try {
+    return statSync(path, { throwIfNoEntry: false })?.isDirectory() ?? false;
+  } catch {
+    return false;
+  }
+};
 
 /**
  * A dir of its own (not a symlink, which a rename would move as a link: a relative one would then
- * point nowhere) holding session.json or profile/, so a plugin named "docker" never takes ~/.docker.
+ * point nowhere) holding one of STATE_FILES, so a plugin named "docker" never takes ~/.docker. One
+ * that can't be read is not.
  */
-const looksLikeStateDir = (dir: string) => !lstatSync(dir).isSymbolicLink() && (existsSync(sessionFile(dir)) || isDir(profileDir(dir)));
+const looksLikeStateDir = (dir: string) => {
+  try {
+    return !lstatSync(dir).isSymbolicLink() && STATE_FILES.some((f) => (f.endsWith("/") ? isDir(join(dir, f)) : existsSync(join(dir, f))));
+  } catch {
+    return false;
+  }
+};
 
 /**
  * What migrateStateDir() does: `from` is the legacy dir it moves (the first that is a dir and looks
- * like a state dir, only while stateDir() doesn't exist), `leftAlone` every other legacy dir there
+ * like a state dir, only while newStateDir() doesn't exist), `leftAlone` every other legacy dir there
  * (`doctor` names them).
  */
 export function stateDirMove(site: Names, env: Env = process.env, home: string = homedir()): { from: string | null; leftAlone: string[] } {
   const found = legacyStateDirs(site, env, home).filter(isDir);
-  const from = existsSync(stateDir(site, env, home)) ? null : (found.find(looksLikeStateDir) ?? null);
+  const from = existsSync(newStateDir(site, env, home)) ? null : (found.find(looksLikeStateDir) ?? null);
   return { from, leftAlone: found.filter((d) => d !== from) };
 }
 
 export type Migration = { moved: false; leftAlone: string[] } | { moved: true; from: string; to: string; leftAlone: string[] };
 
 /**
- * Moves a legacy state dir to stateDir() once, so the user stays signed in: only when the new dir
+ * Moves a legacy state dir to newStateDir() once, so the user stays signed in: only when the new dir
  * doesn't exist yet, and only a dir that looks like a state dir (stateDirMove()). Never merges or
- * deletes: every other legacy dir is left alone.
+ * deletes: every other legacy dir is left alone. Throws when the move fails (stateDir() then goes on
+ * with the legacy dir), except when another run moved it first.
  */
 export function migrateStateDir(site: Names, env: Env = process.env, home: string = homedir()): Migration {
   const { from, leftAlone } = stateDirMove(site, env, home);
   if (!from) return { moved: false, leftAlone };
-  const to = stateDir(site, env, home);
+  const to = newStateDir(site, env, home);
   mkdirSync(dirname(to), { recursive: true, mode: 0o700 });
-  renameSync(from, to);
+  try {
+    renameSync(from, to);
+  } catch (e) {
+    // Two runs started at once and the other one moved it: nothing to do.
+    if ((e as NodeJS.ErrnoException)?.code === "ENOENT" && !existsSync(from) && existsSync(to)) return { moved: false, leftAlone };
+    throw e;
+  }
   chmodSync(to, 0o700);
   if (existsSync(sessionFile(to))) chmodSync(sessionFile(to), 0o600);
   return { moved: true, from, to, leftAlone };

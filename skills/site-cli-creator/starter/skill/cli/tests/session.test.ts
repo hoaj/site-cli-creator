@@ -1,9 +1,12 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import * as session from "../src/runtime/session";
+import { OAuthStore } from "../src/runtime/owner-auth";
 import { loadSession, migrateStateDir, profileDir, saveSession, sessionFile, stateDir } from "../src/runtime/session";
+import { writeStatus } from "../src/runtime/setup";
 import { tempHome } from "./helpers";
 
 let home: ReturnType<typeof tempHome>;
@@ -15,13 +18,13 @@ const mode = (p: string) => statSync(p).mode & 0o777;
 const clis = (h: string) => join(h, ".site-cli-creator", "clis");
 
 test("state dir is ~/.site-cli-creator/clis/<plugin>-<skill>/ unless SITE_CLI_HOME is set (#243)", () => {
-  expect(stateDir({ plugin: "yousee", skill: "mit" }, {})).toBe(join(clis(homedir()), "yousee-mit"));
+  expect(session.newStateDir({ plugin: "yousee", skill: "mit" }, {})).toBe(join(clis(homedir()), "yousee-mit"));
   expect(stateDir({ plugin: "yousee", skill: "mit" }, {}, "/h")).toBe(join(clis("/h"), "yousee-mit"));
   expect(stateDir({ plugin: "yousee", skill: "mit" }, { SITE_CLI_HOME: "/tmp/x" })).toBe("/tmp/x");
 });
 
 test("a skill named after its plugin keeps its state in ~/.site-cli-creator/clis/<plugin>/, not <plugin>-<plugin>/ (#44, #243)", () => {
-  expect(stateDir({ plugin: "logbuy", skill: "logbuy" }, {})).toBe(join(clis(homedir()), "logbuy"));
+  expect(session.newStateDir({ plugin: "logbuy", skill: "logbuy" }, {})).toBe(join(clis(homedir()), "logbuy"));
   expect(stateDir({ plugin: "logbuy", skill: "logbuy" }, {}, "/h")).toBe(join(clis("/h"), "logbuy"));
   expect(stateDir({ plugin: "logbuy", skill: "logbuy" }, { SITE_CLI_HOME: "/tmp/x" })).toBe("/tmp/x");
 });
@@ -69,6 +72,68 @@ describe("moving a legacy state dir to ~/.site-cli-creator/clis/ on the first ru
     mkdirSync(profileDir(current()), { recursive: true });
     expect(migrateStateDir(names, {}, home.dir)).toMatchObject({ moved: true, from: current() });
     expect(existsSync(profileDir(newDir()))).toBe(true);
+  });
+
+  test("any file the Starter writes marks a state dir: a server's oauth.json or session-status.json alone, a renew.lock (#243)", () => {
+    // A deployed server (HOME=/data) with auth "none", or whose Session was deleted at /setup, holds only its OAuth
+    // clients: left behind, every connector would have to sign in again.
+    const writers: Array<[string, (dir: string) => void]> = [
+      ["oauth.json", (dir) => void new OAuthStore(dir)],
+      ["session-status.json", (dir) => writeStatus(dir, { state: "expired", uploadedAt: "2026-12-01T00:00:00.000Z" })],
+      ["renew.lock", (dir) => (mkdirSync(dir, { recursive: true }), writeFileSync(join(dir, "renew.lock"), "x"))],
+    ];
+    for (const [file, write] of writers) {
+      write(current());
+      expect(migrateStateDir(names, {}, home.dir), file).toEqual({ moved: true, from: current(), to: newDir(), leftAlone: [] });
+      expect(existsSync(join(newDir(), file))).toBe(true);
+      rmSync(join(home.dir, ".site-cli-creator"), { recursive: true });
+    }
+  });
+
+  test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("an unreadable ~/.<plugin>/ (another program's) is not a state dir: looking at it never throws (#243)", () => {
+    mkdirSync(current());
+    chmodSync(current(), 0o000);
+    try {
+      expect(session.stateDirMove(names, {}, home.dir)).toEqual({ from: null, leftAlone: [current()] });
+      expect(migrateStateDir(names, {}, home.dir)).toEqual({ moved: false, leftAlone: [current()] });
+      expect(stateDir(names, {}, home.dir)).toBe(newDir());
+    } finally {
+      chmodSync(current(), 0o700);
+    }
+  });
+
+  test("a move that fails: the old dir stays in use and no new dir is made, so the next run tries again (#243)", () => {
+    // EXDEV: ~/.site-cli-creator is a symlink to another volume; EPERM: Windows while Chrome holds the profile.
+    plant(current());
+    const rename = spyOn(fs, "renameSync").mockImplementationOnce(() => {
+      throw Object.assign(new Error("cross-device link not permitted"), { code: "EXDEV" });
+    });
+    try {
+      expect(() => migrateStateDir(names, {}, home.dir)).toThrow("cross-device");
+    } finally {
+      rename.mockRestore();
+    }
+    expect(stateDir(names, {}, home.dir)).toBe(current());
+    expect(loadSession(stateDir(names, {}, home.dir))?.ids).toEqual({ customerId: "C" });
+    expect(existsSync(newDir())).toBe(false);
+    expect(migrateStateDir(names, {}, home.dir)).toEqual({ moved: true, from: current(), to: newDir(), leftAlone: [] });
+    expect(stateDir(names, {}, home.dir)).toBe(newDir());
+  });
+
+  test("another run moved the dir first (both started at once): no error, and the new dir is used (#243)", () => {
+    plant(current());
+    const real = fs.renameSync;
+    const rename = spyOn(fs, "renameSync").mockImplementationOnce((from, to) => {
+      real(from, to); // the other run wins
+      throw Object.assign(new Error("no such file or directory"), { code: "ENOENT" });
+    });
+    try {
+      expect(migrateStateDir(names, {}, home.dir)).toEqual({ moved: false, leftAlone: [] });
+    } finally {
+      rename.mockRestore();
+    }
+    expect(stateDir(names, {}, home.dir)).toBe(newDir());
+    expect(loadSession(newDir())?.ids).toEqual({ customerId: "C" });
   });
 
   test("both legacy dirs: the newer one moves and the pre-0.2.1 one is left alone", () => {
