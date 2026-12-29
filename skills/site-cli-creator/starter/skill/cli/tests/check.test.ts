@@ -175,6 +175,25 @@ describe("check over reads", () => {
     }
   });
 
+  test("a site that answers again after a network failure: reads begun after 60 s still run, so a later Drift is reported (#242)", async () => {
+    const read = (n: string) => defineOperation({ name: `GET /api/${n}`, effect: "read", rest: { method: "GET", path: `/api/${n}` }, variables: z.object({}), response: z.object({ up: z.boolean() }) });
+    let now = Date.now();
+    const { fetch, calls } = fakeFetch((r) => {
+      setSystemTime(new Date((now += 15_000))); // every request takes 15 s: /api/a fails by 45 s, /api/b answers by 60 s, /api/c begins at 60 s
+      if (r.url.endsWith("/api/a")) return json({}, 503);
+      return json({ up: r.url.endsWith("/api/b") ? true : "yes" });
+    });
+    setSystemTime(new Date(now));
+    try {
+      const e = await check(client(makeSite(), makeDeps(fetch, home.dir).deps), [read("a"), read("b"), read("c")], {}).catch((x) => x);
+      expect(e.kind).toBe("drift");
+      expect(e.drifts.map((d: { operation: string }) => d.operation)).toEqual(["GET /api/c"]);
+      expect(calls.map((c) => new URL(c.url).pathname)).toEqual(["/api/a", "/api/a", "/api/a", "/api/b", "/api/c"]);
+    } finally {
+      setSystemTime();
+    }
+  });
+
   test("a non-drift failure stops check with that kind", async () => {
     const { fetch } = fakeFetch(() => json({}, 503));
     const e = await check(client(makeSite(), makeDeps(fetch, home.dir).deps), [getCustomer, listProducts], {}).catch((x) => x);

@@ -70,7 +70,8 @@ export function withChain(ops: Operation[], name: string): Operation[] {
 const halts = (f: Failure | undefined) => f?.kind === "session" || f?.details.blocked !== undefined;
 
 /**
- * After a network failure, check reads on (a later Drift must still be reported) only while it has run less than this:
+ * While the site is not answering (the last read that ended failed network), check reads on (a later Drift must still
+ * be reported) only while it has run less than this:
  * a read on a site that never answers costs up to 92 s (task.ts's REQUEST_TIMEOUT_MS; 182 s under transport "browser"),
  * so one begun before 60 s ends inside the 300 s the daily drift check gives check, however many reads the skill has (#242).
  */
@@ -118,6 +119,8 @@ export async function check(client: Client, operations: Operation[], options: Ch
   let refused: NeverSent | undefined;
   /** A hook (bootstrap, postLogin) made a request site.never refused: no Operation can be reached, nothing is blamed on one. */
   let hookRefused = false;
+  /** The last read that ended failed network: the site is not answering now. Any answer from it clears this. */
+  let notAnswering = false;
   const started = Date.now();
 
   for (const op of selected) {
@@ -140,7 +143,7 @@ export async function check(client: Client, operations: Operation[], options: Ch
       chain.unavailable.add(op.name);
       row(op, "skipped", reason);
     };
-    if (stopped?.kind === "network" && Date.now() - started >= NETWORK_GRACE_MS) {
+    if (notAnswering && Date.now() - started >= NETWORK_GRACE_MS) {
       skip("network"); // the site is not answering, and time is running out
       continue;
     }
@@ -161,6 +164,7 @@ export async function check(client: Client, operations: Operation[], options: Ch
         continue;
       }
       chain.results.set(op.name, await client.call(op, vars));
+      notAnswering = false;
       row(op, "ok");
     } catch (e) {
       if (e instanceof NeverSent) {
@@ -174,6 +178,7 @@ export async function check(client: Client, operations: Operation[], options: Ch
       }
       if (!(e instanceof Failure)) throw e;
       chain.unavailable.add(op.name);
+      notAnswering = e.kind === "network";
       if (e.kind === "drift") drifts.push({ operation: op.name, fingerprint: e.fingerprint ?? "", diff: e.diff ?? [] });
       else {
         // A Drift found earlier must still be reported (SPEC §10), so a network, session or input
