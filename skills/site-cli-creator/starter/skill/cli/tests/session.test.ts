@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { legacyStateDir, loadSession, migrateStateDir, profileDir, saveSession, sessionFile, stateDir } from "../src/runtime/session";
+import * as session from "../src/runtime/session";
+import { loadSession, migrateStateDir, profileDir, saveSession, sessionFile, stateDir } from "../src/runtime/session";
 import { tempHome } from "./helpers";
 
 let home: ReturnType<typeof tempHome>;
@@ -11,78 +12,133 @@ afterEach(() => home.cleanup());
 
 const mode = (p: string) => statSync(p).mode & 0o777;
 
-test("state dir is ~/.<plugin>-<skill>/ unless SITE_CLI_HOME is set", () => {
-  expect(stateDir({ plugin: "yousee", skill: "mit" }, {})).toBe(join(homedir(), ".yousee-mit"));
+const clis = (h: string) => join(h, ".site-cli-creator", "clis");
+
+test("state dir is ~/.site-cli-creator/clis/<plugin>-<skill>/ unless SITE_CLI_HOME is set (#243)", () => {
+  expect(stateDir({ plugin: "yousee", skill: "mit" }, {})).toBe(join(clis(homedir()), "yousee-mit"));
+  expect(stateDir({ plugin: "yousee", skill: "mit" }, {}, "/h")).toBe(join(clis("/h"), "yousee-mit"));
   expect(stateDir({ plugin: "yousee", skill: "mit" }, { SITE_CLI_HOME: "/tmp/x" })).toBe("/tmp/x");
 });
 
-test("a skill named after its plugin keeps its state in ~/.<plugin>/, not ~/.<plugin>-<plugin>/ (#44)", () => {
-  expect(stateDir({ plugin: "logbuy", skill: "logbuy" }, {})).toBe(join(homedir(), ".logbuy"));
-  expect(stateDir({ plugin: "logbuy", skill: "logbuy" }, {}, "/h")).toBe(join("/h", ".logbuy"));
+test("a skill named after its plugin keeps its state in ~/.site-cli-creator/clis/<plugin>/, not <plugin>-<plugin>/ (#44, #243)", () => {
+  expect(stateDir({ plugin: "logbuy", skill: "logbuy" }, {})).toBe(join(clis(homedir()), "logbuy"));
+  expect(stateDir({ plugin: "logbuy", skill: "logbuy" }, {}, "/h")).toBe(join(clis("/h"), "logbuy"));
   expect(stateDir({ plugin: "logbuy", skill: "logbuy" }, { SITE_CLI_HOME: "/tmp/x" })).toBe("/tmp/x");
-  expect(stateDir({ plugin: "yousee", skill: "mit" }, {}, "/h")).toBe(join("/h", ".yousee-mit"));
-  // The old name only differs for a skill named after its plugin.
-  expect(legacyStateDir({ plugin: "logbuy", skill: "logbuy" }, {}, "/h")).toBe(join("/h", ".logbuy-logbuy"));
-  expect(legacyStateDir({ plugin: "yousee", skill: "mit" }, {}, "/h")).toBeNull();
-  expect(legacyStateDir({ plugin: "logbuy", skill: "logbuy" }, { SITE_CLI_HOME: "/tmp/x" }, "/h")).toBeNull();
 });
 
-describe("moving ~/.<plugin>-<plugin>/ to ~/.<plugin>/ on the first run (#44)", () => {
+test("the legacy state dirs: ~/.<plugin>[-<skill>]/ first, then the pre-0.2.1 ~/.<plugin>-<plugin>/ (#243)", () => {
+  expect(session.legacyStateDirs({ plugin: "logbuy", skill: "logbuy" }, {}, "/h")).toEqual([join("/h", ".logbuy"), join("/h", ".logbuy-logbuy")]);
+  expect(session.legacyStateDirs({ plugin: "yousee", skill: "mit" }, {}, "/h")).toEqual([join("/h", ".yousee-mit")]);
+  expect(session.legacyStateDirs({ plugin: "logbuy", skill: "logbuy" }, { SITE_CLI_HOME: "/tmp/x" }, "/h")).toEqual([]);
+});
+
+describe("moving a legacy state dir to ~/.site-cli-creator/clis/ on the first run (#44, #243)", () => {
   const names = { plugin: "logbuy", skill: "logbuy" };
-  const oldDir = () => join(home.dir, ".logbuy-logbuy");
-  const newDir = () => join(home.dir, ".logbuy");
-  const plantOld = () => {
-    mkdirSync(profileDir(oldDir()), { recursive: true, mode: 0o700 });
-    writeFileSync(join(profileDir(oldDir()), "Cookies"), "chrome");
-    saveSession(oldDir(), { headers: { authorization: "Bearer t" }, ids: { customerId: "C" } });
+  const current = () => join(home.dir, ".logbuy");
+  const pre021 = () => join(home.dir, ".logbuy-logbuy");
+  const newDir = () => join(clis(home.dir), "logbuy");
+  const plant = (dir: string, customerId = "C") => {
+    mkdirSync(profileDir(dir), { recursive: true, mode: 0o700 });
+    writeFileSync(join(profileDir(dir), "Cookies"), "chrome");
+    saveSession(dir, { headers: { authorization: "Bearer t" }, ids: { customerId } });
   };
 
-  test("moves the old dir once, so the user stays signed in", () => {
-    plantOld();
-    const before = readFileSync(sessionFile(oldDir()), "utf8");
-    expect(migrateStateDir(names, {}, home.dir)).toEqual({ moved: true, from: oldDir(), to: newDir() });
-    expect(existsSync(oldDir())).toBe(false);
-    expect(readFileSync(sessionFile(newDir()), "utf8")).toBe(before);
-    expect(readFileSync(join(profileDir(newDir()), "Cookies"), "utf8")).toBe("chrome");
-    expect(loadSession(stateDir(names, {}, home.dir))?.ids).toEqual({ customerId: "C" });
-    // A second run has nothing to move.
-    expect(migrateStateDir(names, {}, home.dir)).toEqual({ moved: false });
+  for (const [where, oldDir] of [["today's ~/.<plugin>/", current], ["the pre-0.2.1 ~/.<plugin>-<plugin>/", pre021]] as const) {
+    test(`moves ${where} once, so the user stays signed in`, () => {
+      plant(oldDir());
+      const before = readFileSync(sessionFile(oldDir()), "utf8");
+      expect(migrateStateDir(names, {}, home.dir)).toEqual({ moved: true, from: oldDir(), to: newDir(), leftAlone: [] });
+      expect(existsSync(oldDir())).toBe(false);
+      expect(readFileSync(sessionFile(newDir()), "utf8")).toBe(before);
+      expect(readFileSync(join(profileDir(newDir()), "Cookies"), "utf8")).toBe("chrome");
+      expect(loadSession(stateDir(names, {}, home.dir))?.ids).toEqual({ customerId: "C" });
+      // A second run has nothing to move.
+      expect(migrateStateDir(names, {}, home.dir)).toEqual({ moved: false, leftAlone: [] });
+    });
+  }
+
+  test("moves ~/.<plugin>-<skill>/ for a skill not named after its plugin", () => {
+    const old = join(home.dir, ".yousee-mit");
+    saveSession(old, { headers: {}, ids: { customerId: "C" } });
+    const to = join(clis(home.dir), "yousee-mit");
+    expect(migrateStateDir({ plugin: "yousee", skill: "mit" }, {}, home.dir)).toEqual({ moved: true, from: old, to, leftAlone: [] });
+    expect(loadSession(to)?.ids).toEqual({ customerId: "C" });
   });
 
-  test.skipIf(process.platform === "win32")("keeps the dir 0700 and session.json 0600", () => {
-    plantOld();
+  test("a profile/ alone marks a state dir too", () => {
+    mkdirSync(profileDir(current()), { recursive: true });
+    expect(migrateStateDir(names, {}, home.dir)).toMatchObject({ moved: true, from: current() });
+    expect(existsSync(profileDir(newDir()))).toBe(true);
+  });
+
+  test("both legacy dirs: the newer one moves and the pre-0.2.1 one is left alone", () => {
+    plant(current(), "NOW");
+    plant(pre021(), "OLD");
+    expect(migrateStateDir(names, {}, home.dir)).toEqual({ moved: true, from: current(), to: newDir(), leftAlone: [pre021()] });
+    expect(loadSession(newDir())?.ids).toEqual({ customerId: "NOW" });
+    expect(loadSession(pre021())?.ids).toEqual({ customerId: "OLD" });
+  });
+
+  test("a ~/.<plugin>/ without session.json or profile/ is another program's: it stays, and the next one may move", () => {
+    // A plugin named like a common tool ("docker", "local") must never move that tool's folder.
+    mkdirSync(join(current(), "bin"), { recursive: true });
+    writeFileSync(join(current(), "config.json"), "{}");
+    expect(migrateStateDir(names, {}, home.dir)).toEqual({ moved: false, leftAlone: [current()] });
+    expect(readFileSync(join(current(), "config.json"), "utf8")).toBe("{}");
+    expect(existsSync(newDir())).toBe(false);
+    expect(existsSync(join(home.dir, ".site-cli-creator"))).toBe(false);
+    plant(pre021());
+    expect(migrateStateDir(names, {}, home.dir)).toEqual({ moved: true, from: pre021(), to: newDir(), leftAlone: [current()] });
+    expect(existsSync(join(current(), "config.json"))).toBe(true);
+  });
+
+  test.skipIf(process.platform === "win32")("keeps the dir 0700 and session.json 0600, and creates its parents 0700", () => {
+    plant(current());
+    chmodSync(current(), 0o755);
     migrateStateDir(names, {}, home.dir);
     expect(mode(newDir())).toBe(0o700);
     expect(mode(sessionFile(newDir()))).toBe(0o600);
+    expect(mode(clis(home.dir))).toBe(0o700);
+    expect(mode(join(home.dir, ".site-cli-creator"))).toBe(0o700);
   });
 
-  test("both dirs exist: the new one is used and the old one is left alone", () => {
-    plantOld();
-    const oldSession = readFileSync(sessionFile(oldDir()), "utf8");
+  test("the new dir exists: it is used and every legacy dir is left alone", () => {
+    plant(current());
+    plant(pre021());
+    const oldSession = readFileSync(sessionFile(current()), "utf8");
     saveSession(newDir(), { headers: {}, ids: { customerId: "NEW" } });
     const newSession = readFileSync(sessionFile(newDir()), "utf8");
-    expect(migrateStateDir(names, {}, home.dir)).toEqual({ moved: false, leftAlone: oldDir() });
-    expect(readFileSync(sessionFile(oldDir()), "utf8")).toBe(oldSession);
-    expect(readFileSync(join(profileDir(oldDir()), "Cookies"), "utf8")).toBe("chrome");
+    expect(migrateStateDir(names, {}, home.dir)).toEqual({ moved: false, leftAlone: [current(), pre021()] });
+    expect(readFileSync(sessionFile(current()), "utf8")).toBe(oldSession);
+    expect(readFileSync(join(profileDir(current()), "Cookies"), "utf8")).toBe("chrome");
+    expect(existsSync(sessionFile(pre021()))).toBe(true);
     expect(readFileSync(sessionFile(newDir()), "utf8")).toBe(newSession);
     expect(existsSync(join(newDir(), "profile"))).toBe(false);
   });
 
   test("nothing to move: no dir is created", () => {
-    expect(migrateStateDir(names, {}, home.dir)).toEqual({ moved: false });
-    expect(existsSync(newDir())).toBe(false);
-    expect(existsSync(oldDir())).toBe(false);
+    expect(migrateStateDir(names, {}, home.dir)).toEqual({ moved: false, leftAlone: [] });
+    expect(existsSync(join(home.dir, ".site-cli-creator"))).toBe(false);
+    expect(existsSync(current())).toBe(false);
+    expect(existsSync(pre021())).toBe(false);
   });
 
-  test("SITE_CLI_HOME or a skill not named after its plugin: nothing moves", () => {
-    plantOld();
-    expect(migrateStateDir(names, { SITE_CLI_HOME: join(home.dir, "x") }, home.dir)).toEqual({ moved: false });
-    mkdirSync(join(home.dir, ".yousee-mit"));
-    expect(migrateStateDir({ plugin: "yousee", skill: "mit" }, {}, home.dir)).toEqual({ moved: false });
-    expect(existsSync(oldDir())).toBe(true);
-    expect(existsSync(join(home.dir, ".yousee-mit"))).toBe(true);
-    expect(existsSync(newDir())).toBe(false);
+  test("SITE_CLI_HOME: nothing moves", () => {
+    plant(current());
+    plant(pre021());
+    expect(migrateStateDir(names, { SITE_CLI_HOME: join(home.dir, "x") }, home.dir)).toEqual({ moved: false, leftAlone: [] });
+    expect(existsSync(sessionFile(current()))).toBe(true);
+    expect(existsSync(sessionFile(pre021()))).toBe(true);
+    expect(existsSync(join(home.dir, ".site-cli-creator"))).toBe(false);
+    expect(existsSync(join(home.dir, "x"))).toBe(false);
   });
+});
+
+test.skipIf(process.platform === "win32")("a fresh state dir is 0700, and so are the ~/.site-cli-creator/clis/ it creates (#243)", () => {
+  saveSession(stateDir({ plugin: "yousee", skill: "mit" }, {}, home.dir), { headers: {}, ids: {} });
+  expect(mode(join(clis(home.dir), "yousee-mit"))).toBe(0o700);
+  expect(mode(clis(home.dir))).toBe(0o700);
+  expect(mode(join(home.dir, ".site-cli-creator"))).toBe(0o700);
 });
 
 test.skipIf(process.platform === "win32")("session.json is 0600 inside a 0700 dir, even if the dir existed looser", () => {

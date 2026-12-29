@@ -1,11 +1,12 @@
-// State lives in ~/.<plugin>/ for a skill named after its plugin, else ~/.<plugin>-<skill>/ (0700):
-// session.json (0600) and, for login skills, profile/ (the tool-owned Chrome user-data dir).
+// State lives in ~/.site-cli-creator/clis/<plugin>/ for a skill named after its plugin, else
+// ~/.site-cli-creator/clis/<plugin>-<skill>/ (0700, as are the parents it creates): session.json (0600)
+// and, for login skills, profile/ (the tool-owned Chrome user-data dir).
 // renew.lock exists only while a run renews the session (login.refresh).
 // SITE_CLI_HOME overrides the dir (tests, and the Deploy skill's separate sign-in for a server).
 import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, closeSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { z } from "zod";
 import type { Account } from "./envelope";
 import type { Env, Site } from "./site";
@@ -50,37 +51,57 @@ export const sessionUploadSchema = z.object({
 
 type Names = { plugin: string; skill: string };
 
-/** SPEC §7: `~/.<plugin>/` when the skill is named after its plugin, else `~/.<plugin>-<skill>/`. */
+/** `<plugin>` for a skill named after its plugin, else `<plugin>-<skill>`. */
+const dirName = (site: Names) => (site.skill === site.plugin ? site.plugin : `${site.plugin}-${site.skill}`);
+
+/** SPEC §7: `~/.site-cli-creator/clis/<plugin>/` when the skill is named after its plugin, else `.../<plugin>-<skill>/`. */
 export function stateDir(site: Names, env: Env = process.env, home: string = homedir()): string {
   if (env.SITE_CLI_HOME) return env.SITE_CLI_HOME;
-  return join(home, site.skill === site.plugin ? `.${site.plugin}` : `.${site.plugin}-${site.skill}`);
+  return join(home, ".site-cli-creator", "clis", dirName(site));
 }
 
 /**
- * Where builds before generator 0.2.1 kept this skill's state, when that differs from stateDir():
- * `~/.<plugin>-<plugin>/` for a skill named after its plugin. Null otherwise.
+ * Where older builds kept this skill's state, the most recent first: `~/.<plugin>/` or
+ * `~/.<plugin>-<skill>/` (before generator 0.37.0), then `~/.<plugin>-<plugin>/` for a skill named
+ * after its plugin (before 0.2.1). None with SITE_CLI_HOME.
  */
-export function legacyStateDir(site: Names, env: Env = process.env, home: string = homedir()): string | null {
-  if (env.SITE_CLI_HOME || site.skill !== site.plugin) return null;
-  return join(home, `.${site.plugin}-${site.skill}`);
+export function legacyStateDirs(site: Names, env: Env = process.env, home: string = homedir()): string[] {
+  if (env.SITE_CLI_HOME) return [];
+  const dirs = [join(home, `.${dirName(site)}`)];
+  if (site.skill === site.plugin) dirs.push(join(home, `.${site.plugin}-${site.skill}`));
+  return dirs;
 }
 
-export type Migration = { moved: false; leftAlone?: string } | { moved: true; from: string; to: string };
+/** A dir holding session.json or profile/: so a plugin named "docker" never takes ~/.docker for its own. */
+const looksLikeStateDir = (dir: string) => existsSync(sessionFile(dir)) || (existsSync(profileDir(dir)) && statSync(profileDir(dir)).isDirectory());
 
 /**
- * Moves the legacy state dir to stateDir() once, so the user stays signed in: only when the new
- * dir doesn't exist yet. Never merges or deletes: if both exist, the new one is used and the old
- * one is left alone (`leftAlone`, which `doctor` reports).
+ * What migrateStateDir() does: `from` is the legacy dir it moves (the first that exists and looks
+ * like a state dir, only while stateDir() doesn't exist), `leftAlone` every other legacy dir that
+ * exists (`doctor` names them).
+ */
+export function stateDirMove(site: Names, env: Env = process.env, home: string = homedir()): { from: string | null; leftAlone: string[] } {
+  const found = legacyStateDirs(site, env, home).filter((d) => existsSync(d));
+  const from = existsSync(stateDir(site, env, home)) ? null : (found.find(looksLikeStateDir) ?? null);
+  return { from, leftAlone: found.filter((d) => d !== from) };
+}
+
+export type Migration = { moved: false; leftAlone: string[] } | { moved: true; from: string; to: string; leftAlone: string[] };
+
+/**
+ * Moves a legacy state dir to stateDir() once, so the user stays signed in: only when the new dir
+ * doesn't exist yet, and only a dir that looks like a state dir (stateDirMove()). Never merges or
+ * deletes: every other legacy dir is left alone.
  */
 export function migrateStateDir(site: Names, env: Env = process.env, home: string = homedir()): Migration {
-  const from = legacyStateDir(site, env, home);
-  if (!from || !existsSync(from)) return { moved: false };
+  const { from, leftAlone } = stateDirMove(site, env, home);
+  if (!from) return { moved: false, leftAlone };
   const to = stateDir(site, env, home);
-  if (existsSync(to)) return { moved: false, leftAlone: from };
+  mkdirSync(dirname(to), { recursive: true, mode: 0o700 });
   renameSync(from, to);
   chmodSync(to, 0o700);
   if (existsSync(sessionFile(to))) chmodSync(sessionFile(to), 0o600);
-  return { moved: true, from, to };
+  return { moved: true, from, to, leftAlone };
 }
 
 export function ensureStateDir(dir: string): string {

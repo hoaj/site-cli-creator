@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { findChrome, installHint } from "./chrome";
 import { osName } from "./envelope";
-import { legacyStateDir, loadSession, stateDir } from "./session";
+import { loadSession, stateDir, stateDirMove } from "./session";
 import type { Env, Site } from "./site";
 
 export type Exec = (cmd: string[]) => Promise<{ code: number; stdout: string }>;
@@ -93,10 +93,11 @@ export async function doctor(site: Site, options: DoctorOptions = {}) {
   const execPath = options.execPath ?? process.execPath;
   const exists = options.exists ?? existsSync;
   const dir = stateDir(site, env, options.home);
-  // An older build's ~/.<plugin>-<plugin>/ still there beside ~/.<plugin>/: run() moves it only
-  // when the new dir doesn't exist, so it is never merged or deleted (SPEC §7).
-  const legacy = legacyStateDir(site, env, options.home);
-  const oldStateDir = legacy && exists(legacy) && exists(dir) ? { oldStateDir: `${legacy}: left alone and not used (an older build's state dir); ${dir} is used` } : {};
+  // An older build's ~/.<plugin>/, ~/.<plugin>-<skill>/ or ~/.<plugin>-<plugin>/ that run() does not
+  // move: a second one, one without session.json or profile/, or one beside the new dir. It is never
+  // merged or deleted (SPEC §7).
+  const { leftAlone } = stateDirMove(site, env, options.home);
+  const oldStateDir = leftAlone.length ? { oldStateDir: `${leftAlone.join(", ")}: left alone and not used (where an older build kept its state, unless another program owns a folder of that name); ${dir} is used` } : {};
   const generated = readGenerated(options.generatedJson ?? generatedJsonPath(!!options.compiled, execPath), site, exists);
 
   const saved = loadSession(dir);
