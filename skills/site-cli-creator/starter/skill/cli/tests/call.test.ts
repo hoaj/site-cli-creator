@@ -8,7 +8,7 @@ import { z } from "zod";
 import { blockSignal, buildRequest, Client, type Deps } from "../src/runtime/call";
 import { ContractError, DryRun, errorEnvelope, Failure } from "../src/runtime/envelope";
 import { defineOperation } from "../src/runtime/operation";
-import { loadSession, saveSession } from "../src/runtime/session";
+import { bootstrapStamp, loadSession, saveSession } from "../src/runtime/session";
 import { SIGN_IN_WALL } from "../src/runtime/site";
 import { defaultDeps } from "../src/runtime/task";
 import { client, failure, fakeFetch, getCustomer, getOrder, html, json, listProducts, loginSite, makeDeps, makeSite, ORIGIN, renameOrder, tempHome } from "./helpers";
@@ -754,9 +754,9 @@ describe("auth login", () => {
     });
 
     test("on auth none with a bootstrap from an earlier run, nothing proves it current: bootstrap is rerun, the write not sent again, and no Drift: what bootstrap fetched likely expired (#153, #154 review, review)", async () => {
-      saveSession(home.dir, { headers: { "x-csrf": "stale" }, ids: {} });
       let boots = 0;
       const site = makeSite({ bootstrap: async () => ({ headers: { "x-csrf": `t${++boots}` } }) });
+      saveSession(home.dir, { headers: { "x-csrf": "stale" }, ids: {}, bootstrapStamp: bootstrapStamp(site) });
       const { fetch, calls } = fakeFetch(ranButUnauthenticated);
       const { deps } = makeDeps(fetch, home.dir);
       const c = client(site, deps, true);
@@ -826,7 +826,7 @@ describe("auth none", () => {
   test("401 → bootstrap reruns once → retry succeeds", async () => {
     let boots = 0;
     const site = makeSite({ bootstrap: async () => ({ headers: { "x-csrf": `t${++boots}` } }) });
-    saveSession(home.dir, { headers: { "x-csrf": "stale" }, ids: {} });
+    saveSession(home.dir, { headers: { "x-csrf": "stale" }, ids: {}, bootstrapStamp: bootstrapStamp(site) });
     const { fetch } = fakeFetch((r) => (r.headers["x-csrf"] === "t1" ? json({ data: { getCustomer: { id: "C", name: "n" } } }) : json({}, 401)));
     const { deps, loginCalls } = makeDeps(fetch, home.dir);
     await client(site, deps).call(getCustomer, { customerId: "C" });
@@ -874,7 +874,7 @@ describe("auth none", () => {
     let boots = 0;
     const order: string[] = [];
     const site = makeSite({ bootstrap: async () => (order.push("bootstrap"), { headers: { "x-csrf": `t${++boots}` } }) });
-    saveSession(home.dir, { headers: { "x-csrf": "stale" }, ids: {} });
+    saveSession(home.dir, { headers: { "x-csrf": "stale" }, ids: {}, bootstrapStamp: bootstrapStamp(site) });
     const { fetch } = fakeFetch((r) => (r.headers["x-csrf"] === "t1" ? json({ data: { getCustomer: { id: "C", name: "n" } } }) : json({}, 401)));
     const { deps } = makeDeps(fetch, home.dir);
     deps.release = async () => void order.push("release");
@@ -891,6 +891,31 @@ describe("auth none", () => {
     await client(site, deps).call(getCustomer, { customerId: "C" });
     expect(boots).toBe(1);
     expect(calls.map((c) => c.headers.cookie)).toEqual(["c1", "c1"]);
+  });
+
+  test("a session.json another bootstrap or plugin version saved is not reused: bootstrap reruns first, so a fix to it needs no deleted session.json (cold read)", async () => {
+    // The fix: a bot wall that lets through only a request with the cookie the page's script sets.
+    const walled = (r: { headers: Record<string, string> }) => (r.headers.cookie === "shop_bw=1" ? json({ data: { getCustomer: { id: "C", name: "n" } } }) : html("<!doctype html><title>Just a moment...</title><div id=cf-chl-widget>Checking your browser</div>", 403));
+    const before = makeSite({ bootstrap: async () => ({ headers: {} }) });
+    const after = makeSite({ bootstrap: async () => ({ headers: { cookie: "shop_bw=1" } }) });
+    expect(bootstrapStamp(after)).not.toBe(bootstrapStamp(before));
+    expect(bootstrapStamp({ ...before, version: "9.9.9" })).not.toBe(bootstrapStamp(before));
+    for (const saved of [bootstrapStamp(before), undefined]) {
+      saveSession(home.dir, { headers: {}, ids: {}, ...(saved && { bootstrapStamp: saved }) });
+      const { fetch, calls } = fakeFetch(walled);
+      const { deps, notes } = makeDeps(fetch, home.dir);
+      const out: any = await client(after, deps).call(getCustomer, { customerId: "C" });
+      expect(out.data.getCustomer.id).toBe("C");
+      expect(calls).toHaveLength(1);
+      expect(notes.join("\n")).toContain("rerunning bootstrap");
+      expect(loadSession(home.dir)!).toMatchObject({ headers: { cookie: "shop_bw=1" }, bootstrapStamp: bootstrapStamp(after) });
+    }
+    // The same bootstrap's session is reused, so a block it meets is reported without another bootstrap.
+    let boots = 0;
+    const same = makeSite({ bootstrap: async () => (boots++, { headers: {} }) });
+    saveSession(home.dir, { headers: {}, ids: {}, bootstrapStamp: bootstrapStamp(same) });
+    const e = await failure(client(same, makeDeps(fakeFetch(walled).fetch, home.dir).deps).call(getCustomer, { customerId: "C" }));
+    expect([e.kind, e.details.blocked, boots]).toEqual(["network", "cloudflare", 0]);
   });
 
   describe("bootstrap's ctx.pageRequest (#103)", () => {
@@ -969,7 +994,7 @@ describe("auth none", () => {
 
   test("still 403 after bootstrap → drift auth, never session", async () => {
     const site = makeSite({ bootstrap: async () => ({ headers: {} }) });
-    saveSession(home.dir, { headers: {}, ids: {} });
+    saveSession(home.dir, { headers: {}, ids: {}, bootstrapStamp: bootstrapStamp(site) });
     const { fetch } = fakeFetch(() => json({}, 403));
     const f = await failure(client(site, makeDeps(fetch, home.dir).deps).call(getCustomer, { customerId: "C" }));
     expect(f.kind).toBe("drift");

@@ -37,7 +37,7 @@ import { withSiteHeaders } from "./browser-headers";
 import { forbiddenOperation, forbiddenRequest, guardFetch, hopDrops, NeverSent } from "./never";
 import type { Operation } from "./operation";
 import { rejectedFields } from "./rejected-fields";
-import { loadSession, saveSession, stateDir, withRenewLock, type Session } from "./session";
+import { bootstrapStamp, loadSession, saveSession, stateDir, withRenewLock, type Session } from "./session";
 import { decodeJwt, effectiveOrigin, isRedirectHost, isSignInWall, nonInteractive, SIGN_IN_WALL, signedOutSelector, signedOutUrl, signInWallSelector, type BootstrapCtx, type Env, type Fetch, type NeverRule, type PageRequest, type RefreshConfig, type Site, type SiteCtx } from "./site";
 
 // Where these lived before 0.27.0: a plugin's own code or tests may import them from here.
@@ -309,7 +309,8 @@ export class Client {
 
   async ensureSession(): Promise<Session> {
     const cached = this.peek();
-    if (cached) return cached;
+    if (cached && !this.otherBootstrap(cached)) return cached;
+    if (cached) this.deps.note("bootstrap or the plugin version changed since session.json was saved: rerunning bootstrap");
     if (this.site.auth === "login" && this.surface === "mcp") {
       // Never signed in: nothing for a headless refresh to find, so don't spend Chrome launches on it.
       throw new Failure("session", `There is no sign-in to ${this.site.origin} yet.`);
@@ -318,6 +319,11 @@ export class Client {
     if (this.site.bootstrap && this.reauth === true) return this.bootstrap();
     this.session = { headers: {}, ids: {}, savedAt: new Date().toISOString() };
     return this.session;
+  }
+
+  /** A saved auth "none" session another bootstrap (or plugin version) fetched: what a fix to bootstrap changed is not in it. */
+  private otherBootstrap(s: Session): boolean {
+    return this.site.auth === "none" && !!this.site.bootstrap && this.reauth === true && this.persisted && s.bootstrapStamp !== bootstrapStamp(this.site);
   }
 
   private noteRefusal(e: NeverSent): void {
@@ -640,7 +646,7 @@ export class Client {
     const mark = this.log.notResent;
     const ctx = (): BootstrapCtx => ({ ...this.siteCtx(empty, false), pageRequest: (url, match) => this.pageRequest(url, match) });
     const r = await this.withRefusals(() => this.site.bootstrap!(ctx()), true);
-    this.session = saveSession(this.dir, { headers: r.headers ?? {}, ids: r.ids ?? {} });
+    this.session = saveSession(this.dir, { headers: r.headers ?? {}, ids: r.ids ?? {}, bootstrapStamp: bootstrapStamp(this.site) });
     this.persisted = true;
     this.fresh = true;
     this.endIfNotResent(mark);
