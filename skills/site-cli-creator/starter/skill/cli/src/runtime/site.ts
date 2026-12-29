@@ -169,6 +169,14 @@ export type SiteConfig = {
    * only: a write may have run, so it is never told to try again later.
    */
   signInWall?: SignInWall;
+  /**
+   * Hosts besides the origin's that a read may follow a redirect to: for a site that serves an item from one of its
+   * own other domains and redirects the others there (an item on its country domain). Matched against the whole host
+   * name, as if written `^(?:…)$` (`isRedirectHost`), so a pattern never matches part of one. HTTPS only and reads
+   * only; every other redirect off the origin stays Drift. site.never applies there as on the origin, and the hop
+   * goes without the session's `authorization`, and without its cookie off the site's domain (`hopDrops`).
+   */
+  redirectHosts?: RegExp;
   /** auth "none" only: fetches a cookie or CSRF token a public API needs; returns headers to send. */
   bootstrap?: (ctx: BootstrapCtx) => Promise<{ headers: Record<string, string>; ids?: Record<string, string> }>;
   /**
@@ -296,6 +304,7 @@ export function siteProblems(site: Site): string[] {
   if (ro !== undefined && (!Array.isArray(ro) || ro.some((p) => !(typeof p === "string" && p !== "") && !(p instanceof RegExp)))) {
     out.push("readOnlyRequests must be a list of non-empty URL path substrings or RegExps");
   }
+  if (site.redirectHosts !== undefined && !(site.redirectHosts instanceof RegExp)) out.push("redirectHosts must be a RegExp of host names");
   out.push(...neverListProblems(site.never));
   return out;
 }
@@ -339,6 +348,12 @@ export const signInWallSelector = (site: Site): string | undefined => (site.auth
 /** Whether `url` (resolved) is one of signInWall.paths on the origin, for a site that does not sign in. */
 export const isSignInWall = (site: Site, url: string, origin: string): boolean =>
   site.auth === "none" && URL.canParse(url) && onPaths(site.signInWall?.paths, new URL(url), origin);
+
+/** Whether a read may follow a redirect to `url` off the origin: an https host that site.redirectHosts matches whole. */
+export function isRedirectHost(site: Site, url: URL): boolean {
+  const re = site.redirectHosts;
+  return url.protocol === "https:" && re instanceof RegExp && new RegExp(`^(?:${re.source})$`, re.flags.replace(/[gy]/g, "")).test(url.hostname);
+}
 
 /** login.signedOutSelector, for a site that signs in. */
 export const signedOutSelector = (site: Site): string | undefined => (site.auth === "login" ? site.login?.signedOutSelector : undefined);

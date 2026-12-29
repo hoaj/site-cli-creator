@@ -48,6 +48,10 @@ export default defineSite({
   // Name it, and it exits 5 (blocked "sign-in-wall") instead of Drift:
   // signInWall: { paths: ["/login"], selector: "form#login" },
   //#@end
+  // A site that serves an item from one of its own other domains and redirects a read there (an item on
+  // its country domain): name those hosts, or such a redirect is Drift. Matched against the whole host
+  // name, as if written ^(?:…)$, so it never matches part of one; https and reads only:
+  // redirectHosts: /www\.example\.(dk|se)/,
   // Non-GET requests the pages send that change no data (token refresh, post-login), so
   // check --writes lets them through; every other non-GET is aborted while a trigger runs.
   readOnlyRequests: [],

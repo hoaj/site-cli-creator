@@ -34,11 +34,11 @@ import { onSiteDomain, siteDomain } from "./hosts";
 import { extractHtml, htmlMatches, isHtmlType, type HtmlContract } from "./html";
 import { driftFingerprint, errorName, fieldPath, zodDiff, type BreakType } from "./fingerprint";
 import { withSiteHeaders } from "./browser-headers";
-import { forbiddenOperation, forbiddenRequest, guardFetch, NeverSent } from "./never";
+import { forbiddenOperation, forbiddenRequest, guardFetch, hopDrops, NeverSent } from "./never";
 import type { Operation } from "./operation";
 import { rejectedFields } from "./rejected-fields";
 import { loadSession, saveSession, stateDir, withRenewLock, type Session } from "./session";
-import { decodeJwt, effectiveOrigin, isSignInWall, nonInteractive, SIGN_IN_WALL, signedOutSelector, signedOutUrl, signInWallSelector, type BootstrapCtx, type Env, type Fetch, type NeverRule, type PageRequest, type RefreshConfig, type Site, type SiteCtx } from "./site";
+import { decodeJwt, effectiveOrigin, isRedirectHost, isSignInWall, nonInteractive, SIGN_IN_WALL, signedOutSelector, signedOutUrl, signInWallSelector, type BootstrapCtx, type Env, type Fetch, type NeverRule, type PageRequest, type RefreshConfig, type Site, type SiteCtx } from "./site";
 
 // Where these lived before 0.27.0: a plugin's own code or tests may import them from here.
 export { blockHost, blockSignal } from "./bot-wall";
@@ -131,7 +131,7 @@ type Answer = { status: number; body: unknown; bytes?: Uint8Array; contentType?:
  * What the site answered with instead:
  * - "signed-out": its sign-in, as a redirect to a login `host`, a redirect to a login.paths page (`path`)
  *   or a page showing login.signedOutSelector (`selector`);
- * - "offsite": a redirect to another origin, or more redirects than fetchFollowing follows;
+ * - "offsite": a redirect to another origin (but a read's to a site.redirectHosts host), or more redirects than fetchFollowing follows;
  * - "blocked": the refusal of the bot protection `by` (bot-wall.ts), or a signed-out site's sign-in wall (`by` SIGN_IN_WALL).
  */
 type AnswerEnd = { kind: "signed-out"; by: "host" | "path" | "selector" } | { kind: "offsite" } | { kind: "blocked"; by: string };
@@ -1036,14 +1036,14 @@ export class Client {
 
   /** fetch with redirects followed by hand: a login-host redirect means logged out, an off-site one is reported. */
   private async fetchFollowing(req: Request): Promise<Answer> {
-    let { url, method, body } = req;
+    let { url, method, body, headers } = req;
     // A read may pass through the site's own sign-in page on its way to the page (a valid session forwarded on): only an
     // answer that ends on a login.paths page is signed out. Any other method stops at the first hop onto one.
     const read = req.method === "GET" || req.method === "HEAD";
     const signInPage = (u: string) => signedOutUrl(this.site, u, this.origin);
     for (let hop = 0; hop < 6; hop++) {
       // deps.fetch is site.never's guard: every hop is checked, a redirect may lead to a forbidden path.
-      const r = await this.deps.fetch(url, { method, headers: req.headers, body, redirect: "manual" });
+      const r = await this.deps.fetch(url, { method, headers, body, redirect: "manual" });
       const location = r.headers.get("location");
       if (r.status < 300 || r.status >= 400 || !location) {
         const { body, bytes } = await readBody(r);
@@ -1067,7 +1067,12 @@ export class Client {
       if (read && isSignInWall(this.site, next.href, this.origin)) return redirect({ kind: "blocked", by: SIGN_IN_WALL });
       const signIn = signInPage(next.href); // `next` is resolved, so a relative Location counts too
       if (signIn === "host" || (signIn === "path" && !read)) return redirect({ kind: "signed-out", by: signIn });
-      if (next.origin !== new URL(url).origin) return redirect({ kind: "offsite" });
+      if (next.origin !== new URL(url).origin) {
+        // site.redirectHosts: a read may follow the site to one of its own other hosts, without the headers fetch drops.
+        if (!read || !isRedirectHost(this.site, next)) return redirect({ kind: "offsite" });
+        const drops = hopDrops(new URL(url), next, siteDomain(this.origin));
+        headers = Object.fromEntries(Object.entries(headers).filter(([name]) => !drops.includes(name.toLowerCase())));
+      }
       if (r.status === 303 || ((r.status === 301 || r.status === 302) && method !== "GET" && method !== "HEAD")) {
         method = "GET";
         body = undefined;

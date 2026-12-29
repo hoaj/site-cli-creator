@@ -1147,6 +1147,56 @@ describe("drift", () => {
     const f = await failure(client(makeSite(), makeDeps(away.fetch, home.dir).deps).call(getOrder, { orderId: "1" }));
     expect(f.fingerprint).toBe("acme:shop:GET /api/orders/{orderId}:http::302");
   });
+
+  /** A fetch that redirects every request off `location`'s host there, and answers an order on it. */
+  const redirectTo = (location: string) =>
+    fakeFetch((r) => (new URL(r.url).hostname === new URL(location).hostname ? json({ id: "1", total: 2 }) : new Response(null, { status: 301, headers: { location } })));
+
+  test("site.redirectHosts: a read follows a redirect to a listed https host; other hosts, http and writes stay off-site (#238)", async () => {
+    const sisters = makeSite({ redirectHosts: /shop\.example\.(dk|se)/ });
+    const dk = redirectTo("https://shop.example.dk/api/orders/1");
+    const out: any = await client(sisters, makeDeps(dk.fetch, home.dir).deps).call(getOrder, { orderId: "1" });
+    expect(out.total).toBe(2);
+    expect(dk.calls.map((c) => new URL(c.url).hostname)).toEqual([new URL(ORIGIN).hostname, "shop.example.dk"]);
+
+    // The pattern matches the whole host name, anchored or not: no prefix, suffix or label around it.
+    for (const location of [
+      "https://shop.example.de/api/orders/1",
+      "http://shop.example.dk/api/orders/1",
+      "https://shop.example.dk.elsewhere.test/api/orders/1",
+      "https://evilshop.example.dk/api/orders/1",
+    ]) {
+      const f = await failure(client(sisters, makeDeps(redirectTo(location).fetch, home.dir).deps).call(getOrder, { orderId: "1" }));
+      expect(f.fingerprint).toBe("acme:shop:GET /api/orders/{orderId}:http::301");
+    }
+    const write = redirectTo("https://shop.example.dk/api/orders/1");
+    const w = await failure(client(sisters, makeDeps(write.fetch, home.dir).deps, true).call(renameOrder, { orderId: "1", name: "New" }));
+    expect(w.fingerprint).toBe("acme:shop:PATCH /api/orders/{orderId}:http::301");
+    expect(write.calls).toHaveLength(1);
+  });
+
+  test("site.redirectHosts: the hop drops the session's authorization, and its cookie off the site's domain, as guardFetch's (#238)", async () => {
+    saved({ authorization: "Bearer cached", cookie: "sid=1" });
+    const site = loginSite({ redirectHosts: /shop\.example\.dk|api\.shop\.example\.test/ });
+    const away = redirectTo("https://shop.example.dk/api/orders/1");
+    await client(site, makeDeps(away.fetch, home.dir).deps).call(getOrder, { orderId: "1" });
+    expect(away.calls[0].headers.authorization).toBe("Bearer cached");
+    expect(away.calls[1].headers.authorization).toBeUndefined();
+    expect(away.calls[1].headers.cookie).toBeUndefined();
+
+    const sub = redirectTo("https://api.shop.example.test/api/orders/1");
+    await client(site, makeDeps(sub.fetch, home.dir).deps).call(getOrder, { orderId: "1" });
+    expect(sub.calls[1].headers.authorization).toBeUndefined();
+    expect(sub.calls[1].headers.cookie).toBe("sid=1");
+  });
+
+  test("site.redirectHosts: site.never applies on a listed host as on the origin (#238)", async () => {
+    const site = makeSite({ redirectHosts: /shop\.example\.dk/, never: [{ path: "/account/delete", why: "deletes the account" }] });
+    const away = redirectTo("https://shop.example.dk/account/delete");
+    const e = await client(site, makeDeps(away.fetch, home.dir).deps).call(getOrder, { orderId: "1" }).catch((x) => x);
+    expect(e.name).toBe("NeverSent");
+    expect(away.calls).toHaveLength(1);
+  });
 });
 
 describe("writes", () => {

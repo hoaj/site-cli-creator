@@ -414,6 +414,17 @@ const isGuarded = (f: Fetch) => (f as { [GUARDED]?: true })[GUARDED] === true;
 const BODY_HEADERS = ["content-type", "content-length", "content-encoding", "content-language", "content-location"];
 
 
+/**
+ * The headers a redirect hop from `from` to `next` goes without, as fetch's: a hop to another origin without
+ * `authorization` and `proxy-authorization`; one off the site's domain (`domain`, siteDomain), or from https to
+ * http, also without the cookie. guardFetch and the Client's fetchFollowing (site.redirectHosts) both drop them.
+ */
+export function hopDrops(from: URL, next: URL, domain: string): string[] {
+  if (next.origin === from.origin) return [];
+  const auth = ["authorization", "proxy-authorization"];
+  return !onSiteDomain(domain, next.hostname) || (from.protocol === "https:" && next.protocol !== "https:") ? [...auth, "cookie"] : auth;
+}
+
 /** `to` (a fetch that only adds headers around `from`) is as guarded as `from` is, so guardFetch leaves it as it is. */
 export function keepGuard(from: Fetch, to: Fetch): Fetch {
   if (isGuarded(from)) Object.defineProperty(to, GUARDED, { value: true });
@@ -474,12 +485,7 @@ export function guardFetch(site: Site, fetch: Fetch, onRefuse?: (refused: NeverS
       if ((res.status === 307 || res.status === 308) && body instanceof ReadableStream) {
         throw new TypeError("fetch cannot follow a 307/308 redirect that resends a stream body");
       }
-      const from = new URL(url);
-      if (next.origin !== from.origin) {
-        headers.delete("authorization");
-        headers.delete("proxy-authorization");
-        if (!onSiteDomain(domain, next.hostname) || (from.protocol === "https:" && next.protocol !== "https:")) headers.delete("cookie");
-      }
+      for (const h of hopDrops(new URL(url), next, domain)) headers.delete(h);
       refuse({ method, url: next.href, body: text });
       await res.body?.cancel().catch(() => {});
       url = next.href;

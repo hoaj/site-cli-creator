@@ -1,7 +1,7 @@
 // site.ts helpers: config problems, the test-only origin override, login hosts, JWT claims.
 import { describe, expect, test } from "bun:test";
 import { chromeMissing, loginTimeoutMs, siteCookie } from "../src/runtime/login";
-import { decodeJwt, effectiveOrigin, isLoginHost, rebase, refreshGrant, siteProblems, tokenMatches } from "../src/runtime/site";
+import { decodeJwt, effectiveOrigin, isLoginHost, isRedirectHost, rebase, refreshGrant, siteProblems, tokenMatches } from "../src/runtime/site";
 import { loginSite, makeSite } from "./helpers";
 
 describe("siteProblems", () => {
@@ -26,6 +26,17 @@ describe("siteProblems", () => {
     expect(siteProblems(makeSite({ headers: new Map([["referer", "x"]]) as any }))[0]).toContain("headers");
     for (const name of ["content-type", "Content-Length", "content-language", "content-location", "host", "proxy-authorization", "transfer-encoding", "connection"]) {
       expect(siteProblems(makeSite({ headers: { [name]: "x" } }))[0], name).toContain(name.toLowerCase());
+    }
+  });
+
+  test("redirectHosts must be a RegExp (#238)", () => {
+    expect(siteProblems(makeSite({ redirectHosts: /shop\.example\.dk/ }))).toEqual([]);
+    expect(siteProblems(makeSite({ redirectHosts: "shop.example.dk" as any }))[0]).toContain("redirectHosts");
+    // The whole host name, https only; a g or y flag does not make test() skip matches.
+    const sticky = makeSite({ redirectHosts: /shop\.example\.dk|www\.shop\.example\.se/gy });
+    for (let i = 0; i < 2; i++) expect(isRedirectHost(sticky, new URL("https://shop.example.dk/x"))).toBe(true);
+    for (const url of ["http://shop.example.dk/x", "https://shop.example.dk.elsewhere.test/x", "https://www.shop.example.dk/x", "https://shop.example.se/x"]) {
+      expect(isRedirectHost(sticky, new URL(url)), url).toBe(false);
     }
   });
 
