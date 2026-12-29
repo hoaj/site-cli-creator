@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { chromeCandidates, chromeLaunchOptions, findChrome } from "../src/runtime/chrome";
 import { binaryFindings, doctor, generatedJsonPath, readGenerated, type Exec } from "../src/runtime/doctor";
@@ -101,19 +101,58 @@ describe("doctor", () => {
     expect(out.chrome).toStartWith("not found (looked at /opt/google/chrome/chrome)");
   });
 
-  test("an older build's ~/.<plugin>-<plugin>/ beside ~/.<plugin>/ is named as left alone (#44)", async () => {
+  test("a legacy state dir run() does not move is named as left alone (#44, #243)", async () => {
     const site = makeSite({ plugin: "acme", skill: "acme" });
     const opts = { env: {}, exec: fakeExec({}), home: home.dir };
-    expect(await doctor(site, opts)).toMatchObject({ stateDir: join(home.dir, ".acme"), session: "none" });
+    const newDir = join(home.dir, ".site-cli-creator", "clis", "acme");
+    const current = join(home.dir, ".acme");
+    const pre021 = join(home.dir, ".acme-acme");
+    expect(await doctor(site, opts)).toMatchObject({ stateDir: newDir, session: "none" });
     expect((await doctor(site, opts)).oldStateDir).toBeUndefined();
-    mkdirSync(join(home.dir, ".acme-acme"));
-    expect((await doctor(site, opts)).oldStateDir).toBeUndefined(); // only the old one: run() moves it
-    saveSession(join(home.dir, ".acme"), { headers: {}, ids: {}, savedAt: "2026-10-01T00:00:00.000Z" });
+    saveSession(current, { headers: {}, ids: {} });
+    expect((await doctor(site, opts)).oldStateDir).toBeUndefined(); // only the one run() moves
+    // Another program's ~/.acme (no session.json or profile/): run() leaves it, so doctor names it.
+    const other = makeSite({ plugin: "other", skill: "other" });
+    mkdirSync(join(home.dir, ".other"));
+    expect((await doctor(other, opts)).oldStateDir).toStartWith(`${join(home.dir, ".other")}: left alone and not used`);
+    // Both legacy dirs: run() moves ~/.acme, and doctor names the pre-0.2.1 one.
+    saveSession(pre021, { headers: {}, ids: {} });
+    expect((await doctor(site, opts)).oldStateDir).toStartWith(`${pre021}: left alone and not used`);
+    // The new dir exists: both are left alone.
+    saveSession(newDir, { headers: {}, ids: {}, savedAt: "2026-10-01T00:00:00.000Z" });
     const both = await doctor(site, opts);
-    expect(both).toMatchObject({ stateDir: join(home.dir, ".acme"), session: "saved 2026-10-01T00:00:00.000Z" });
-    expect(both.oldStateDir).toStartWith(`${join(home.dir, ".acme-acme")}: left alone and not used`);
-    // A skill not named after its plugin has no older name.
-    expect((await doctor(makeSite({ plugin: "acme", skill: "shop" }), opts)).stateDir).toBe(join(home.dir, ".acme-shop"));
+    expect(both).toMatchObject({ stateDir: newDir, session: "saved 2026-10-01T00:00:00.000Z" });
+    expect(both.oldStateDir).toStartWith(`${current}, ${pre021}: left alone and not used`);
+    expect(both.oldStateDir).toContain(`${newDir} is used`);
+    // SITE_CLI_HOME: no legacy dir is looked at.
+    expect((await doctor(site, { ...opts, env: { SITE_CLI_HOME: join(home.dir, "x") } })).oldStateDir).toBeUndefined();
+    expect((await doctor(makeSite({ plugin: "acme", skill: "shop" }), opts)).stateDir).toBe(join(home.dir, ".site-cli-creator", "clis", "acme-shop"));
+  });
+
+  test("a legacy state dir whose move failed is the one in use, and doctor names it (#243)", async () => {
+    const site = makeSite({ plugin: "acme", skill: "acme" });
+    const newDir = join(home.dir, ".site-cli-creator", "clis", "acme");
+    const current = join(home.dir, ".acme");
+    saveSession(current, { headers: {}, ids: {}, savedAt: "2026-10-01T00:00:00.000Z" });
+    // run() tries the move before doctor runs: a legacy dir still there is one that could not move.
+    const out = await doctor(site, { env: {}, exec: fakeExec({}), home: home.dir });
+    expect(out).toMatchObject({ stateDir: current, session: "saved 2026-10-01T00:00:00.000Z" });
+    expect(out.stateDirNotMoved).toBe(`${current} could not be moved to ${newDir} (the note on stderr says why): it is used where it is, and every run tries the move again`);
+    expect(out.oldStateDir).toBeUndefined();
+  });
+
+  test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("an unreadable legacy dir never stops doctor: it is named as left alone (#243)", async () => {
+    const other = join(home.dir, ".acme");
+    mkdirSync(other);
+    chmodSync(other, 0o000);
+    try {
+      const out = await doctor(makeSite({ plugin: "acme", skill: "acme" }), { env: {}, exec: fakeExec({}), home: home.dir });
+      expect(out.stateDir).toBe(join(home.dir, ".site-cli-creator", "clis", "acme"));
+      expect(out.oldStateDir).toStartWith(`${other}: left alone and not used`);
+      expect(out.stateDirNotMoved).toBeUndefined();
+    } finally {
+      chmodSync(other, 0o700);
+    }
   });
 
   test("no repo access names the owner", async () => {

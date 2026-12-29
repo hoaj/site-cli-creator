@@ -31,10 +31,10 @@ describe("manifests", () => {
   const paths = [".claude-plugin/plugin.json", ".cursor-plugin/plugin.json", ".github/plugin/plugin.json"];
   const manifests = paths.map((p) => JSON.parse(read(join(PLUGIN, p))));
 
-  test("version 0.36.0, both skills exist", () => {
+  test("version 0.37.0, both skills exist", () => {
     manifests.forEach((m) => {
       expect(m.name).toBe("site-cli-creator");
-      expect(m.version).toBe("0.36.0");
+      expect(m.version).toBe("0.37.0");
       expect(m.skills).toEqual(["./skills/site-cli-creator", "./skills/site-cli-creator-feedback"]);
       for (const s of m.skills) expect(existsSync(join(PLUGIN, s, "SKILL.md"))).toBe(true);
     });
@@ -399,11 +399,11 @@ describe("SPEC behaviours in the skills", () => {
     for (const marker of ["//#@login", "//#@none", "//#@end"]) expect(step4).toContain(marker);
   });
 
-  test("where a dev run keeps its state, and SITE_CLI_HOME for a throwaway build, is said where agents run the CLI from source (#239)", () => {
+  test("where a dev run keeps its state, and SITE_CLI_HOME for a throwaway build, is said where agents run the CLI from source (#239, #243)", () => {
     const rule = read(join(GEN, "SKILL.md")).split("\n").find((l) => l.includes("Run the CLI from source while developing")) ?? "";
     const step4 = read(join(GEN, "reference/add-skill.md")).split("## 4. Fill in `site.ts`")[1]?.split("\n## ")[0] ?? "";
     for (const doc of [rule, step4]) {
-      expect(doc).toContain("~/.<plugin>/");
+      expect(doc).toContain("~/.site-cli-creator/clis/<plugin>/");
       expect(doc).toContain("SITE_CLI_HOME");
       // An agent's shell often starts fresh for every command, so an `export` never reaches the next run.
       expect(doc).not.toContain("export SITE_CLI_HOME");

@@ -57,7 +57,7 @@ The guide covers the host's steps, in order, from the project to the first check
 
 Skills whose Tasks need a sign-in only; the others skip this. Which `session.json` to upload depends on the skill's `cli/src/site.ts`:
 
-- **No `login.refresh`:** on the Owner's computer run `bin/<skill> login`, then upload the `session.json` from the CLI skill's state dir (`~/.__PLUGIN__/` when the skill is named `__PLUGIN__`, else `~/.__PLUGIN__-<skill>/`).
+- **No `login.refresh`:** on the Owner's computer run `bin/<skill> login`, then upload the `session.json` from the CLI skill's state dir (`~/.site-cli-creator/clis/__PLUGIN__/` when the skill is named `__PLUGIN__`, else `~/.site-cli-creator/clis/__PLUGIN__-<skill>/`).
 - **With `login.refresh`:** the server needs a sign-in of its own. A refresh token usually works once, so a copy the computer also holds is spent by whichever renews first. Run `SITE_CLI_HOME="$(mktemp -d)" bin/<skill> login`: Chrome opens on a fresh profile, the Owner signs in, and the output's `stateDir` names a throwaway dir. Upload `<stateDir>/session.json`, then delete that dir (`rm -rf <stateDir>`). The computer's own sign-in is untouched.
 
 Upload it on `https://<domain>/setup` with the Owner password. The page answers one of:

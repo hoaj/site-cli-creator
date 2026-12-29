@@ -1,8 +1,9 @@
 // Routing, flag parsing, envelopes, dry runs and --account, through main's run().
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { z } from "zod";
+import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { isEntry, parseFlags, run, splitGlobals } from "../src/main";
 import { defineCommand } from "../src/runtime/command";
 import { EXIT, Failure, NeverConflict, ProfileUnavailable } from "../src/runtime/envelope";
@@ -586,5 +587,58 @@ describe("isEntry", () => {
 
   test("is false for main.ts when a test file is the entry", () => {
     expect(isEntry(join(import.meta.dir, "..", "src", "main.ts"))).toBe(false);
+  });
+});
+
+// run() can't be pointed at another home (homedir() ignores a changed HOME), so these run the fixture CLI with one.
+describe.skipIf(process.platform === "win32" || process.getuid?.() === 0)("moving an older build's state dir, as a process (#243)", () => {
+  const server = Bun.serve({
+    port: 0,
+    fetch: async (req) => happySite({ method: req.method, url: req.url, headers: {}, body: req.method === "POST" ? await req.json() : undefined }),
+  });
+  afterAll(() => server.stop(true));
+  async function cli(...argv: string[]) {
+    const { SITE_CLI_HOME: _, ...env } = process.env;
+    const proc = Bun.spawn([process.execPath, join(import.meta.dir, "fixtures", "cli.ts"), ...argv], {
+      env: { ...env, HOME: home.dir, USERPROFILE: home.dir, SITE_CLI_TEST: "1", SITE_CLI_ORIGIN: server.url.origin, SITE_CLI_NONINTERACTIVE: "1" },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+    return { out: JSON.parse(stdout), stderr, code };
+  }
+  const legacy = () => join(home.dir, ".acme-shop");
+  const newDir = () => join(home.dir, ".site-cli-creator", "clis", "acme-shop");
+
+  test("an unreadable ~/.<plugin>-<skill>/ (another program's) never stops a command", async () => {
+    mkdirSync(legacy());
+    chmodSync(legacy(), 0o000);
+    try {
+      const r = await cli("version");
+      expect(r.code, r.stderr).toBe(0);
+      expect(r.out).toEqual({ plugin: "acme", skill: "shop", version: "1.2.3" });
+    } finally {
+      chmodSync(legacy(), 0o700);
+    }
+  });
+
+  test("a move that fails keeps the old dir for that run, so the user stays signed in, and the next run moves it", async () => {
+    saveSession(legacy(), { headers: {}, ids: { customerId: "C-1" } });
+    const clis = dirname(newDir());
+    mkdirSync(clis, { recursive: true });
+    chmodSync(clis, 0o500); // the rename into it fails (EACCES)
+    try {
+      const failed = await cli("products", "show");
+      expect(failed.code, failed.stderr).toBe(0);
+      expect(failed.stderr).toContain(`could not move the state dir ${legacy()} to ${newDir()} (EACCES); this run keeps using ${legacy()}, and the next run tries the move again`);
+      expect(existsSync(newDir())).toBe(false);
+    } finally {
+      chmodSync(clis, 0o700);
+    }
+    const moved = await cli("products", "show");
+    expect(moved.code, moved.stderr).toBe(0);
+    expect(moved.stderr).toContain(`moved the state dir ${legacy()} to ${newDir()}`);
+    expect(existsSync(legacy())).toBe(false);
+    expect(loadSession(newDir())?.ids).toEqual({ customerId: "C-1" });
   });
 });

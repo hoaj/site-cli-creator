@@ -177,7 +177,7 @@ The fix doesn't start by itself. If you want that, [hvaskerder](https://github.c
 ## Privacy and safety
 
 - **Recordings leave out the values.** They keep the names and types of fields, not what the fields contain. The addresses of the calls are kept too, with ids removed. A name can still slip through in an address, so your agent should read the addresses before anything is pushed.
-- **Your login stays on your computer,** in folders only your user can read, unless you choose to run the plugin on a server or store a login for the daily check. The folder is `~/.<plugin>/`, or `~/.<plugin>-<skill>/` for a further site in the same plugin. If you make plugins, the Chrome used for recording also stays signed in, in `~/.site-cli-creator/profile/`.
+- **Your login stays on your computer,** in folders only your user can read, unless you choose to run the plugin on a server or store a login for the daily check. The folder is `~/.site-cli-creator/clis/<plugin>/`, or `~/.site-cli-creator/clis/<plugin>-<skill>/` for a further site in the same plugin. If you make plugins, the Chrome used for recording also stays signed in, in `~/.site-cli-creator/profile/`.
 - **Commands that change something show a preview first.** They only go through when run with `--confirm`, which your agent should do only after you say yes.
 - **Issues hold no data either,** only field names and types.
 - **A public repo shows how the site's internal calls look.** Make the repo private if you don't want that; the people you share it with then need the GitHub CLI, logged in.

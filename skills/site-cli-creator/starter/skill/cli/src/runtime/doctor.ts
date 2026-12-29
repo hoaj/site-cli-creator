@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { findChrome, installHint } from "./chrome";
 import { osName } from "./envelope";
-import { legacyStateDir, loadSession, stateDir } from "./session";
+import { loadSession, newStateDir, stateDir, stateDirMove } from "./session";
 import type { Env, Site } from "./site";
 
 export type Exec = (cmd: string[]) => Promise<{ code: number; stdout: string }>;
@@ -93,10 +93,12 @@ export async function doctor(site: Site, options: DoctorOptions = {}) {
   const execPath = options.execPath ?? process.execPath;
   const exists = options.exists ?? existsSync;
   const dir = stateDir(site, env, options.home);
-  // An older build's ~/.<plugin>-<plugin>/ still there beside ~/.<plugin>/: run() moves it only
-  // when the new dir doesn't exist, so it is never merged or deleted (SPEC §7).
-  const legacy = legacyStateDir(site, env, options.home);
-  const oldStateDir = legacy && exists(legacy) && exists(dir) ? { oldStateDir: `${legacy}: left alone and not used (an older build's state dir); ${dir} is used` } : {};
+  // An older build's ~/.<plugin>/, ~/.<plugin>-<skill>/ or ~/.<plugin>-<plugin>/ that run() does not
+  // move: a second one, one without any of STATE_FILES, an unreadable one, a symlink, or one beside the new dir.
+  // It is never merged or deleted (SPEC §7). `from`: the one run() tried to move before doctor ran, and could not.
+  const { from, leftAlone } = stateDirMove(site, env, options.home);
+  const oldStateDir = leftAlone.length ? { oldStateDir: `${leftAlone.join(", ")}: left alone and not used (where an older build kept its state, unless another program owns a folder of that name); ${dir} is used` } : {};
+  const notMoved = from ? { stateDirNotMoved: `${from} could not be moved to ${newStateDir(site, env, options.home)} (the note on stderr says why): it is used where it is, and every run tries the move again` } : {};
   const generated = readGenerated(options.generatedJson ?? generatedJsonPath(!!options.compiled, execPath), site, exists);
 
   const saved = loadSession(dir);
@@ -133,6 +135,7 @@ export async function doctor(site: Site, options: DoctorOptions = {}) {
     auth: site.auth,
     transport: site.transport ?? "fetch",
     stateDir: dir,
+    ...notMoved,
     ...oldStateDir,
     session: saved ? `saved ${saved.savedAt}` : "none",
     chrome,
