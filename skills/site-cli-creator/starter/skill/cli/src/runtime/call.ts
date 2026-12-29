@@ -339,6 +339,9 @@ export class Client {
    * when the code caught that refusal (a fallback must never hide what the user has to do). So does
    * a write not sent again while it ran, when it returns: it ends with what refuseResend threw (#194, #200),
    * at once, or with `kept` (a site hook) only when the caller has saved what the hook returned (`endIfNotResent`).
+   * A site hook that ends with a transport error of its own request (refused, reset, timed out: `unanswered`) ends as
+   * network, as an Operation's request does after its retries, never as a bug in the hook (#242); its ctx.fetch still
+   * throws what fetch throws, for a hook that catches it.
    */
   async withRefusals<T>(run: () => Promise<T>, kept = false): Promise<T> {
     const before = this.refusals.count;
@@ -347,7 +350,8 @@ export class Client {
     try {
       out = await run();
     } catch (e) {
-      throw this.refusals.count > before ? this.refusals.last! : e;
+      if (this.refusals.count > before) throw this.refusals.last!;
+      throw kept && unanswered(e) ? new Failure("network", `${this.origin} isn't responding (connection failed: ${transportName(e)}).`) : e;
     }
     if (this.refusals.count > before) throw this.refusals.last!;
     if (!kept) this.endIfNotResent(notResent);
@@ -1012,7 +1016,7 @@ export class Client {
         res = await this.fetchFollowing(req);
       } catch (e) {
         if (e instanceof Failure || e instanceof NeverSent) throw e; // no Chrome to send from (transport "browser"), or site.never
-        transport = (e as { code?: string })?.code || (e as Error)?.name || "error";
+        transport = transportName(e);
       }
       if (res?.end?.kind === "blocked") return res; // a bot wall answers the same way again: call() reports it
       const serverError = res && op.graphql !== undefined ? gqlServerError(res.body) : undefined;
@@ -1170,6 +1174,25 @@ const NEVER_SENT = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "EHOSTUNRE
 function neverSent(e: unknown): boolean {
   const code = (e as { code?: unknown })?.code ?? (e as { cause?: { code?: unknown } })?.cause?.code;
   return typeof code === "string" && NEVER_SENT.has(code);
+}
+
+/** What a network failure names a transport error by: its code (ECONNRESET, browser-tab), else its name (TimeoutError, whose DOMException code is a number). */
+export function transportName(e: unknown): string {
+  const code = (e as { code?: unknown })?.code;
+  return (typeof code === "string" && code) || (e as Error)?.name || "error";
+}
+
+/** Codes of a connection that broke or never opened (Bun's fetch, Node's: ECONNRESET, ENOTFOUND), and transport "browser"'s. */
+const UNANSWERED = /^((?!ERR_)E[A-Z_]+|ConnectionRefused|ConnectionClosed|FailedToOpenSocket|browser-.+)$/;
+
+/**
+ * A request that got no answer: a connection error, or its signal timed out (TimeoutError). Not a programming error with
+ * a code (ERR_INVALID_URL), a file the hook cannot read (ENOENT: a system error names its syscall, fetch's never does),
+ * fetch's TypeError for a redirect loop, nor a hook's own AbortError.
+ */
+function unanswered(e: unknown): boolean {
+  const { code, syscall } = (e ?? {}) as { code?: unknown; syscall?: unknown };
+  return (typeof code === "string" && UNANSWERED.test(code) && syscall === undefined) || (e as Error)?.name === "TimeoutError";
 }
 
 /** Ids in key order, so two sessions' ids compare equal whatever order postLogin returned them in. */

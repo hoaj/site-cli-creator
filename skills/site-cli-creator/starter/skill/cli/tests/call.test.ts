@@ -1,6 +1,8 @@
 // The classification table (SPEC §10), row by row, against a fake fetch.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { once } from "node:events";
 import { existsSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { createServer, type AddressInfo, type Socket } from "node:net";
 import { join } from "node:path";
 import { z } from "zod";
 import { blockSignal, buildRequest, Client, type Deps } from "../src/runtime/call";
@@ -8,6 +10,7 @@ import { ContractError, DryRun, errorEnvelope, Failure } from "../src/runtime/en
 import { defineOperation } from "../src/runtime/operation";
 import { loadSession, saveSession } from "../src/runtime/session";
 import { SIGN_IN_WALL } from "../src/runtime/site";
+import { defaultDeps } from "../src/runtime/task";
 import { client, failure, fakeFetch, getCustomer, getOrder, html, json, listProducts, loginSite, makeDeps, makeSite, ORIGIN, renameOrder, tempHome } from "./helpers";
 
 let home: ReturnType<typeof tempHome>;
@@ -185,6 +188,54 @@ describe("network", () => {
     const tooMany = fakeFetch(() => json({}, 429));
     await failure(client(makeSite(), makeDeps(tooMany.fetch, home.dir).deps, true).call(renameOrder, { orderId: "1", name: "x" }));
     expect(tooMany.calls).toHaveLength(3);
+  });
+
+  test("a site that accepts the connection and never answers: plain fetch gives up on each attempt, then network (#242)", async () => {
+    const sockets = new Set<Socket>();
+    const server = createServer((socket) => void sockets.add(socket)).listen(0, "127.0.0.1");
+    await once(server, "listening");
+    try {
+      const site = makeSite({ origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}` });
+      // No fake fetch: defaultDeps' own plain fetch, its timeout cut to 200 ms.
+      const own: Partial<Deps> = { env: { SITE_CLI_HOME: home.dir }, sleep: async () => {}, retryDelays: [0, 0], note: () => {} };
+      const started = Date.now();
+      const f = await failure(new Client(site, defaultDeps({ site, operations: [getCustomer], commands: [], deps: own }, 200)).call(getCustomer, { customerId: "C-1" }));
+      expect(f.kind).toBe("network");
+      expect(f.fingerprint).toBeUndefined();
+      expect(f.message).toContain("connection failed: TimeoutError");
+      expect(sockets.size).toBe(3); // each read attempt was sent and timed out
+      expect(Date.now() - started).toBeLessThan(3_000);
+    } finally {
+      for (const socket of sockets) socket.destroy();
+      server.close();
+    }
+  });
+
+  test("a hook's request that timed out is network, never a bug Fingerprint (#242)", async () => {
+    const thrown = [
+      [new DOMException("The operation timed out.", "TimeoutError"), "TimeoutError"], // what Bun's fetch throws when its signal times out
+      [Object.assign(new TypeError("The socket connection was closed unexpectedly"), { code: "ECONNRESET" }), "ECONNRESET"],
+    ] as const;
+    for (const [error, name] of thrown) {
+      const { fetch } = fakeFetch(() => {
+        throw error;
+      });
+      const site = makeSite({ bootstrap: async (ctx) => (await ctx.fetch(`${ctx.origin}/`), { headers: {} }) });
+      const f = await failure(client(site, makeDeps(fetch, home.dir).deps).call(getCustomer, { customerId: "C-1" }));
+      expect(f.kind).toBe("network");
+      expect(f.fingerprint).toBeUndefined();
+      expect(f.message).toContain(`connection failed: ${name}`);
+    }
+    // A hook's own programming error stays the bug it is, even with a code.
+    const { fetch } = fakeFetch(() => json({}));
+    const broken = makeSite({ bootstrap: async () => (new URL("::not a url"), { headers: {} }) });
+    const bug = await client(broken, makeDeps(fetch, home.dir).deps).call(getCustomer, { customerId: "C-1" }).catch((e) => e);
+    expect(bug).toBeInstanceOf(TypeError);
+    // So does a file the hook cannot read: an E-code, but the system's (it names its syscall), not the request's.
+    const reads = makeSite({ bootstrap: async () => (readFileSync(join(home.dir, "missing.json")), { headers: {} }) });
+    const fsBug = await client(reads, makeDeps(fetch, home.dir).deps).call(getCustomer, { customerId: "C-1" }).catch((e) => e);
+    expect(fsBug).not.toBeInstanceOf(Failure);
+    expect(fsBug.code).toBe("ENOENT");
   });
 });
 

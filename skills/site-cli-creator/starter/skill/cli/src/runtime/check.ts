@@ -69,6 +69,13 @@ export function withChain(ops: Operation[], name: string): Operation[] {
 /** A failure after which check sends nothing more: signed out for good, or a bot wall (never sent more, SPEC §10). */
 const halts = (f: Failure | undefined) => f?.kind === "session" || f?.details.blocked !== undefined;
 
+/**
+ * After a network failure, check reads on (a later Drift must still be reported) only while it has run less than this:
+ * a read on a site that never answers costs up to 92 s (task.ts's REQUEST_TIMEOUT_MS; 182 s under transport "browser"),
+ * so one begun before 60 s ends inside the 300 s the daily drift check gives check, however many reads the skill has (#242).
+ */
+const NETWORK_GRACE_MS = 60_000;
+
 type Chain = {
   /** What each read Operation answered, and those that gave no answer. */
   results: Map<string, unknown>;
@@ -111,6 +118,7 @@ export async function check(client: Client, operations: Operation[], options: Ch
   let refused: NeverSent | undefined;
   /** A hook (bootstrap, postLogin) made a request site.never refused: no Operation can be reached, nothing is blamed on one. */
   let hookRefused = false;
+  const started = Date.now();
 
   for (const op of selected) {
     if (hookRefused) {
@@ -132,6 +140,10 @@ export async function check(client: Client, operations: Operation[], options: Ch
       chain.unavailable.add(op.name);
       row(op, "skipped", reason);
     };
+    if (stopped?.kind === "network" && Date.now() - started >= NETWORK_GRACE_MS) {
+      skip("network"); // the site is not answering, and time is running out
+      continue;
+    }
     try {
       const chained = await chainVariables(client, op, chain);
       if ("missing" in chained) {

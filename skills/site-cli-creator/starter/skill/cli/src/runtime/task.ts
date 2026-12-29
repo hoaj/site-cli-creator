@@ -14,7 +14,7 @@ import type { Operation } from "./operation";
 import { assertOutputSchema, checkOutput } from "./output";
 import type { RemoteConfig } from "./remote-config";
 import type { Session } from "./session";
-import type { Site } from "./site";
+import type { Fetch, Site } from "./site";
 import { browserTransport } from "./transport";
 
 export type App = {
@@ -33,12 +33,28 @@ export type App = {
  */
 export type RunResult = { output: unknown; code: number; serve?: "mcp" | "mcp-http"; remote?: RemoteConfig };
 
-export function defaultDeps(app: App): Deps {
+/**
+ * How long one plain-fetch request may go unanswered (headers and body) before it fails as a transport error, which
+ * send retries and then reports as network (#242). The daily drift check gives `check` 300 s (starter/plugin's
+ * drift-check.ts); a read is sent up to 3 times with retryDelays of 0.5 s and 1.5 s between, so a site that never
+ * answers costs one Operation 3 × 30 s + 2 s = 92 s, under a third of the limit, with room for a bootstrap request;
+ * check.ts's NETWORK_GRACE_MS keeps a skill with many reads inside it too.
+ */
+export const REQUEST_TIMEOUT_MS = 30_000;
+
+/** `requestTimeoutMs`: tests cut it short. */
+export function defaultDeps(app: App, requestTimeoutMs = REQUEST_TIMEOUT_MS): Deps {
   const env = app.deps?.env ?? process.env;
   // transport "browser": requests leave from a Chrome tab on the site; release() closes that Chrome.
   const tab = app.site.transport === "browser" && !app.deps?.fetch ? browserTransport(app.site, { env, note: app.deps?.note ?? note }) : undefined;
+  // Every plain-fetch request (the Operations', every hook's ctx.fetch, renew's, selftest's) is bounded, keeping its own signal.
+  const bounded: Fetch = (input, init) => {
+    const own = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+    const timeout = AbortSignal.timeout(requestTimeoutMs);
+    return fetch(input, { ...init, signal: own ? AbortSignal.any([own, timeout]) : timeout });
+  };
   // Plain fetch sends the user's Chrome's user-agent and an accept-language unless the request names its own (#111).
-  const browserLike = withBrowserHeaders((input, init) => fetch(input, init), defaultSources(env));
+  const browserLike = withBrowserHeaders(bounded, defaultSources(env));
   return {
     fetch: tab?.fetch ?? browserLike,
     // login.refresh.renew: never through transport "browser"'s Chrome; a test's fake fetch when it gave one.
