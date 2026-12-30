@@ -266,6 +266,7 @@ One file per Task: `cli/src/commands/<noun>-<verb>.ts`, `export default defineCo
 - `run(args, { call, session, account, note })` returns exactly the card's `output`: rename and reshape freely, and the CLI prints it as JSON. `session.ids` holds the chain-root ids, `account` the selected account, `note()` writes progress to stderr.
 - Call writes with `call` like reads. Without `--confirm`, `call` stops at the first write and the CLI prints the dry run, so build the write's full variables before calling it.
 - **A value the user supplies that names something on the site** (an id, a number): check it against the list Operation before calling the lookup, and end with `inputFailure` when it is not there. A 404 on a known REST path is Drift (exit 3, "stop and file it"); a typo must be exit 2 instead.
+- **Filter flags:** an API can ignore one filter when another is given (an area beside a zip code) and still answer 200 with the same shape, so neither the Contract nor `check` sees it. Test each pair the command allows ([add-task.md](add-task.md#5-generate)), and refuse a pair the API ignores with `inputFailure`, said in the flags' `.describe()`.
 
 ```ts
 import { z } from "zod";

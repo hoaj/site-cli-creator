@@ -382,6 +382,13 @@ describe("SPEC behaviours in the skills", () => {
     expect(() => assertOutputSchema({ name: "filter list", output: z.object({ filters: z.array(filter) }) })).not.toThrow();
   });
 
+  test("add-task step 5 compares totals per filter flag and per pair, and contracts.md's Commands warns an API can ignore a filter beside another (#297)", () => {
+    const generate = read(join(GEN, "reference/add-task.md")).split("## 5. Generate")[1]!.split("## 6.")[0]!;
+    for (const s of ["once per pair of flags", "inputFailure", "never the values", "narrow differently"]) expect(generate).toContain(s);
+    const commands = read(join(GEN, "reference/contracts.md")).split("## Commands")[1]!.split("## site.ts")[0]!;
+    expect(commands).toContain("ignore one filter when another");
+  });
+
   test("contracts.md and call.ts say when a write that got a sign-in page is told to run again (#152)", () => {
     const hosts = read(join(GEN, "reference/contracts.md")).split("\n").find((l) => l.startsWith("- `startUrl`:")) ?? "";
     for (const s of ["(in remote mode, the Owner's new Session)", "no `refresh`, or the renewal does not succeed", "the headless refresh from the profile, never a Chrome window", "already signed in, or neither succeeds", "`next` names `login`"]) expect(hosts).toContain(s);
