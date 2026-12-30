@@ -1,12 +1,14 @@
 // The Capture's bookkeeping, separate from the browser so it can be tested
 // with plain objects. Input is one request (and maybe its response); output
 // is shapes only. Values never leave this module: bodies are reduced to
-// shapes, paths are redacted, header values survive only on the allowlist.
+// shapes, paths are redacted, header values survive only on the allowlist
+// and for the headers that name the frontend app (isClientHeader).
 // Values are held in memory only, to recognise them when they reappear in a
 // URL path (a username, a search term), and are never written anywhere.
 
 import { decodeJwt, onSiteDomain, siteDomain } from "../../starter/skill/cli/src/runtime/site";
 import { bodyShape, type BodyShape } from "./body-shape";
+import { isClientHeader } from "./capture-hints";
 import { graphqlFromBody, graphqlFromSearch, isGraphqlPath, type GraphqlCall } from "./graphql";
 import { embeddedHtml, looksLikeHtml, outlineHasData } from "./html-outline";
 import { LinkedSlugs, PageData } from "./linked-slugs";
@@ -83,13 +85,19 @@ type Sent = {
 
 const noOutcome = () => ({ responses: [], seen: 0, aborted: 0 });
 
-function headerShape(headers: Record<string, string>, skip: (name: string) => boolean = () => false): Record<string, string | null> {
+/**
+ * Header names, with values only for the allowlist and, in a request (`request`), for the client-identification
+ * headers (#250): they name the frontend app and its version, never the user, and a site that wants them needs their
+ * values in site.ts `headers`. One whose value the Capture saw elsewhere is still redacted, in operations().
+ */
+function headerShape(headers: Record<string, string>, skip: (name: string) => boolean = () => false, request = false): Record<string, string | null> {
   const lower = new Map(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v]));
   const out: Record<string, string | null> = {};
   for (const name of [...lower.keys()].sort()) {
     if (name.startsWith(":") || skip(name)) continue;
     const value = lower.get(name) as string;
-    if (!HEADER_VALUE_ALLOWLIST.has(name)) out[name] = null;
+    if (request && isClientHeader(name)) out[name] = value;
+    else if (!HEADER_VALUE_ALLOWLIST.has(name)) out[name] = null;
     else out[name] = name === "content-type" ? (mediaType(value) ?? null) : value;
   }
   return out;
@@ -294,7 +302,7 @@ export class CaptureRecorder {
     const host = url.hostname;
     const path = redactPath(url.pathname);
     const contentType = header(req.headers, "content-type");
-    const headers = headerShape(req.headers);
+    const headers = headerShape(req.headers, undefined, true);
     const claims = bearerClaims(header(req.headers, "authorization"));
     for (const v of url.searchParams.values()) this.remember(v);
 
@@ -552,7 +560,7 @@ export class CaptureRecorder {
     for (const call of planned.calls) {
       const shape: OperationShape = structuredClone(call.shape);
       if (outcome.headers) {
-        shape.request.headers = headerShape(outcome.headers);
+        shape.request.headers = headerShape(outcome.headers, undefined, true);
         if (claims) shape.request.bearerClaims = claims;
       }
       shape.seen = 1;
@@ -624,6 +632,11 @@ export class CaptureRecorder {
       if (/[A-Z]/.test(decoded) && this.valueWords.has(decoded)) return ":id";
       return seg;
     });
+  }
+
+  /** Whether the Capture sent or received `text` as a value (a body's string, a query or form value, variables). */
+  private isValue(text: string): boolean {
+    return this.values.has(text.trim());
   }
 
   /** Whether a path segment (decoded) is the slug of a page in a list the Capture saw. */
@@ -706,6 +719,9 @@ export class CaptureRecorder {
       let k = key;
       let s = shape;
       if (shape.pages) s = { ...s, pages: [...new Set(shape.pages.map((p) => this.redactValues(p, true)))] };
+      // A client-identification header whose value the Capture also saw in a body, a query or variables is a value, not the app's name.
+      const seen = Object.entries(s.request.headers).filter(([name, value]) => value !== null && isClientHeader(name) && this.isValue(value));
+      if (seen.length) s = { ...s, request: { ...s.request, headers: { ...s.request.headers, ...Object.fromEntries(seen.map(([name]) => [name, null])) } } };
       if (shape.kind === "rest") {
         const path = this.restPath(shape);
         if (path !== shape.path) {

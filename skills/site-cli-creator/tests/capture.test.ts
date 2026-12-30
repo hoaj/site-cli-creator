@@ -794,14 +794,17 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
     expect(r.out.hints.join(" ")).toContain("--allow-read");
   }, 120_000);
 
-  test("#250: client-identification headers the frontend sent get a hint naming those site.ts headers does not send yet, and no value", async () => {
+  test("#250: client-identification headers the frontend sent get a hint naming those site.ts headers does not send yet; their values are in the shape file only", async () => {
     const skill = join(work, "client-headers-skill");
     const hint = (r: { out: any }) => (r.out.hints ?? []).filter((h: string) => h.includes("client-identification"));
     const r = await capture(skill, ["--script", join(work, "loaded.ts")], "/client-headers");
     expect(r.code, r.stderr).toBe(0);
     expect(hint(r)).toHaveLength(1);
     expect(hint(r)[0]).toContain("(apollographql-client-name, apollographql-client-version)");
-    expect(r.everything).not.toContain("shop-web");
+    // They name the app, not the user (cold read 1): the shape file keeps them for site.ts headers.
+    expect(JSON.stringify(r.out)).not.toContain("shop-web");
+    const shape = JSON.parse(readFileSync(join(r.dir, "getCustomer.shape.json"), "utf8"));
+    expect(shape.request.headers).toMatchObject({ "apollographql-client-name": "shop-web", "apollographql-client-version": "4.2.0" });
     mkdirSync(join(skill, "cli", "src"), { recursive: true });
     writeFileSync(join(skill, "cli", "src", "site.ts"), `export default { headers: { "apollographql-client-name": "shop-web" } };\n`);
     const again = await capture(skill, ["--script", join(work, "loaded.ts")], "/client-headers");

@@ -1439,3 +1439,37 @@ describe("a value in the start URL or in a Next.js route (#251)", () => {
     expect(captured("/", [[`/_next/data/${BUILD}/kalender/bogaften-i-kaelderen.json`, "{}"]]).hint).toContain("bogaften-i-kaelderen");
   });
 });
+
+describe("persisted queries and client headers, cold read 1 (#249, #250)", () => {
+  const origin = "https://www.shop.example";
+  const facts = { origin, write: false, loginHosts: [], signInHosts: [], suspects: [], blockedElsewhere: [], blockedRequests: [], blockedRedirects: [], sockets: [], explore: false };
+  // A planted SHA-256 (hex) of a made-up query: the frontend's build artefact, not the user's data.
+  const HASH = "9f2c4e1a7b3d5f60817a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f70";
+  const persisted = (operationName: string, variables: unknown = {}) =>
+    req({ url: `${origin}/graphql`, method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${SECRETS.token}` }, postData: json({ operationName, variables, extensions: { persistedQuery: { version: 1, sha256Hash: HASH } } }) });
+
+  test("(d) a persisted query's shape records its hash and version; client-identification header values are recorded unless the Capture saw the value elsewhere", () => {
+    const r = new CaptureRecorder({ origin, allowRead: ["getAccount"] });
+    const headers = {
+      "content-type": "application/json",
+      authorization: `Bearer ${SECRETS.token}`,
+      "apollographql-client-name": "shop-web",
+      "apollographql-client-version": "4.2.0",
+      // A value the user sent elsewhere (here: in the variables) is never written, whatever the header's name.
+      "x-shop-client": SECRETS.customerId,
+      "x-request-id": SECRETS.uuid,
+    };
+    const info = { ...persisted("getAccount", { customerId: SECRETS.customerId }), headers };
+    r.record(r.plan(info)!, { headers, response: { status: 200, headers: { "content-type": "application/json" }, body: json({ data: { getAccount: { name: SECRETS.name } } }) } });
+    const [op] = r.operations();
+    expect(op!.graphql).toMatchObject({ operationName: "getAccount", query: null, persisted: true, persistedQuery: { version: 1, sha256Hash: HASH } });
+    expect(op!.request.headers).toMatchObject({ "apollographql-client-name": "shop-web", "apollographql-client-version": "4.2.0", "x-shop-client": null, "x-request-id": null, authorization: null });
+    assertNoSecrets(JSON.stringify(op));
+    // Something that is no SHA-256 in hex is no hash to record.
+    expect(graphqlFromBody({ operationName: "p", extensions: { persistedQuery: { version: 1, sha256Hash: SECRETS.email } } })?.[0]).not.toHaveProperty("persistedQuery");
+    const hint = captureHints({ ...facts, operations: r.operations() }).filter((h) => h.includes("client-identification"));
+    expect(hint).toHaveLength(1);
+    expect(hint[0]).toContain("request.headers");
+    expect(hint[0]).not.toContain("shop-web");
+  });
+});
