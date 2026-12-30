@@ -94,6 +94,11 @@ export function namePathParams(path: string): { path: string; params: string[] }
   return { path: named, params };
 }
 
+/** The Contract's name: a GraphQL operationName, or a REST `METHOD /path` with the same renamed params as `rest.path`. */
+export function contractName(op: OperationShape): string {
+  return op.kind === "rest" ? `${op.method} ${namePathParams(op.path).path}` : op.operation;
+}
+
 function objectFields(shape: Shape | undefined): string[] {
   return shape?.type === "object" ? Object.keys(shape.fields) : [];
 }
@@ -269,7 +274,7 @@ export function draftOperation(
   op: OperationShape,
   opts: { name?: string; from?: string } = {},
 ): { name: string; source: string } {
-  const name = opts.name ?? op.operation;
+  const name = opts.name ?? contractName(op);
   const what = op.kind === "graphql" ? `GraphQL ${op.graphql?.operationType ?? "query"}` : `${op.method} ${op.path}`;
   const lines: string[] = [];
   lines.push(opts.from ? `// From ${opts.from} (${what}).` : `// From a Capture of ${what}.`);

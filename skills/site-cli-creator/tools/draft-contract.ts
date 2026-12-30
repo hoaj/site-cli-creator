@@ -10,7 +10,7 @@
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { parseFlags } from "./lib/args";
-import { draftOperation, operationFileName } from "./lib/draft";
+import { contractName, draftOperation, operationFileName } from "./lib/draft";
 import { EXPLORE, mergeOperation, type OperationShape } from "./lib/operation-shape";
 import { fail, runTool } from "./lib/output";
 import { parseJson } from "./lib/shape";
@@ -83,9 +83,10 @@ await runTool(async () => {
   const path = resolve(positionals[0] as string);
   let shape = readShape(path);
   if (values.name !== undefined && shape.kind === "rest") {
+    const name = contractName(shape);
     fail(
-      `--name is for GraphQL only: a REST Operation's name is "${shape.operation}" (the Fingerprint, check --op and needs.from use it). ` +
-        `Choose the file with --out instead, e.g. --out <skill>/cli/src/operations/${operationFileName(shape.operation)}.ts`,
+      `--name is for GraphQL only: a REST Operation's name is "${name}" (the Fingerprint, check --op and needs.from use it). ` +
+        `Choose the file with --out instead, e.g. --out <skill>/cli/src/operations/${operationFileName(name)}.ts`,
     );
   }
   const elsewhere = sameOperationElsewhere(path, shape);

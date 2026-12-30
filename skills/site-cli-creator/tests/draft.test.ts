@@ -131,7 +131,7 @@ describe("draftOperation", () => {
 
   test("REST: path params, query and body become variables", async () => {
     const { name, source } = draftOperation(restOp);
-    expect(name).toBe("PATCH /api/customers/:id/invoices/:id");
+    expect(name).toBe("PATCH /api/customers/:id/invoices/:id2");
     const op = await importDraft("patchInvoice.ts", source);
     expect(op.rest?.method).toBe("PATCH");
     expect(op.rest?.path).toBe("/api/customers/:id/invoices/:id2");
@@ -144,6 +144,19 @@ describe("draftOperation", () => {
     expect(op.effect).toBe("write");
     expect(op.response.safeParse({ invoice: { id: "I", total: 1, lines: [] } }).success).toBe(true);
     expect(source).toContain("trigger(page)");
+  });
+
+  test("REST: the name is the method + the path template, with the same renamed params (cold read)", async () => {
+    // A Next.js data route: the build id and the page's id are both `:id` in the Capture.
+    const [data] = capture(
+      ["AbC123xyz/en-US/987654", "AbC123xyz/en-US/123456"].map((p) => ({ req: { url: `${ORIGIN}/_next/data/${p}/events.json` }, body: { pageProps: { events: [{ id: "1" }] } } })),
+    ) as [OperationShape];
+    expect(data.operation).toBe("GET /_next/data/:id/en-US/:id/events.json");
+    const { name, source } = draftOperation(data);
+    const op = await importDraft("getEventsJson.ts", source);
+    expect(op.rest?.path).toBe("/_next/data/:id/en-US/:id2/events.json");
+    expect(name).toBe(`${op.rest?.method} ${op.rest?.path}`);
+    expect(op.name).toBe(name);
   });
 
   test("a drafted REST write passes check --writes against a page that sends exactly the captured body", async () => {
@@ -643,6 +656,12 @@ describe("draft-contract.ts", () => {
     expect(named.out.error.message).toContain("operations/getInvoice.ts");
     const printed = run(shapeFile);
     expect(printed.out).toMatchObject({ operation: "GET /api/invoices/:id", file: "src/operations/getInvoice.ts" });
+    // A repeated param: the refusal names the drafted name, with its renamed params (cold read).
+    const [lines] = capture([{ req: { url: `${ORIGIN}/api/invoices/1001/lines/2002` }, body: { id: "x" } }]);
+    const linesFile = join(dir, "GET-api-invoices-id-lines-id.shape.json");
+    writeFileSync(linesFile, JSON.stringify(lines));
+    expect(run(linesFile, "--name", "getLine").out.error.message).toContain('a REST Operation\'s name is "GET /api/invoices/:id/lines/:id2"');
+    expect(run(linesFile).out.operation).toBe("GET /api/invoices/:id/lines/:id2");
   }, 30_000);
 
   test("the same Operation in the skill's other Captures is merged in, so nullability shows", () => {
