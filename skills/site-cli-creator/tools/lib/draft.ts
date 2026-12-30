@@ -29,7 +29,7 @@ function singular(noun: string): string {
  * `GET /api/invoices` → `listInvoices`, `GET /api/invoices/:id` → `getInvoice`,
  * `POST /api/notes` → `createNote`, `PATCH /api/notes/:id` → `updateNote`. The Contract's
  * `name` stays `METHOD /path`; only the file is named this way.
- * With `effect` read (a call --allow-read let through), any method gets a read's verb: `POST /api/search` → `getSearch`.
+ * With `effect` read (draftedEffect: a POST --allow-read let through), a read's verb: `POST /api/search` → `getSearch`.
  * A segment in capitals is skipped when another comes before it (`GET /api/search/SEARCH_KEY` → `getSearch`), and a
  * word in capitals is lower-cased (`GET /api/ITEMS` → `listItems`).
  */
@@ -327,15 +327,23 @@ function noteLines(op: OperationShape): string[] {
   if (op.loginFlow) {
     lines.push("  // The Capture let this through as a sign-in step: it usually belongs in site.ts (login.tokenRequest,");
     lines.push("  // postLogin or bootstrap) rather than here. If it stays an Operation, decide its effect yourself.");
-  } else if (op.effect === "write" && !op.effectUnknown && !op.allowedRead) {
+  } else if (op.effect === "write" && !op.effectUnknown && !readByAllowRead(op)) {
     lines.push("  // A write needs trigger(page): drive the UI up to this request so `check --writes` can intercept it.");
   }
   return lines;
 }
 
-/** The effect a draft declares: a call the Capture let through with --allow-read reads, whatever its method (#259). */
+/**
+ * Whether --allow-read makes a draft a read (#259): only for a POST, and never for a GraphQL mutation. A wrong
+ * read would run a real write without --confirm.
+ */
+function readByAllowRead(op: OperationShape): boolean {
+  return op.allowedRead === true && op.method === "POST" && op.graphql?.operationType !== "mutation";
+}
+
+/** The effect a draft declares. */
 export function draftedEffect(op: OperationShape): Effect {
-  return op.allowedRead ? "read" : op.effect;
+  return readByAllowRead(op) ? "read" : op.effect;
 }
 
 /**
@@ -358,7 +366,7 @@ export function draftOperation(
   lines.push("");
   lines.push("export default defineOperation({");
   lines.push(`  name: ${JSON.stringify(name)},`);
-  if (op.allowedRead) {
+  if (readByAllowRead(op)) {
     lines.push("  // Let through by --allow-read, so drafted as a read. If it changes the user's data on the site after all,");
     lines.push('  // declare effect "write" and add trigger(page) (reference/contracts.md, Writes and `trigger`).');
   } else if (op.effectUnknown) {

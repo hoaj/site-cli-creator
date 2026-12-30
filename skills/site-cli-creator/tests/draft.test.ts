@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { buildRequest } from "../starter/skill/cli/src/runtime/call";
 import { capturedVariables, compareWrite, parseCaptured } from "../starter/skill/cli/src/runtime/check";
 import { extractHtml } from "../starter/skill/cli/src/runtime/html";
-import { draftOperation, namePathParams, operationFileName } from "../tools/lib/draft";
+import { draftedEffect, draftOperation, namePathParams, operationFileName } from "../tools/lib/draft";
 import { mergeOperation } from "../tools/lib/operation-shape";
 import { fromSource } from "../tools/lib/draft-html";
 import { GENERATOR_ROOT, SKILL_ROOT } from "../tools/lib/paths";
@@ -271,6 +271,27 @@ describe("draftOperation", () => {
       expect(source).not.toContain("Let through by --allow-read");
     }
     expect(mergeOperation(allowed, allowed).allowedRead).toBe(true);
+  });
+
+  test("--allow-read drafts only a POST as a read: DELETE, PUT and PATCH stay writes with a write's file name (#259)", () => {
+    for (const [method, file] of [["DELETE", "deleteNote"], ["PUT", "updateNote"], ["PATCH", "updateNote"]] as const) {
+      const [note] = capture([{ req: { url: `${ORIGIN}/api/notes/1001`, method, headers: { "content-type": "application/json" }, postData: json({ text: "x" }) }, body: { ok: true } }], { allowRead: ["/api/notes"] }) as [OperationShape];
+      expect(note.allowedRead, method).toBe(true);
+      const { source } = draftOperation(note);
+      expect(source, method).toContain('  effect: "write",');
+      expect(source, method).toContain("A write needs trigger(page)");
+      expect(source, method).not.toContain("Let through by --allow-read");
+      expect(operationFileName(note.operation, draftedEffect(note)), method).toBe(file);
+    }
+  });
+
+  test("a GraphQL mutation --allow-read let through stays a write (#259)", () => {
+    const [cancel] = capture([{ req: { url: `${ORIGIN}/graphql`, method: "POST", postData: json({ operationName: "cancelPlan", query: "mutation cancelPlan { cancelPlan { ok } }" }) }, body: { data: { cancelPlan: { ok: true } } } }], { allowRead: ["cancelPlan"] }) as [OperationShape];
+    expect(cancel).toMatchObject({ effect: "write", allowedRead: true });
+    const { source } = draftOperation(cancel);
+    expect(source).toContain('  effect: "write",');
+    expect(source).toContain("A write needs trigger(page)");
+    expect(source).not.toContain("Let through by --allow-read");
   });
 
   test("a path segment in capitals drafts a comment that it may be one value of a set (#289)", () => {
