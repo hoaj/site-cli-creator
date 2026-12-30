@@ -15,7 +15,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { BrowserContext, Page, Request, WebSocketRoute } from "playwright-core";
 import { parseFlags, requireKebab } from "./lib/args";
-import { allowReadFlags, BLOCKED_HINT, captureHints, persistedAborted, persistedHint } from "./lib/capture-hints";
+import { allowReadFlags, allowReadLost, BLOCKED_HINT, captureHints, persistedAborted, persistedHint, type EarlierOperation } from "./lib/capture-hints";
 import { writeJson } from "./lib/manifests";
 import { slugHint } from "./lib/linked-slugs";
 import { EXPLORE, markers, shapeFileNames, type CaptureEntry } from "./lib/operation-shape";
@@ -244,17 +244,27 @@ function captureFiles(dir: string): string[] {
 }
 
 /** The earlier Capture's Operations as its shape files hold them; a file that does not parse counts for nothing. */
-function earlierOperations(dir: string): Answered[] {
+function earlierOperations(dir: string): (Answered & EarlierOperation)[] {
   return captureFiles(dir)
     .filter((f) => f.endsWith(".shape.json"))
     .flatMap((f) => {
       try {
         const op = JSON.parse(readFileSync(join(dir, f), "utf8"));
-        return typeof op?.operation === "string" && Array.isArray(op.responses) ? [op as Answered] : [];
+        return typeof op?.operation === "string" && Array.isArray(op.responses) ? [op as Answered & EarlierOperation] : [];
       } catch {
         return [];
       }
     });
+}
+
+/** The write the earlier Capture let through (its index.json `wrote`), by name; none when it has none or does not parse. */
+function earlierWrote(dir: string): string[] {
+  try {
+    const wrote = JSON.parse(readFileSync(join(dir, "index.json"), "utf8"))?.wrote;
+    return typeof wrote === "string" ? wrote.split(", ") : [];
+  } catch {
+    return [];
+  }
 }
 
 function clearPreviousCapture(dir: string): void {
@@ -688,11 +698,15 @@ await runTool(async () => {
 
   const operations = recorder.operations();
   const dir = join(skillDir, "captures", task);
-  // A read Capture that aborted persisted queries (#249): this same Capture again, with one --allow-read for each.
-  // Never for --write: running it again would send the Task's write again.
+  // Reads the earlier Capture of the Task let through with --allow-read that this one aborted without it: it would
+  // replace that Capture with one that lacks them and every call they lead to, so it is kept (cold read 1, #249).
+  const dropped = captureFiles(dir).length > 0 ? allowReadLost(operations, earlierOperations(dir), earlierWrote(dir)) : { lost: [], flags: [] };
+  // A read Capture that aborted persisted queries (#249), or reads the earlier one let through: this same Capture
+  // again, with one --allow-read for each. Never for --write: running it again would send the Task's write again.
   const persisted = options.write ? [] : persistedAborted(operations);
+  const allow = [...new Set([...(options.write ? [] : dropped.flags), ...persisted])].filter((a) => !options.allowRead.includes(a));
   const word = (arg: string) => (/^[\w@%+=:,./-]+$/.test(arg) ? arg : `'${arg.replace(/'/g, `'\\''`)}'`);
-  const again = persisted.length ? `${toolCommand("capture")} ${options.rerun.map(word).join(" ")} ${allowReadFlags(persisted)}` : undefined;
+  const again = allow.length ? `${toolCommand("capture")} ${options.rerun.map(word).join(" ")} ${allowReadFlags(allow.map(word))}` : undefined;
   // A --script that failed may have waited for data such a query held back: its error says how to let them through.
   const persistedNote = scriptError && again ? ` The --script may have waited for data an aborted persisted query held back. ${persistedHint(persisted, `: ${again}`)}` : "";
   // A sign-in stalled on an aborted write often ends in a failed --script: say which flag to try in the error too.
@@ -716,7 +730,8 @@ await runTool(async () => {
   // data calls hold only the site's errors (the page's HTML may have changed all the same: an accepted limit). Failed
   // (#214): a --script that failed stopped partway, so its shapes may lack the Task's other Operations. Without an earlier
   // Capture, it is written as usual (refused with earlier data: the refusal as a note; denied: a hint; failed: then exit 1).
-  const keptFor = refusal ? "refused" : lost.length ? "lost" : scriptError ? "script" : undefined;
+  // Reads lost for want of --allow-read (dropped) come before a failed --script, which they may have caused.
+  const keptFor = refusal ? "refused" : lost.length ? "lost" : dropped.lost.length ? "allow-read" : scriptError ? "script" : undefined;
   const kept = keptFor !== undefined && captureFiles(dir).length > 0;
   const refused = refusal ? refusedPage(refusal, options.headless, kept) : undefined;
   const refusedNote = refused ? ` ${refused}` : "";
@@ -730,8 +745,11 @@ await runTool(async () => {
       ? "this Capture's page load was refused (below), and a refused Capture never replaces an earlier one"
       : keptFor === "lost"
         ? `${lost.map((l) => l.operation).join(", ")} answered with data in it and now ${lost.length === 1 ? "answers" : "answer"} ${[...new Set(lost.map((l) => l.status))].sort().join(" or ")}, and this Capture's data calls answered only ${denials!.join(" or ")} (sign-in steps aside), so it never replaces an earlier one. If the Task's data is in the page's HTML and you are signed out, sign in and capture again`
-        : "its --script failed, and a failed Capture never replaces an earlier one: it may have stopped before some of the Task's calls";
-  if (kept) fail(`${why}the earlier Capture in ${dir} was kept as it was: ${because}.${suspectNote}${refusedNote}${deniedNote}${blockNote}${persistedNote}`, blocked);
+        : keptFor === "allow-read"
+          ? `${dropped.lost.join(", ")} went through with --allow-read in it and this Capture aborted ${dropped.lost.length === 1 ? "it" : "them"} without that flag, so it never replaces an earlier one: it would lack ${dropped.lost.length === 1 ? "it" : "them"} and every call the page sends once ${dropped.lost.length === 1 ? "it answers" : "they answer"}. Capture again with ${allowReadFlags(dropped.flags)}, the --allow-read of every allowedRead entry of the earlier Capture's index.json${again ? " (next is that command)" : ""}`
+          : "its --script failed, and a failed Capture never replaces an earlier one: it may have stopped before some of the Task's calls";
+  const keptNext = keptFor === "allow-read" && again ? { next: again } : undefined;
+  if (kept) fail(`${why}the earlier Capture in ${dir} was kept as it was: ${because}.${suspectNote}${refusedNote}${deniedNote}${blockNote}${keptNext ? "" : persistedNote}`, { ...blocked, ...keptNext });
   const files = shapeFileNames(operations, new URL(origin).hostname);
   mkdirSync(dir, { recursive: true });
   clearPreviousCapture(dir);

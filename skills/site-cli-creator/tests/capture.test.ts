@@ -876,6 +876,23 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
     expect(writesReceived).toEqual([]);
   }, 180_000);
 
+  test("#249: a re-capture without the --allow-read the earlier Capture let its persisted queries through with keeps that Capture, exits 1 and names the flags, also in next", async () => {
+    const skill = join(work, "persisted-again-skill");
+    const allow = ["--allow-read", "searchEvents", "--allow-read", "listCategories"];
+    const first = await capture(skill, ["--script", join(work, "loaded.ts"), ...allow], "/persisted");
+    expect(first.code, JSON.stringify(first.out) + first.stderr).toBe(0);
+    const before = Object.fromEntries(first.files.map((f) => [f, readFileSync(join(first.dir, f), "utf8")]));
+    writesReceived = [];
+    const again = await capture(skill, ["--script", join(work, "loaded.ts")], "/persisted");
+    expect(again.code, JSON.stringify(again.out) + again.stderr).toBe(1);
+    expect(writesReceived).toEqual([]);
+    expect(Object.fromEntries(again.files.map((f) => [f, readFileSync(join(again.dir, f), "utf8")]))).toEqual(before);
+    const error = again.out.error;
+    expect(error.message).toContain(`the earlier Capture in ${again.dir} was kept as it was`);
+    expect(error.message).toContain("--allow-read searchEvents --allow-read listCategories");
+    expect(error.next).toMatch(/capture\.ts --skill-dir \S+ --task profile-show .*--allow-read searchEvents --allow-read listCategories$/);
+  }, 180_000);
+
   test("a REST GET with ?query=<word>: one REST Operation, the word in no file, and draft-contract keeps `query` (#33)", async () => {
     const r = await capture(join(work, "search-skill"), ["--script", join(work, "loaded.ts")], "/search");
     expect(r.code, JSON.stringify(r.out) + r.stderr).toBe(0);

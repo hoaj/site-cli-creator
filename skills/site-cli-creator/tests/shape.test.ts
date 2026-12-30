@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { bodyShape } from "../tools/lib/body-shape";
-import { captureHints } from "../tools/lib/capture-hints";
+import { allowReadLost, captureHints, persistedHint } from "../tools/lib/capture-hints";
 import { describeQuery, graphqlFromBody, graphqlFromSearch, isGraphqlPath, NUMBERS_REDACTED, redactQuery } from "../tools/lib/graphql";
 import { shapeFileNames, type OperationShape } from "../tools/lib/operation-shape";
 import { bearerClaims, blockedBy, CaptureRecorder, setCookieNames, type RequestInfo } from "../tools/lib/recorder";
@@ -1448,6 +1448,34 @@ describe("persisted queries and client headers, cold read 1 (#249, #250)", () =>
   const persisted = (operationName: string, variables: unknown = {}) =>
     req({ url: `${origin}/graphql`, method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${SECRETS.token}` }, postData: json({ operationName, variables, extensions: { persistedQuery: { version: 1, sha256Hash: HASH } } }) });
 
+  test("(b) a page load with text and an aborted persisted query: no data-is-in-the-HTML hint, a hint that the aborted query may have held back the JSON instead", () => {
+    const r = new CaptureRecorder({ origin });
+    r.record(r.plan(req({ url: `${origin}/account`, resourceType: "document" }))!, {
+      response: { status: 200, headers: { "content-type": "text/html" }, body: Buffer.from("<html><body><h1>Your account</h1><p>Loading</p></body></html>") },
+    });
+    const plan = r.plan(persisted("getAccount"))!;
+    expect(r.shouldAbort(plan)).toBe(true);
+    r.record(plan, { aborted: true });
+    const hints = captureHints({ ...facts, operations: r.operations() });
+    expect(hints.join("\n")).not.toContain("the data is in the HTML");
+    expect(hints.filter((h) => h.startsWith("No call answered plain JSON"))).toEqual([expect.stringContaining("--allow-read")]);
+  });
+
+  test("(c) the first request carrying authorization is a persisted query let through by --allow-read: the tokenRequest hint names it", () => {
+    const r = new CaptureRecorder({ origin, allowRead: ["getAccount"] });
+    const send = (info: RequestInfo, body: unknown) => {
+      const plan = r.plan(info)!;
+      expect(r.shouldAbort(plan)).toBe(false);
+      r.record(plan, { headers: info.headers, response: { status: 200, headers: { "content-type": "application/json" }, body: json(body) } });
+    };
+    send(persisted("getAccount"), { data: { getAccount: { id: SECRETS.customerId } } });
+    send(req({ url: `${origin}/api/me`, headers: { authorization: `Bearer ${SECRETS.token}` } }), { id: SECRETS.customerId });
+    const operations = r.operations();
+    const hints = captureHints({ ...facts, operations, sentUrl: (op) => r.sentUrl(op), tokenRequest: "/api/" }).filter((h) => h.includes("tokenRequest"));
+    expect(hints).toHaveLength(1);
+    expect(hints[0]).toContain("www.shop.example/graphql (GraphQL getAccount)");
+  });
+
   test("(d) a persisted query's shape records its hash and version; client-identification header values are recorded unless the Capture saw the value elsewhere", () => {
     const r = new CaptureRecorder({ origin, allowRead: ["getAccount"] });
     const headers = {
@@ -1471,5 +1499,35 @@ describe("persisted queries and client headers, cold read 1 (#249, #250)", () =>
     expect(hint).toHaveLength(1);
     expect(hint[0]).toContain("request.headers");
     expect(hint[0]).not.toContain("shop-web");
+  });
+
+  test("(e) the persisted-query hint says a page may send more of them once these answer", () => {
+    expect(persistedHint(["getAccount"], "")).toContain("a page may send more persisted queries once these answer");
+  });
+
+  test("(a) the Operations an earlier Capture let through with --allow-read (or got an answer from) that this one aborted, and the --allow-read flags to pass again", () => {
+    const r = new CaptureRecorder({ origin });
+    const plan = r.plan(persisted("getAccount"))!;
+    expect(r.shouldAbort(plan)).toBe(true);
+    r.record(plan, { aborted: true });
+    const now = r.operations();
+    const ok = [{ status: 200 }];
+    const earlier = [
+      { operation: "getAccount", kind: "graphql" as const, path: "/graphql", effectUnknown: true as const, allowedRead: true as const, responses: ok },
+      { operation: "listSubscriptions", kind: "graphql" as const, path: "/graphql", effectUnknown: true as const, allowedRead: true as const, responses: ok },
+      { operation: "POST /api/search", kind: "rest" as const, path: "/api/search", allowedRead: true as const, responses: ok },
+    ];
+    expect(allowReadLost(now, earlier)).toEqual({ lost: ["getAccount"], flags: ["getAccount", "listSubscriptions", "/api/search"] });
+    // An answer shape without the marker (an older Capture) counts for a persisted query, but not when it was that Capture's write.
+    const answered = [{ operation: "getAccount", kind: "graphql" as const, path: "/graphql", effectUnknown: true as const, responses: ok }];
+    expect(allowReadLost(now, answered)).toEqual({ lost: ["getAccount"], flags: ["getAccount"] });
+    expect(allowReadLost(now, answered, ["getAccount"]).lost).toEqual([]);
+    // Nothing earlier, an earlier denial, or this run let it through: nothing lost.
+    expect(allowReadLost(now, []).lost).toEqual([]);
+    expect(allowReadLost(now, [{ ...answered[0]!, responses: [{ status: 401 }] }]).lost).toEqual([]);
+    const through = new CaptureRecorder({ origin, allowRead: ["getAccount"] });
+    const passed = through.plan(persisted("getAccount"))!;
+    through.record(passed, { response: { status: 200, headers: { "content-type": "application/json" }, body: json({ data: {} }) } });
+    expect(allowReadLost(through.operations(), earlier).lost).toEqual([]);
   });
 });
