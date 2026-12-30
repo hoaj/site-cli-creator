@@ -225,7 +225,7 @@ type Operation = {
   name: string;                         // GraphQL operationName, or "METHOD /path/:param"
   effect: "read" | "write";
   graphql?: string;                     // trimmed query text
-  persistedQuery?: { sha256Hash: string }; // sent instead of the text, in extensions.persistedQuery; needs graphql (#250)
+  persistedQuery?: { sha256Hash: string }; // 64 hex characters, either case, sent as it is instead of the text, in extensions.persistedQuery; needs graphql (#250)
   rest?: { method: "GET"|"POST"|"PUT"|"PATCH"|"DELETE"; path: string; body?: (vars) => unknown; bodyType?: "json"|"form"; query?: (vars) => Record<string, QueryValue | QueryValue[] | null | undefined> }; // an array repeats its key
   html?: { from?: (body) => unknown; fields: HtmlFields };  // the answer is HTML (runtime/html.ts, below)
   variables: z.ZodType;                 // validated before any call → input

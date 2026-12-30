@@ -181,7 +181,8 @@ export function buildRequest(op: Operation, vars: unknown, base: { origin: strin
   const headers = requestHeaders(op, base.headers);
   if (op.persistedQuery !== undefined) {
     if (op.graphql === undefined) throw new ContractError(`${op.name} sets persistedQuery but no graphql`);
-    if (!/^[0-9a-f]{64}$/.test(op.persistedQuery.sha256Hash)) throw new ContractError(`${op.name}: persistedQuery.sha256Hash must be 64 lowercase hex characters`);
+    // Either case, as the Capture records it (tools/lib/graphql.ts), and sent as it is: the frontend's own spelling (#250).
+    if (!/^[0-9a-f]{64}$/i.test(op.persistedQuery.sha256Hash)) throw new ContractError(`${op.name}: persistedQuery.sha256Hash must be 64 hex characters`);
   }
   if (op.graphql !== undefined) {
     if (!base.graphqlPath) throw new ContractError(`site.graphqlPath is not set, but ${op.name} is a GraphQL Operation`);

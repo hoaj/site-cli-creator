@@ -43,6 +43,13 @@ describe("request building", () => {
     expect(JSON.parse(r.body!)).toEqual({ operationName: "getCustomer", variables: { customerId: "C-1" }, extensions: { persistedQuery: { version: 1, sha256Hash: hash } } });
   });
 
+  test("a persisted hash in upper case, as the shape file may hold it, is sent as it is (#250)", () => {
+    const hash = "AB".repeat(32);
+    const persisted = defineOperation({ ...getCustomer, persistedQuery: { sha256Hash: hash } });
+    const r = buildRequest(persisted, { customerId: "C-1" }, { origin: "https://x.test", graphqlPath: "/gql", headers: {} });
+    expect(JSON.parse(r.body!).extensions).toEqual({ persistedQuery: { version: 1, sha256Hash: hash } });
+  });
+
   test("a persistedQuery without graphql, or whose hash is no SHA-256 hex, is a ContractError (#250)", () => {
     const base = { origin: "https://x.test", graphqlPath: "/gql", headers: {} };
     const { graphql: _, ...noText } = getCustomer;
