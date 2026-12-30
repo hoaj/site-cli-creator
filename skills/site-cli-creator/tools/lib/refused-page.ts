@@ -9,17 +9,17 @@ import { outlineHasData } from "./html-outline";
 /** The statuses of a refused page load: the Capture's own rule (ARCHITECTURE §6). */
 const REFUSALS = new Set([403, 429, 503]);
 
-/** Hosts a bot challenge solved in the tab sends its answer to, as a write: the vendor, and the --allow-read part that lets it through (#287). */
-const CHALLENGE_ANSWERS: [RegExp, string, string][] = [
-  [/(?:^|\.)token\.awswaf\.com$/i, "aws-waf", "token.awswaf.com"],
-  [/(?:^|\.)challenges\.cloudflare\.com$/i, "cloudflare", "challenges.cloudflare.com"],
+/** Hosts a bot challenge solved in the tab sends its answer to, as a write, and the vendor (#287). */
+const CHALLENGE_ANSWERS: [RegExp, string][] = [
+  [/(?:^|\.)awswaf\.com$/i, "aws-waf"],
+  [/(?:^|\.)challenges\.cloudflare\.com$/i, "cloudflare"],
 ];
 
 /** The stderr line for a write aborted outside the recorded hosts; for a bot challenge's answer it names the vendor and the flag (#287). */
 export function abortedElsewhere(method: string, hostname: string): string {
   const line = `aborted write outside the recorded hosts: ${method} ${hostname} (not recorded)`;
   const challenge = CHALLENGE_ANSWERS.find(([host]) => host.test(hostname));
-  return challenge ? `${line}: the answer to a bot challenge (${challenge[1]}); if the page stays on the challenge, capture again with --allow-read ${challenge[2]}` : line;
+  return challenge ? `${line}: the answer to a bot challenge (${challenge[1]}); if the page stays on the challenge, capture again with --allow-read ${hostname}` : line;
 }
 
 /**

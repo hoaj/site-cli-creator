@@ -306,7 +306,11 @@ describe("refusedPage", () => {
 describe("abortedElsewhere (#287)", () => {
   test("an aborted write to a bot challenge's answer host names the vendor and --allow-read; any other host keeps the plain line", () => {
     expect(abortedElsewhere("POST", "a1b2c3.token.awswaf.com")).toBe(
-      "aborted write outside the recorded hosts: POST a1b2c3.token.awswaf.com (not recorded): the answer to a bot challenge (aws-waf); if the page stays on the challenge, capture again with --allow-read token.awswaf.com",
+      "aborted write outside the recorded hosts: POST a1b2c3.token.awswaf.com (not recorded): the answer to a bot challenge (aws-waf); if the page stays on the challenge, capture again with --allow-read a1b2c3.token.awswaf.com",
+    );
+    // AWS WAF's SDK integration posts to sdk.awswaf.com hosts.
+    expect(abortedElsewhere("POST", "abc123.edge.sdk.awswaf.com")).toBe(
+      "aborted write outside the recorded hosts: POST abc123.edge.sdk.awswaf.com (not recorded): the answer to a bot challenge (aws-waf); if the page stays on the challenge, capture again with --allow-read abc123.edge.sdk.awswaf.com",
     );
     const cf = abortedElsewhere("POST", "challenges.cloudflare.com");
     expect(cf).toContain("(cloudflare)");
