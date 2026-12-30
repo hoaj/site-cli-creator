@@ -17,6 +17,9 @@ import { ContractError } from "./envelope";
  * - `{ css, all: true }`: every match's text (or `attr`), as a list;
  * - `{ css, json: true }`: the first match's text parsed as JSON, for inline state
  *   (`<script type="application/ld+json">`, `<script id="__NEXT_DATA__">`); null when nothing matches;
+ * - `{ css, json: true, find?, where? }`: the value under `find` (or, with `where` alone, the object) of the first
+ *   object, a whole script's JSON or one inside it, depth-first through each matching script in page order, whose keys
+ *   hold `where`'s values; `all: true` lists every hit; a script that does not parse is skipped; no hit is `no_match`;
  * - `{ css, lines: true }`: the first match's text split at `<br>` and block boundaries (a newline in the
  *   text, even in `<pre>`, is a space), each line collapsed and trimmed, empty lines left out, as a list;
  *   null when nothing matches (as for text), `[]` when the element is there with no lines;
@@ -37,12 +40,15 @@ import { ContractError } from "./envelope";
  */
 export type HtmlField =
   | string
-  | { css: string; attr?: string; all?: boolean; json?: boolean; lines?: never; jsVar?: never }
-  | { css: string; lines: true; attr?: never; all?: never; json?: never; jsVar?: never }
-  | { css: string; jsVar: string; attr?: never; all?: never; json?: never; lines?: never }
+  | { css: string; attr?: string; all?: boolean; json?: boolean; lines?: never; jsVar?: never; find?: never; where?: never }
+  | { css: string; json: true; find?: string; where?: Record<string, JsonScalar>; all?: boolean; attr?: never; lines?: never; jsVar?: never }
+  | { css: string; lines: true; attr?: never; all?: never; json?: never; jsVar?: never; find?: never; where?: never }
+  | { css: string; jsVar: string; attr?: never; all?: never; json?: never; lines?: never; find?: never; where?: never }
   | { each: string; in?: string; empty?: string; fields: HtmlFields };
 
 export type HtmlFields = Record<string, HtmlField>;
+
+type JsonScalar = string | number | boolean | null;
 
 export type HtmlContract = {
   /**
@@ -280,6 +286,7 @@ function pick(scope: Doc | Element, fields: HtmlFields, prefix: string): Record<
     const path = prefix ? `${prefix}.${name}` : name;
     if (typeof field === "string") out[name] = textOf(first(scope, field));
     else if ("each" in field) out[name] = list(scope, field, path);
+    else if (field.find !== undefined || field.where !== undefined) out[name] = found(scope, field, path);
     else if (field.lines) out[name] = linesOf(first(scope, field.css));
     else if (field.jsVar !== undefined) out[name] = assigned(scope, field.css, field.jsVar, path);
     else out[name] = value(scope, field, path);
@@ -313,6 +320,49 @@ function value(scope: Doc | Element, field: { css: string; attr?: string; all?: 
   };
   if (field.all) return all(scope, field.css).map(read);
   return read(first(scope, field.css));
+}
+
+/** A `find`/`where` field's hits across the inline JSON of every script `css` matches: the first, or all of them. */
+function found(scope: Doc | Element, field: { css: string; attr?: unknown; all?: boolean; json?: unknown; find?: unknown; where?: unknown }, path: string): unknown {
+  const bug = (why: string) => new ContractError(`html.fields: ${why}`);
+  const { find, where } = field;
+  if (field.json !== true) throw bug("find and where read inline JSON: they need json: true");
+  if (field.attr !== undefined) throw bug("find and where cannot be combined with attr");
+  if (find !== undefined && (typeof find !== "string" || find === "")) throw bug("find must be a non-empty key");
+  const scalar = (v: unknown) => v === null || ["string", "number", "boolean"].includes(typeof v);
+  if (where !== undefined && (typeof where !== "object" || where === null || Array.isArray(where) || Object.keys(where).length === 0 || !Object.values(where).every(scalar)))
+    throw bug("where must name at least one key, each with a string, number, boolean or null");
+  const hits: unknown[] = [];
+  for (const el of all(scope, field.css)) {
+    let root: unknown;
+    try {
+      root = parseInlineJson(DomUtils.textContent(el));
+    } catch {
+      continue;
+    }
+    for (const hit of jsonHits(root, find as string | undefined, where as Record<string, JsonScalar> | undefined)) {
+      if (!field.all) return hit;
+      hits.push(hit);
+    }
+  }
+  if (hits.length === 0) throw new Mismatch(path, "no_match");
+  return hits;
+}
+
+/** In document order, each object of `root` (itself included) that holds `where`'s values: the object, or its `find` value. */
+function* jsonHits(root: unknown, find: string | undefined, where: Record<string, JsonScalar> | undefined): Generator<unknown> {
+  const stack: unknown[] = [root];
+  const wanted = Object.entries(where ?? {});
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (typeof node !== "object" || node === null) continue;
+    if (!Array.isArray(node)) {
+      const o = node as Record<string, unknown>;
+      if (wanted.every(([k, want]) => Object.hasOwn(o, k) && o[k] === want) && (find === undefined || Object.hasOwn(o, find))) yield find === undefined ? o : o[find];
+    }
+    const children = Object.values(node);
+    for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]);
+  }
 }
 
 /**

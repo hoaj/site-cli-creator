@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { z } from "zod";
 import { buildRequest, decodeBody } from "../src/runtime/call";
 import { extractHtml, fastScriptJson, type HtmlFields } from "../src/runtime/html";
+import { ContractError } from "../src/runtime/envelope";
 import { defineOperation } from "../src/runtime/operation";
 import { client, failure, fakeFetch, html as htmlResponse, makeDeps, makeSite, tempHome } from "./helpers";
 
@@ -409,6 +410,67 @@ describe("jsVar: the JSON literal an inline script assigns to a variable (#112)"
   });
 });
 
+describe("find and where: an object found by key or by its values in a page's inline JSON (#277)", () => {
+  const scripts = (type: string, ...json: string[]) => `<!doctype html><html><body>${json.map((j) => `<script type="${type}">${j}</script>`).join("")}</body></html>`;
+  const relay = scripts(
+    "application/json",
+    '{"a":',
+    '{"require":[["x",{"other":1}]]}',
+    '{"require":[["y",{"__bbox":{"result":{"data":{"viewer":{"items":[1,2]}}}}}]]}',
+    '{"viewer":{"items":[3],"viewer":{"items":[4]}}}',
+  );
+  const ld = (...json: string[]) => scripts("application/ld+json", ...json);
+  const LD = 'script[type="application/ld+json"]';
+  const noMatch = { ok: false as const, path: "v", code: "no_match" as const };
+
+  test("find returns the value under a key, depth-first, script by script; all: true lists every hit", () => {
+    const css = 'script[type="application/json"]';
+    expect(extractHtml(relay, { v: { css, json: true, find: "viewer" } })).toEqual({ ok: true, value: { v: { items: [1, 2] } } });
+    expect(extractHtml(relay, { v: { css, json: true, find: "viewer", all: true } })).toEqual({
+      ok: true,
+      value: { v: [{ items: [1, 2] }, { items: [3], viewer: { items: [4] } }, { items: [4] }] },
+    });
+  });
+
+  test("where picks the JSON-LD block of a @type among several, or an object inside one; find reads a key of it", () => {
+    const two = ld('{"@type":"BreadcrumbList","itemListElement":[]}', '{"@type":"Product","name":"Planted Product","offers":{"price":1}}');
+    expect(extractHtml(two, { v: { css: LD, json: true, where: { "@type": "Product" } } })).toEqual({ ok: true, value: { v: { "@type": "Product", name: "Planted Product", offers: { price: 1 } } } });
+    expect(extractHtml(two, { v: { css: LD, json: true, where: { "@type": "Product" }, find: "offers" } })).toEqual({ ok: true, value: { v: { price: 1 } } });
+    const graph = ld('{"@context":"x","@graph":[{"@type":"Organization"},{"@type":"Product","sku":"a"}]}');
+    expect(extractHtml(graph, { v: { css: LD, json: true, where: { "@type": "Product" } } })).toEqual({ ok: true, value: { v: { "@type": "Product", sku: "a" } } });
+    expect(extractHtml(ld('{"@type":["Product"]}'), { v: { css: LD, json: true, where: { "@type": "Product" } } })).toEqual(noMatch);
+  });
+
+  test("no hit is Drift (no_match) at the field's path, with all: true and inside a list too", () => {
+    const page = ld('{"other":1}');
+    expect(extractHtml(page, { v: { css: "script", json: true, find: "k" } })).toEqual(noMatch);
+    expect(extractHtml(page, { v: { css: "script", json: true, find: "k", all: true } })).toEqual(noMatch);
+    expect(extractHtml(`<ul><li><script>{"other":1}</script></li></ul>`, { items: { each: "li", fields: { v: { css: "script", json: true, find: "k" } } } })).toEqual({ ok: false, path: "items[].v", code: "no_match" });
+  });
+
+  test("find and where need json: true and a key or scalar values; a Contract bug otherwise", () => {
+    const page = ld('{"k":1}');
+    for (const field of [
+      { css: "script", find: "k" },
+      { css: "script", json: true, where: { a: { b: 1 } } },
+      { css: "script", json: true, where: {} },
+      { css: "script", json: true, find: "" },
+      { css: "script", json: true, find: "k", attr: "x" },
+    ]) {
+      expect(() => extractHtml(page, { v: field as any }), JSON.stringify(field)).toThrow(ContractError);
+    }
+    const types = () => {
+      // @ts-expect-error
+      extractHtml("", { v: { css: "script", find: "k" } });
+      // @ts-expect-error
+      extractHtml("", { v: { css: "script", json: true, find: "k", attr: "src" } });
+      extractHtml("", { v: { css: "script", json: true, find: "k", all: true } });
+      extractHtml("", { v: { css: "script", json: true, where: { "@type": "Product", n: 1, b: true, z: null } } });
+    };
+    expect(types).toBeDefined();
+  });
+});
+
 const listEvents = defineOperation({
   name: "GET /events",
   effect: "read",
@@ -467,6 +529,22 @@ describe("an HTML Operation through the Client", () => {
     expect(gone.kind).toBe("drift");
     expect(gone.fingerprint).toBe("acme:shop:GET /calendar:zod:events:invalid_type");
     for (const e of [notJson, gone]) expect(JSON.stringify({ message: e.message, diff: e.diff, fingerprint: e.fingerprint })).not.toContain("Planted");
+  });
+
+  test("a find or where that finds nothing is Drift naming the field, with no page value (#277)", async () => {
+    const product = defineOperation({
+      name: "GET /<path>",
+      effect: "read",
+      rest: { method: "GET", path: "/<path>" },
+      html: { fields: { product: { css: 'script[type="application/ld+json"]', json: true, where: { "@type": "Product" } } } },
+      variables: z.object({}),
+      response: z.object({ product: z.unknown() }),
+    });
+    const page = `<!doctype html><html><body><script type="application/ld+json">{"@type":"BreadcrumbList","name":"Planted"}</script></body></html>`;
+    const { fetch } = fakeFetch(() => htmlResponse(page));
+    const f = await failure(client(makeSite(), makeDeps(fetch, home.dir).deps).call(product, {}));
+    expect(f.fingerprint).toBe("acme:shop:GET /<path>:html:product:no_match");
+    expect(JSON.stringify({ message: f.message, diff: f.diff, fingerprint: f.fingerprint })).not.toContain("Planted");
   });
 
   test("an empty answer from a fragment endpoint is an empty fragment: no results, not Drift (review)", async () => {
