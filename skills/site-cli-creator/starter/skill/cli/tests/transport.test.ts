@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { run, type App } from "../src/main";
 import { findChrome } from "../src/runtime/chrome";
-import { browserTransport } from "../src/runtime/transport";
+import { browserTransport, chromeRequests } from "../src/runtime/transport";
 import { defineCommand } from "../src/runtime/command";
 import { defineOperation } from "../src/runtime/operation";
 import { saveSession, stateDir } from "../src/runtime/session";
@@ -126,6 +126,19 @@ function app(overrides: Parameters<typeof makeSite>[0]): App {
     deps: { env: { SITE_CLI_HOME: `${home.dir}/${site.skill}`, SITE_CLI_TEST: "1", SITE_CLI_NONINTERACTIVE: "1" }, retryDelays: [], note: () => {} },
   };
 }
+
+test("an answer's raw headers that Chrome reports before the request's first event still reach that request (#285)", async () => {
+  // CDP promises no order between the ExtraInfo events and the others, so they are played here in the unlucky one.
+  const on: Record<string, (event: object) => void> = {};
+  const cdp = { on: (name: string, listener: (event: object) => void) => (on[name] = listener), send: async () => ({}) };
+  const requests = await chromeRequests({ newCDPSession: async () => cdp } as never, {} as never);
+  const own = requests.follow("#tag");
+  on["Network.responseReceivedExtraInfo"]!({ requestId: "1", headers: { "set-cookie": "a=1\nb=2" } });
+  on["Network.requestWillBeSent"]!({ requestId: "1", type: "Fetch", request: { urlFragment: "#tag" } });
+  on["Network.responseReceived"]!({ requestId: "1", hasExtraInfo: true });
+  expect(await own.headers(100)).toEqual([["set-cookie", "a=1"], ["set-cookie", "b=2"]]);
+  own.end();
+});
 
 describe.skipIf(skip)("transport browser", () => {
   test("plain fetch lacks the cookie the page sets in JavaScript, so the site's 403 is Drift", async () => {

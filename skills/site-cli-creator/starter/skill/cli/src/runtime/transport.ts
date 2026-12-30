@@ -251,11 +251,13 @@ function tagged(url: string, tag: string): string {
 const headerPairs = (headers: Record<string, string>): [string, string][] => Object.entries(headers).flatMap(([k, v]) => v.split("\n").map((part): [string, string] => [k, part]));
 
 /** The requests `page` sends, read from Chrome's network events over a CDP session of its own (#276, #285). */
-async function chromeRequests(context: BrowserContext, page: Page): Promise<Requests> {
+export async function chromeRequests(context: BrowserContext, page: Page): Promise<Requests> {
   /** `answered`: whether Chrome sent the final answer's raw headers (`hasExtraInfo`), once it reported that answer. */
-  type Entry = { requestId?: string; hops: Hop[]; raw: [string, string][][]; answered?: boolean; changed(): void };
+  type Entry = { requestId?: string; hops: Hop[]; answered?: boolean; changed(): void };
   const byTag = new Map<string, Entry>();
   const byId = new Map<string, Entry>();
+  /** Each request's raw headers, kept from its ExtraInfo events whether or not its first event has come: CDP orders neither. */
+  const raw = new Map<string, [string, string][][]>();
   const cdp = await context.newCDPSession(page);
   cdp.on("Network.requestWillBeSent", ({ requestId, type, request, redirectResponse: r }) => {
     if (!r) {
@@ -280,10 +282,10 @@ async function chromeRequests(context: BrowserContext, page: Page): Promise<Requ
   });
   // One per answer, a redirect's included, in order: the final answer's comes after one for each redirect.
   cdp.on("Network.responseReceivedExtraInfo", ({ requestId, headers }) => {
-    const entry = byId.get(requestId);
-    if (!entry) return;
-    entry.raw.push(headerPairs(headers));
-    entry.changed();
+    const answers = raw.get(requestId) ?? [];
+    raw.set(requestId, answers);
+    answers.push(headerPairs(headers));
+    byId.get(requestId)?.changed();
   });
   await cdp.send("Network.enable");
   /** The first `ready()` that is not undefined, or undefined after `ms`. */
@@ -303,15 +305,23 @@ async function chromeRequests(context: BrowserContext, page: Page): Promise<Requ
     });
   return {
     follow(tag) {
-      const entry: Entry = { hops: [], raw: [], changed: () => {} };
+      const entry: Entry = { hops: [], changed: () => {} };
       byTag.set(tag, entry);
       return {
         hop: (ms) => wait(entry, ms, () => entry.hops[0]),
         headers: async (ms) =>
-          (await wait(entry, ms, () => (entry.answered === false ? { raw: undefined } : entry.answered && entry.raw.length > entry.hops.length ? { raw: entry.raw[entry.hops.length] } : undefined)))?.raw,
+          (
+            await wait(entry, ms, () => {
+              if (entry.answered === false) return { final: undefined };
+              const final = entry.answered ? raw.get(entry.requestId!)?.[entry.hops.length] : undefined;
+              return final && { final };
+            })
+          )?.final,
         end() {
           byTag.delete(tag);
-          if (entry.requestId !== undefined) byId.delete(entry.requestId);
+          if (entry.requestId === undefined) return;
+          byId.delete(entry.requestId);
+          raw.delete(entry.requestId);
         },
       };
     },
