@@ -383,8 +383,16 @@ export class NeverSent extends ContractError {
   readonly rule: NeverRule;
   /** The Operation whose own request it was; undefined for a hook's request or a redirect hop. */
   readonly operation?: string;
-  constructor(rule: NeverRule, operation?: string) {
-    super(`${operation ?? "A request"} is a request site.never forbids (${neverRuleLabel(rule)}: ${rule.why}), so nothing was sent.`);
+  /**
+   * `called`: the request of a WebMCP Operation's tool once called (webmcp.ts), which may have sent others first; for a
+   * write the Client marks it not sent again.
+   */
+  constructor(rule: NeverRule, operation?: string, called = false) {
+    super(
+      called
+        ? `${operation}'s tool made a request site.never forbids (${neverRuleLabel(rule)}: ${rule.why}). That request was not sent, but the tool had already run and may have sent others.`
+        : `${operation ?? "A request"} is a request site.never forbids (${neverRuleLabel(rule)}: ${rule.why}), so nothing was sent.`,
+    );
     this.name = "NeverSent";
     this.rule = rule;
     this.operation = operation;

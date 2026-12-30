@@ -5,6 +5,23 @@ import type { HtmlContract } from "./html";
 
 export type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
+/**
+ * A WebMCP Operation's Contract (`webmcp` below, runtime/webmcp.ts). Here, not in webmcp.ts: a draft (draft-contract)
+ * type-checks against this file with html.ts alone, without webmcp.ts's Chrome code.
+ */
+export type WebMcpContract = {
+  /** The path on the origin of the page that registers the tool. */
+  page: string;
+  /** The tool's name, as the page registers it. */
+  tool: string;
+  /** The tool's inputSchema as the page publishes it (the Capture's webmcpTools); `check` compares it, without its prose (publishedSchema). */
+  inputSchema: Record<string, unknown>;
+  /** The tool's outputSchema, when the page publishes one; `check` compares it too. */
+  outputSchema?: Record<string, unknown>;
+  /** What `response` parses, from the tool's result as Chrome delivers it (default: the result itself). A throw or undefined is Drift. */
+  from?(output: unknown): unknown;
+};
+
 export type QueryValue = string | number | boolean;
 
 /**
@@ -19,7 +36,7 @@ export type Need =
   | { value: unknown };
 
 export type Operation<V extends z.ZodType = z.ZodType, R extends z.ZodType = z.ZodType> = {
-  /** GraphQL operationName, or "METHOD /path/:param" for REST. */
+  /** GraphQL operationName, "METHOD /path/:param" for REST, or the tool's name for WebMCP. */
   name: string;
   /** Declared, never inferred from the method. */
   effect: "read" | "write";
@@ -54,6 +71,11 @@ export type Operation<V extends z.ZodType = z.ZodType, R extends z.ZodType = z.Z
    * Without `from` the request asks for HTML (`accept: text/html`).
    */
   html?: HtmlContract;
+  /**
+   * A tool the site's page registers for agents (WebMCP, runtime/webmcp.ts), called from a Chrome tab on that page with
+   * the variables as its input, instead of a request; what it returns (or what `from` picks) is what `response` parses.
+   */
+  webmcp?: WebMcpContract;
   /** Validated before any call; a failure is `input` and nothing is sent. */
   variables: V;
   /** Only the fields the CLI reads; a parse failure is Drift. */

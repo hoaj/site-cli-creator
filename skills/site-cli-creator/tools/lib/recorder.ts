@@ -13,8 +13,9 @@ import { graphqlFromBody, graphqlFromSearch, isGraphqlPath, type GraphqlCall } f
 import { embeddedHtml, looksLikeHtml, outlineHasData } from "./html-outline";
 import { LinkedSlugs, PageData } from "./linked-slugs";
 import { mergeOperation, type Effect, type OperationShape, type SocketEntry } from "./operation-shape";
-import { claimsShape, collectStrings, isIdLike, isNextData, mapSegments, mediaType, parseJson, queryShape, redactPath, safeDecode, shapeOf, type Shape } from "./shape";
+import { claimsShape, collectStrings, isIdLike, isNextData, isValueLikeKey, mapSegments, mediaType, parseJson, queryShape, redactPath, safeDecode, shapeOf, type Shape } from "./shape";
 import { isLoginHostName, isSignInForm, isSignInProviderHost, isSignInRequest, isSignInStep, namesChange } from "./sign-in-steps";
+import { LISTED, NAMED, PROSE_KEYS, publishedSchema } from "../../starter/skill/cli/src/runtime/webmcp";
 
 /** Header values kept verbatim: they describe the protocol, never the user. */
 const HEADER_VALUE_ALLOWLIST = new Set([
@@ -678,6 +679,54 @@ export class CaptureRecorder {
   private isClientValue(text: string): boolean {
     const v = text.trim();
     return this.receivedValues.has(v) || this.headerValues.has(v) || (isIdLike(v) && !VERSION.test(v));
+  }
+
+  /**
+   * Text a page wrote (a WebMCP tool's description, title or pattern, #247) with every value seen in this Capture in it
+   * replaced by `:value`, as redactValues finds one in a path: a whole value (`jens.hansen@example.dk`, `Vestergade 12`),
+   * or a capitalised word inside one (`Vestergade`).
+   */
+  redactText(text: string): string {
+    const mark = "\u0001"; // stands for `:value` until the end, so no shorter value matches inside it
+    let out = text;
+    for (const v of [...this.values].sort((a, b) => b.length - a.length)) {
+      if (!out.includes(v)) continue;
+      const escaped = v.replace(/[.*+?^$()|[\]{}\\]/g, "\\$&");
+      out = out.replace(new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, "gu"), mark);
+    }
+    out = out.replace(/[^\s,;|/()]+/g, (word) => {
+      const bare = word.replace(/^["'«“]+/, "").replace(/[.:!?"'»”]+$/, "");
+      return /[A-Z]/.test(bare) && this.valueWords.has(bare) ? word.replace(bare, mark) : word;
+    });
+    return out.replaceAll(mark, ":value");
+  }
+
+  /**
+   * A WebMCP tool's inputSchema or outputSchema (#247) as the Capture lists it, since a page often registers its tools
+   * signed in and may fill them from the user: through publishedSchema (only structural keywords and prose, no defaults
+   * or examples, enum and const as a count), every text of it (PROSE_KEYS) through redactText, and names that are data
+   * (a value seen in this Capture, or value-like as a key that makes a record) not recorded: the `properties`, `$defs` or
+   * `definitions` keyed by one, a `required` list holding one, or a `$ref` naming one, as LISTED.names.
+   */
+  toolSchema(schema: unknown): unknown {
+    const isData = (name: string) => isValueLikeKey(name) || this.redactText(name) !== name;
+    const walk = (value: unknown): unknown => {
+      if (Array.isArray(value)) return value.map(walk);
+      if (!value || typeof value !== "object") return value;
+      return Object.fromEntries(
+        Object.entries(value).map(([k, v]) => {
+          if (typeof v === "string" && PROSE_KEYS.has(k)) return [k, this.redactText(v)];
+          if (k === "$ref" && typeof v === "string") return [k, v.split("/").some((n) => n && n !== "#" && isData(n)) ? LISTED.names(1) : v];
+          if (k === "required" && Array.isArray(v)) return [k, v.some((n) => typeof n === "string" && isData(n)) ? LISTED.names(v.length) : v];
+          if (NAMED.has(k) && v && typeof v === "object" && !Array.isArray(v)) {
+            const names = Object.keys(v);
+            return [k, names.some(isData) ? LISTED.names(names.length) : Object.fromEntries(Object.entries(v).map(([n, s]) => [n, walk(s)]))];
+          }
+          return [k, walk(v)];
+        }),
+      );
+    };
+    return walk(publishedSchema(schema, true));
   }
 
   /** Whether a path segment (decoded) is the slug of a page in a list the Capture saw. */

@@ -15,7 +15,7 @@ import { defOf, unwrap } from "./zod-schema";
 export { rejectedFields } from "./rejected-fields";
 export { declaredNames, unwrap } from "./zod-schema";
 
-export type BreakType = "zod" | "graphql" | "http" | "auth" | "input-rejected" | "request" | "trigger" | "html" | "output";
+export type BreakType = "zod" | "graphql" | "http" | "auth" | "input-rejected" | "request" | "trigger" | "html" | "output" | "webmcp";
 type Names = { plugin: string; skill: string };
 
 export function driftFingerprint(site: Names, operation: string, breakType: BreakType, path = "", code = ""): string {

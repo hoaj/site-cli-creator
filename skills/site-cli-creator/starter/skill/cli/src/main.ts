@@ -80,7 +80,7 @@ export async function run(argv: string[], app: App): Promise<RunResult> {
         case "version":
           return ok({ plugin: site.plugin, skill: site.skill, version: site.version });
         case "doctor":
-          return ok(await doctor(site, { env: deps.env, exec: app.exec, compiled: isCompiled() }));
+          return ok(await doctor(site, { env: deps.env, exec: app.exec, compiled: isCompiled(), webmcp: app.operations.some((op) => op.webmcp) }));
         case "selftest":
           return ok(await selftest({ url: f.url as string | undefined, chrome: !f["no-chrome"], fetch: deps.fetch, env: deps.env }));
         case "check":
@@ -123,7 +123,9 @@ async function runMcp(app: App, deps: Deps, f: Record<string, unknown>): Promise
       ? `sends its requests from Chrome (transport "browser")`
       : app.site.bootstrapNeedsChrome
         ? "reads what its bootstrap needs from the site's page in Chrome (bootstrapNeedsChrome)"
-        : undefined;
+        : app.operations.some((op) => op.webmcp)
+          ? "calls the site's WebMCP tools from Chrome"
+          : undefined;
   if (chromeFor && !findChrome(deps.env).path) {
     throw input(`this CLI skill ${chromeFor}, and there is no Chrome here; remote mode needs Chrome in its image`);
   }

@@ -71,6 +71,27 @@ describe("doctor", () => {
     });
   });
 
+  test("with a WebMCP Operation, Chrome's version says whether it has WebMCP (149 or later), read by --version or on Windows the file's ProductVersion (#247 review)", async () => {
+    const versioned = (stdout: string, seen: string[] = []): Exec => async (cmd) => {
+      seen.push(cmd.join(" "));
+      return cmd[0] === "gh" ? { code: -1, stdout: "" } : { code: 0, stdout };
+    };
+    const options = (exec: Exec, platform = "darwin") => ({ env: { SITE_CLI_HOME: home.dir, SITE_CLI_CHROME: "/x/chrome" }, exec, exists: () => true, platform, webmcp: true });
+    const site = makeSite({ needsChrome: true });
+    const seen: string[] = [];
+    expect((await doctor(site, options(versioned("Google Chrome 148.0.1.2 \n", seen)))).webmcp).toBe("Chrome 148.0.1.2 has no WebMCP: update Google Chrome to 149 or later");
+    expect(seen).toContain("/x/chrome --version");
+    expect((await doctor(site, options(versioned("Google Chrome 159.0.1.2 \n")))).webmcp).toBe("Chrome 159.0.1.2 has WebMCP");
+    const win: string[] = [];
+    expect((await doctor(site, options(versioned("150.0.1.2\r\n", win), "win32"))).webmcp).toBe("Chrome 150.0.1.2 has WebMCP");
+    expect(win.find((c) => c.startsWith("powershell"))).toContain("VersionInfo.ProductVersion");
+    expect((await doctor(site, options(versioned("")))).webmcp).toBe("Chrome's version could not be read; WebMCP Operations need Chrome 149 or later");
+    // Without a WebMCP Operation, nothing runs Chrome.
+    const none: string[] = [];
+    expect("webmcp" in (await doctor(site, { ...options(versioned("", none)), webmcp: false }))).toBe(false);
+    expect(none.filter((c) => !c.startsWith("gh"))).toEqual([]);
+  });
+
   test("Chrome not needed, gh missing", async () => {
     const out = await doctor(makeSite(), { env: { SITE_CLI_HOME: home.dir }, exec: fakeExec({ "gh --version": -1 }) });
     expect(out.chrome).toBe("not needed");

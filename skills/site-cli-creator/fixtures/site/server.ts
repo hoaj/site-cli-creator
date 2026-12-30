@@ -6,13 +6,13 @@
 // API on the second host name with a key its script builds (#103).
 //
 //   bun fixtures/site/server.ts --auth login|none [--port N] [--drift <name>] [--anonymous]
-//                               [--persisted apq|safelist] [--client-header] [--next]
+//                               [--persisted apq|safelist] [--client-header] [--next] [--webmcp]
 //
 // --anonymous (auth login): like Jira Cloud, a signed-out request is served as an anonymous user
 // instead of refused (the invoice list 200 with none, one invoice 404, GraphQL 200 with data null
 // and a NOT_FOUND error); GET /api/me still answers 401 without a session.
 //
-// Opt-in patterns of real sites, off by default (#249, #250, #251):
+// Opt-in patterns of real sites, off by default (#249, #250, #251, #247):
 // --persisted apq|safelist: the account page's frontend sends every GraphQL operation (its queries and addNote) with
 //   no query text: operationName, variables and extensions.persistedQuery { version: 1, sha256Hash } (the SHA-256 of
 //   its query text). The server runs the hashes it knows (the frontend's queries); an unknown one answers 200
@@ -26,6 +26,13 @@
 //   /<group urlname>/events (a group's events), each with an inline __NEXT_DATA__ (page /find/[location] or
 //   /[urlname]/events, its query, buildId, locale en-US) and a script that fetches the page's data route,
 //   GET /_next/data/<buildId>/en-US/<path>.json → { pageProps, __N_SSP: true }; another build id answers 404.
+// --webmcp (#247): once the account page (GET /) has loaded, it registers two WebMCP tools for agents with
+//   document.modelContext.registerTool, which call the same API as the page with its own session (auth login: the
+//   session cookie, from which the page gets its bearer; auth none: the CSRF cookie). list_invoices, a read
+//   (annotations readOnlyHint), takes { limit? } (an integer of at least 1) and returns GET /api/invoices's
+//   { invoices: [...], total }, the list cut to limit; add_note, a write (annotations consequentialHint), takes { text }
+//   and returns { id, text, createdAt }. A Chrome lists and calls them only with WebMCP on (the starter's WEBMCP_FLAG).
+//   The webmcp-schema drift renames add_note's input to { note }.
 //
 // Run this way, the site also takes `POST /__drift?name=<drift|none>` on its own origin, so a
 // Drift can be switched on and off while every session stays signed in (as a real site's
@@ -69,6 +76,7 @@ export const DRIFTS = [
   "page-wall", // the site's pages (GET /, GET /notices) answer 403 with the HTML challenge page to headless Chrome (a `HeadlessChrome` user-agent); data APIs are untouched (#119)
   "js-var-renamed", // GET /calendar assigns its events to another variable (events), so a jsVar field reads null (#112)
   "persisted-hash", // the frontend's queries no longer ask for __typename, so (with --persisted) it sends new hashes and the server forgets the old ones
+  "webmcp-schema", // (with --webmcp) the add_note tool's inputSchema names its input `note` instead of `text`, and the tool reads only `note`
 ] as const;
 
 export type Drift = (typeof DRIFTS)[number];
@@ -168,7 +176,7 @@ function noteForm(drift: Drift | null): NoteForm {
   return NOTE_FORM;
 }
 
-/** `control`: serve POST /__drift?name=<drift|none> (the command-line server turns it on). `persisted`, `clientHeader`, `next`: the opt-in patterns in the header comment. */
+/** `control`: serve POST /__drift?name=<drift|none> (the command-line server turns it on). `persisted`, `clientHeader`, `next`, `webmcp`: the opt-in patterns in the header comment. */
 export function startFixtureSite(opts: {
   port?: number;
   auth: Auth;
@@ -177,6 +185,7 @@ export function startFixtureSite(opts: {
   persisted?: Persisted;
   clientHeader?: boolean;
   next?: boolean;
+  webmcp?: boolean;
 }): FixtureSite {
   const { auth } = opts;
   let drift: Drift | null = null;
@@ -467,7 +476,7 @@ export function startFixtureSite(opts: {
     }
     if (route === "GET /login" && auth === "none" && drift === "sign-in-wall") return html(200, loginPage());
     if (route === "GET /") {
-      const frontend = { persisted: opts.persisted, clientHeader: opts.clientHeader, rebuilt: drift === "persisted-hash" };
+      const frontend = { persisted: opts.persisted, clientHeader: opts.clientHeader, rebuilt: drift === "persisted-hash", webmcp: opts.webmcp, toolInput: drift === "webmcp-schema" ? ("note" as const) : undefined };
       const page = html(200, accountPage(auth, noteForm(drift), frontend) + (drift === "bot-wall" ? BOT_SCRIPT : ""));
       if (auth === "login") return sessionOf(req) ? page : redirect(302, `${loginUrl}/login`);
       const existing = readCookies(req)[CSRF_COOKIE];
@@ -571,7 +580,7 @@ if (import.meta.main) {
   };
   const usage = (problem: string): never => {
     console.error(
-      `${problem}\nusage: bun fixtures/site/server.ts --auth login|none [--port N] [--drift ${DRIFTS.join("|")}] [--anonymous] [--persisted ${PERSISTED.join("|")}] [--client-header] [--next]\n` +
+      `${problem}\nusage: bun fixtures/site/server.ts --auth login|none [--port N] [--drift ${DRIFTS.join("|")}] [--anonymous] [--persisted ${PERSISTED.join("|")}] [--client-header] [--next] [--webmcp]\n` +
         "while it runs: curl -X POST '<url>/__drift?name=<drift|none>' switches Drift without signing anyone out",
     );
     process.exit(2);
@@ -588,9 +597,10 @@ if (import.meta.main) {
   if (args.includes("--persisted") && !PERSISTED.includes(persisted as Persisted)) usage(`--persisted must be ${PERSISTED.join(" or ")}`);
   const clientHeader = args.includes("--client-header");
   const next = args.includes("--next");
-  const site = startFixtureSite({ auth: auth as Auth, port, control: true, anonymous, persisted: persisted as Persisted | undefined, clientHeader, next });
+  const webmcp = args.includes("--webmcp");
+  const site = startFixtureSite({ auth: auth as Auth, port, control: true, anonymous, persisted: persisted as Persisted | undefined, clientHeader, next, webmcp });
   if (drift) site.setDrift(drift as Drift);
   console.log(
-    JSON.stringify({ url: site.url, loginUrl: site.loginUrl, auth, drift: drift ?? null, anonymous, persisted: persisted ?? null, clientHeader, next, control: `POST ${site.url}/__drift?name=<drift|none>` }),
+    JSON.stringify({ url: site.url, loginUrl: site.loginUrl, auth, drift: drift ?? null, anonymous, persisted: persisted ?? null, clientHeader, next, webmcp, control: `POST ${site.url}/__drift?name=<drift|none>` }),
   );
 }

@@ -216,7 +216,7 @@ function requestBody(raw: unknown, headers: Headers): string | undefined {
 }
 
 /** The cookies of a session's cookie header, set on the origin (path /), replacing any of the same name. */
-async function setCookies(context: BrowserContext, origin: string, header: string | undefined): Promise<void> {
+export async function setCookies(context: BrowserContext, origin: string, header: string | undefined): Promise<void> {
   if (!header) return;
   const cookies = header
     .split(";")

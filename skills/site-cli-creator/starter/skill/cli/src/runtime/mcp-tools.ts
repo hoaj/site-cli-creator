@@ -175,7 +175,7 @@ export function mcpTools(app: App, options: McpOptions = {}): { info: ServerInfo
       description: BUILTINS.doctor.summary,
       schema: z.object({}).strict(),
       annotations: { readOnlyHint: true, openWorldHint: false },
-      run: () => doctor(site, { env: deps.env, exec: app.exec, compiled: isCompiled() }),
+      run: () => doctor(site, { env: deps.env, exec: app.exec, compiled: isCompiled(), webmcp: app.operations.some((op) => op.webmcp) }),
     }));
   }
   return { info: { name: site.skill === site.plugin ? site.plugin : `${site.plugin}-${site.skill}`, version: site.version, instructions: instructions(site, !!options.remote) }, tools };

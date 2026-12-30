@@ -26,6 +26,7 @@ import { deniedCalls, LoadLog, pageAnswer, refusedPage, type Answered, type Page
 import { parseHttpUrl, parseOrigin } from "./lib/scaffold";
 import { parseJson, redactPath } from "./lib/shape";
 import { loginHostName } from "../starter/skill/cli/src/runtime/site";
+import { WEBMCP_FLAG, type PageTool } from "../starter/skill/cli/src/runtime/webmcp";
 
 const USAGE =
   "bun tools/capture.ts --skill-dir <dir> --task <slug> | --explore --url <start> [--write] [--write-op <op>] [--allow-read <op>] [--block <part>] [--script <file.ts>] [--profile <dir>] [--headless] [--origin <url>] [--login-host <host>]";
@@ -120,8 +121,9 @@ async function launch(profile: string, headless: boolean): Promise<BrowserContex
       headless,
       viewport: headless ? undefined : null,
       serviceWorkers: "block",
-      // No SharedWorkers (#90): neither routeWebSocket nor page.on("websocket") sees a socket one opens.
-      args: ["--disable-shared-workers"],
+      // No SharedWorkers (#90): neither routeWebSocket nor page.on("websocket") sees a socket one opens. WebMCP on (#247):
+      // the tools a page registers are listed (watchTools) also where the site's origin trial does not reach.
+      args: ["--disable-shared-workers", WEBMCP_FLAG],
       // SIGINT and SIGTERM stop the Capture cleanly (watchStop): the browser closes after the shapes are written.
       handleSIGINT: false,
       handleSIGTERM: false,
@@ -645,6 +647,52 @@ async function attachRecorder(context: BrowserContext, recorder: CaptureRecorder
   };
 }
 
+/** A WebMCP tool a page registered (#247), as the Capture lists it: the site's published contract, never a value. */
+type ToolEntry = { page: string; name: string; description: string; inputSchema?: unknown; outputSchema?: unknown; annotations?: Record<string, true> };
+
+/**
+ * The WebMCP tools the site's pages register (#247), listed over the DevTools Protocol and never called: by page (its path
+ * as an explore Capture writes it, at the end), name, description, inputSchema and outputSchema without their values
+ * (recorder.toolSchema: structural keywords only, enum and const as a count, no value seen in this Capture in a text or
+ * a name), and the annotations that are set. A Chrome without the WebMCP domain lists none.
+ */
+function watchTools(context: BrowserContext, recorder: CaptureRecorder, originHost: string): () => ToolEntry[] {
+  const seen = new Map<string, { url: string; tool: PageTool }>();
+  const watch = async (page: Page) => {
+    try {
+      const cdp = await context.newCDPSession(page);
+      cdp.on("WebMCP.toolsAdded" as never, (e: { tools: PageTool[] }) => {
+        const url = page.url();
+        if (!recorder.inScope(url)) return;
+        for (const tool of e.tools) seen.set(`${url} ${tool.name}`, { url, tool });
+      });
+      await cdp.send("WebMCP.enable" as never);
+    } catch {
+      // No WebMCP domain in this Chrome, or the page closed first.
+    }
+  };
+  for (const p of context.pages()) void watch(p);
+  context.on("page", (p) => void watch(p));
+  return () => {
+    const out = new Map<string, ToolEntry>();
+    for (const { url, tool } of seen.values()) {
+      const u = new URL(url);
+      const path = recorder.redactValues(redactPath(u.pathname), true);
+      const page = u.hostname === originHost ? path : `${u.hostname}${path}`;
+      const set = Object.entries(tool.annotations ?? {}).filter(([, on]) => on === true);
+      out.set(`${page} ${tool.name}`, {
+        page,
+        name: tool.name,
+        description: recorder.redactText(tool.description),
+        ...(tool.inputSchema && { inputSchema: recorder.toolSchema(tool.inputSchema) }),
+        ...(tool.outputSchema && { outputSchema: recorder.toolSchema(tool.outputSchema) }),
+        ...(set.length && { annotations: Object.fromEntries(set.map(([k]) => [k, true as const])) }),
+      });
+    }
+    return [...out.values()];
+  };
+}
+
 /** Opens the start page and waits for the Capture's end: the script resolving, or what watchStop saw. */
 async function drive(page: Page, stop: Stop, { startUrl, script, explore }: Options): Promise<{ stoppedBy: string; scriptError?: Error }> {
   let scriptError: Error | undefined;
@@ -689,6 +737,7 @@ await runTool(async () => {
   const recorder = new CaptureRecorder({ origin, loginHosts, allowWrite: options.write, writeOp: options.writeOp, allowRead: options.allowRead, block: options.block, startUrl });
   const context = await launch(options.profile, options.headless);
   const recording = await attachRecorder(context, recorder);
+  const tools = watchTools(context, recorder, new URL(origin).hostname);
   const page = context.pages()[0] ?? (await context.newPage());
   const stop = watchStop(context, page, (url) => recorder.inScope(url), !options.script);
   const { stoppedBy, scriptError } = await drive(page, stop, options);
@@ -780,6 +829,7 @@ await runTool(async () => {
   }));
   const pages = explore ? pageSummary(entries) : undefined;
   const sockets = recorder.sockets();
+  const webmcpTools = tools();
   const index = {
     task,
     ...(explore ? { explore: true } : {}),
@@ -791,6 +841,7 @@ await runTool(async () => {
     ...(signInHosts.length ? { loginHosts: signInHosts } : {}),
     ...(pages ? { pages } : {}),
     ...(sockets.length ? { sockets } : {}),
+    ...(webmcpTools.length ? { webmcpTools } : {}),
     operations: entries,
   };
   writeJson(join(dir, "index.json"), index);
@@ -812,6 +863,7 @@ await runTool(async () => {
     blockedRequests,
     blockedRedirects: recorder.blockedRedirects,
     sockets,
+    webmcpTools: webmcpTools.length,
     explore,
     tokenRequest: options.tokenRequest,
     sentUrl: (op) => recorder.sentUrl(op),
@@ -827,6 +879,7 @@ await runTool(async () => {
     operations: index.operations.map(({ kind: _kind, method: _method, host: _host, path: _path, seen: _seen, pages: _pages, ...op }) => op),
     ...(pages ? { pages } : {}),
     ...(sockets.length ? { sockets } : {}),
+    ...(webmcpTools.length ? { webmcpTools } : {}),
     ...(signInHosts.length ? { loginHosts: signInHosts } : {}),
     ...(blockedRequests.length ? { blockedRequests } : {}),
     ...(blockedElsewhere.length ? { blockedElsewhere } : {}),

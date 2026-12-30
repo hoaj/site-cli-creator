@@ -23,10 +23,13 @@
 // | other non-2xx                                          | drift http                           |
 // | html: no HTML where expected, a container gone, bad inline JSON | drift html (path, not_html/no_match/invalid_json) |
 // | response (or the values html.fields picked) fails Zod  | drift zod (path, Zod issue code)     |
+// | webmcp: the tool gone from its page, its inputSchema (or a kept outputSchema) changed, or it threw | drift webmcp (missing; added/removed/changed by schema path, not called; tool_error); a write whose tool was called (any error of its call but a browser-page one): writeNotResent |
+// | webmcp: a Chrome without WebMCP (before 149)           | input, not retried                   |
 // | anything else thrown                                   | bug (caught in main)                 |
 //
 // transport "browser" changes only how a request is sent (deps.fetch from runtime/transport.ts);
-// the table holds as it is.
+// the table holds as it is. A WebMCP Operation calls its page's tool instead (callTool, runtime/webmcp.ts): its page's
+// sign-in, 401/403, bot-wall, sign-in-wall, 5xx/429 and site.never answers are classified as a request's are.
 import { existsSync } from "node:fs";
 import type { Call } from "./command";
 import { ContractError, DryRun, Failure, NeverConflict, ProfileUnavailable, notResentNext, signInStep, signInWallFailure, type Account, type DiffEntry, type Surface } from "./envelope";
@@ -41,6 +44,7 @@ import { withSiteHeaders } from "./browser-headers";
 import { forbiddenOperation, forbiddenRequest, guardFetch, hopDrops, NeverSent } from "./never";
 import type { Operation } from "./operation";
 import { rejectedFields } from "./rejected-fields";
+import { schemaDiff, type ToolAnswer, type ToolFound, type ToolSignedOut, type WebMcpTransport } from "./webmcp";
 import { bootstrapStamp, loadSession, saveSession, stateDir, withRenewLock, type Session } from "./session";
 import { decodeJwt, effectiveOrigin, isRedirectHost, isSignInWall, nonInteractive, SIGN_IN_WALL, signedOutSelector, signedOutUrl, signInWallSelector, type BootstrapCtx, type Env, type Fetch, type NeverRule, type PageRequest, type RefreshConfig, type Site, type SiteCtx } from "./site";
 
@@ -80,6 +84,8 @@ export type Deps = {
   cookies?(cookieHeader?: string): Promise<Record<string, string>>;
   /** Opens Chrome on the login profile; null when sign-in didn't complete (headless: the profile is logged out). */
   login(headless: boolean, options?: SignInOptions): Promise<SignedIn | null>;
+  /** WebMCP Operations' tools: Chrome on the tool's page (runtime/webmcp.ts); tests pass a fake. */
+  webmcp?: WebMcpTransport;
   /** bootstrap's ctx.pageRequest: Chrome on a page of the site (chrome-context.ts); tests pass a fake. */
   pageRequest?(url: string, match: string | RegExp): Promise<PageSeen>;
   /**
@@ -142,7 +148,12 @@ type AnswerEnd = { kind: "signed-out"; by: "host" | "path" | "selector" } | { ki
 
 /** A signed-out answer, as a message names it. */
 const SIGN_IN_ANSWERS = { host: "a redirect to a login host", path: "a redirect to its sign-in page", selector: "its sign-in form" };
-const signInAnswer = ({ end }: Answer) => (end?.kind === "signed-out" ? SIGN_IN_ANSWERS[end.by] : "");
+const signInAnswer = ({ status, end }: Answer) => (end?.kind === "signed-out" ? SIGN_IN_ANSWERS[end.by] : `HTTP ${status}`);
+
+/** A WebMCP tool page's signed-out end (webmcp.ts) as the Answer a request would have got: a sign-in page, or the site's 401 or 403. */
+function signedOutAnswer(end: ToolSignedOut): Answer {
+  return end.by === "status" ? { status: end.status, body: undefined } : { status: 302, body: undefined, end: { kind: "signed-out", by: end.by } };
+}
 
 /**
  * Why a write that got this answer may have taken effect all the same, so it is never sent again:
@@ -788,6 +799,7 @@ export class Client {
     if (op.effect === "write" && !this.confirm) throw new DryRun(op.name, v.data);
     await this.ensureSession();
     await this.probeSession();
+    if (op.webmcp) return this.callTool(op, v.data);
     const attempt = async (): Promise<Answer> => {
       const answer = await this.send(op, v.data, built?.req);
       const why = unsafeToResend(op, answer);
@@ -1162,12 +1174,138 @@ export class Client {
       return this.fail(op, "input-rejected", fields[0], String(status), `${why} at ${fields.join(", ")}${omitted > 0 ? ` and ${omitted} more` : ""}`, fields.map((path) => ({ path, code: "rejected" })));
     }
     if (status < 200 || status >= 300) return this.fail(op, "http", "", String(status), `unexpected HTTP ${status}`);
-    const picked = op.html ? this.pickHtml(op, op.html, res) : body;
+    return this.parse(op, op.html ? this.pickHtml(op, op.html, res) : body);
+  }
+
+  /** What `response` makes of the answer's value; a mismatch is zod Drift. */
+  private parse(op: Operation, picked: unknown): unknown {
     const parsed = op.response.safeParse(picked);
     if (parsed.success) return parsed.data;
     const diff = zodDiff(parsed.error.issues, picked, op.response);
     const first = diff[0] ?? { path: "", code: "" };
     return this.fail(op, "zod", first.path, first.code, `the response no longer matches the Contract at ${first.path || "(root)"} (${first.code})`, diff);
+  }
+
+  /** The WebMCP transport, which defaultDeps always gives; a Deps without one (a test's) cannot run a WebMCP Operation. */
+  private tools(op: Operation): WebMcpTransport {
+    if (!this.deps.webmcp) throw new ContractError(`${op.name} is a WebMCP Operation, and this run has no Chrome for its tool (Deps.webmcp)`);
+    return this.deps.webmcp;
+  }
+
+  /**
+   * `run` on the tool's page, signed in (the session's cookies go into Chrome): its page's sign-in page, or a 401 or 403
+   * the site answered the page with, renews or signs in as a request's does (reauthenticate) and runs it again, a bot wall
+   * is network with `blocked`, and a request site.never forbids (the page's or the tool's own, aborted) is NeverSent.
+   * Chrome that cannot load the page, or a page the site answered with 5xx or 429, is network, tried again as `send` tries
+   * a request: a read always, a write only before its tool was called. Once a write's tool was called (`called`, or any
+   * error of a call (`calls`) but a `browser-page` one: Chrome closed or a protocol error after the call was sent, too)
+   * it may have taken effect: never called again, and marked as a write not sent again.
+   */
+  private async onToolPage<T extends ToolAnswer | ToolFound>(op: Operation, calls: boolean, run: (cookie: string | undefined) => Promise<T>): Promise<Exclude<T, { kind: "signed-out" | "blocked" | "never" }>> {
+    const write = op.effect === "write";
+    const attempt = async (): Promise<T> => {
+      const session = this.session ?? (await this.ensureSession());
+      const delays = this.deps.retryDelays;
+      let answer: T;
+      for (let tries = 0; ; tries++) {
+        try {
+          answer = await run(headerValue(session.headers, "cookie"));
+          break;
+        } catch (e) {
+          if (e instanceof Failure) throw e; // no Chrome
+          const name = transportName(e);
+          const why = `${this.origin} isn't responding (${name}).`;
+          if (write && calls && !name.startsWith("browser-page")) this.writeUnanswered(why);
+          // A write's page that failed to load: nothing was called yet. Anything else may have reached the tool.
+          if ((write && !name.startsWith("browser-page")) || tries >= delays.length) throw new Failure("network", why);
+          this.deps.note(`${op.name}: ${name}, retrying`);
+          await this.deps.sleep(delays[tries]);
+        }
+      }
+      const called = "called" in answer && answer.called === true;
+      if (answer.kind === "never") {
+        const refused = new NeverSent(answer.rule, op.name, called);
+        if (write && called) this.toolNotResent(refused);
+        this.refuse(refused);
+      }
+      if (answer.kind === "signed-out" && write && called) await this.refuseResend(op, signedOutAnswer(answer), "signed-out");
+      if (answer.kind === "blocked" && write && called) {
+        const blocked = this.blockedFailure(op, answer.by, true);
+        throw this.toolNotResent(new Failure(blocked.kind, blocked.message, { ...blocked.details, writeNotResent: true }));
+      }
+      return answer;
+    };
+    let res = await attempt();
+    while (res.kind === "signed-out" && (await this.reauthenticate())) res = await attempt();
+    if (res.kind === "blocked") throw this.blockedFailure(op, res.by, true);
+    if (res.kind === "signed-out") throw this.authFailure(op, signedOutAnswer(res));
+    return res as Exclude<T, { kind: "signed-out" | "blocked" | "never" }>;
+  }
+
+  /**
+   * Marks a write whose tool was called and ended in `failure` as one not sent again (it may have done part of its work),
+   * as writeUnanswered marks a request's: runTask then ends with `failure`, and every envelope from here on says so.
+   */
+  private toolNotResent<E>(failure: E): E {
+    if (this.log.writeRan) this.log.otherWriteNotResent = true;
+    this.log.writeNotResent = true;
+    this.log.notResent = failure;
+    return failure;
+  }
+
+  /**
+   * A WebMCP Operation (call): its page's tool compared with the Contract as `check` does (toolDrift), so a tool whose
+   * schema changed is that Drift and never called; then called with the variables, its result (or what webmcp.from
+   * picks) parsed by `response`.
+   */
+  private async callTool(op: Operation, vars: unknown): Promise<unknown> {
+    const { page, tool, from } = op.webmcp!;
+    const drift = await this.toolDrift(op);
+    if (drift) throw drift;
+    const answer = await this.onToolPage(op, true, (cookie) => this.tools(op).invoke(page, tool, vars, cookie));
+    if (answer.kind === "missing") return this.fail(op, "webmcp", "", "missing", `the page ${page} no longer registers the tool ${tool}`);
+    if (!this.hook) this.log.answered = true;
+    if (answer.kind === "error") {
+      // The tool's error text is the site's and may hold values: never passed on. A write that threw may have done part of its work.
+      const failure = this.drift(op, "webmcp", "", "tool_error", `the tool ${tool} reported an error`);
+      if (op.effect === "write") {
+        failure.details.writeNotResent = true;
+        this.toolNotResent(failure);
+      }
+      throw failure;
+    }
+    if (op.effect === "write") {
+      if (this.log.writeRan) this.log.otherWriteSent = true;
+      this.log.writeSent = true;
+    }
+    if (!from) return this.parse(op, answer.output);
+    let picked: unknown;
+    try {
+      picked = from(answer.output);
+    } catch {
+      picked = undefined;
+    }
+    if (picked === undefined) return this.fail(op, "webmcp", "from", "no_result", "the tool's result no longer holds what webmcp.from picks");
+    return this.parse(op, picked);
+  }
+
+  /**
+   * `check`, and callTool before every call: whether a WebMCP Operation's tool still matches its Contract on its page
+   * (registered, the same inputSchema and, when the Contract keeps one, outputSchema; prose aside), as webmcp Drift;
+   * undefined when it does. Calls nothing.
+   */
+  async toolDrift(op: Operation): Promise<Failure | undefined> {
+    const { page, tool, inputSchema, outputSchema } = op.webmcp!;
+    await this.ensureSession();
+    await this.probeSession();
+    const found = await this.onToolPage(op, false, (cookie) => this.tools(op).find(page, tool, cookie));
+    if (found.kind === "missing") return this.drift(op, "webmcp", "", "missing", `the page ${page} no longer registers the tool ${tool}`);
+    const diff = [
+      ...schemaDiff(inputSchema, found.tool.inputSchema ?? {}, "inputSchema"),
+      ...(outputSchema ? schemaDiff(outputSchema, found.tool.outputSchema ?? {}, "outputSchema") : []),
+    ];
+    const first = diff[0];
+    return first && this.drift(op, "webmcp", first.path, first.code, `the tool ${tool}'s schema changed at ${first.path} (${first.code})`, diff);
   }
 
   /** The values html.fields picks from the page (or from the HTML html.from finds in a JSON answer); a changed layout is Drift. */

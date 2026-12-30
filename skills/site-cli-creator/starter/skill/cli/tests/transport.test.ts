@@ -10,7 +10,8 @@ import { browserTransport } from "../src/runtime/transport";
 import { defineCommand } from "../src/runtime/command";
 import { defineOperation } from "../src/runtime/operation";
 import { saveSession, stateDir } from "../src/runtime/session";
-import { makeSite, tempHome } from "./helpers";
+import { webmcpTransport } from "../src/runtime/webmcp";
+import { client, failure as failureOf, fakeFetch, loginSite, makeDeps, makeSite, tempHome } from "./helpers";
 
 const skip = !findChrome().path || process.env.SITE_CLI_SKIP_BROWSER === "1";
 const home = tempHome();
@@ -392,4 +393,245 @@ describe.skipIf(skip)("transport browser", () => {
     );
     expect(await run(["ok", "show"], app({ origin: mini.url.origin, transport: "browser" }))).toEqual({ output: { id: "ok", total: 0 }, code: 0 });
   }, 60_000);
+});
+
+describe.skipIf(skip)("WebMCP Operations (#247)", () => {
+  /** What the tools' page sent the site: the notes the write tool added, and the cookie every API request carried. */
+  const notes: string[] = [];
+  const cookies: (string | undefined)[] = [];
+  const TOOLS_PAGE = `<!doctype html><script>
+// find_notes registers late, as a page whose tools come from a script that runs after load.
+setTimeout(() => document.modelContext.registerTool({
+  name: "find_notes", description: "Finds notes.",
+  inputSchema: { type: "object", properties: { word: { type: "string" } }, required: ["word"] },
+  async execute({ word }) { const r = await fetch("/api/notes?word=" + encodeURIComponent(word)); return r.json(); },
+}), 300);
+document.modelContext.registerTool({
+  name: "add_note", description: "Adds a note.",
+  inputSchema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] },
+  annotations: { readOnlyHint: false },
+  async execute({ text }) { const r = await fetch("/api/notes", { method: "POST", body: text }); return r.json(); },
+});
+</script>`;
+  const site = Bun.serve({
+    port: 0,
+    async fetch(req) {
+      const url = new URL(req.url);
+      if (url.pathname === "/notes") return new Response(TOOLS_PAGE, { headers: { "content-type": "text/html" } });
+      cookies.push(cookieOf(req, "sid"));
+      if (url.pathname === "/api/notes" && req.method === "POST") {
+        notes.push(await req.text());
+        return Response.json({ id: `n-${notes.length}` });
+      }
+      if (url.pathname === "/api/notes") return Response.json({ notes: [{ id: "n-0", word: url.searchParams.get("word") }] });
+      return new Response("not found", { status: 404 });
+    },
+  });
+  minis.push(site);
+
+  const input = (name: string) => ({ type: "object", properties: { [name]: { type: "string" } }, required: [name] });
+  const findNotes = defineOperation({
+    name: "find_notes",
+    effect: "read",
+    webmcp: { page: "/notes", tool: "find_notes", inputSchema: input("word") },
+    variables: z.object({ word: z.string().min(1) }),
+    response: z.object({ notes: z.array(z.object({ id: z.string(), word: z.string() })) }),
+    needs: { word: { value: "planted" } },
+  });
+  const addNote = defineOperation({
+    name: "add_note",
+    effect: "write",
+    webmcp: { page: "/notes", tool: "add_note", inputSchema: input("text") },
+    variables: z.object({ text: z.string().min(1) }),
+    response: z.object({ id: z.string() }),
+  });
+  const toolApp = (operations = [findNotes, addNote]): App => {
+    const s = makeSite({ skill: `tools${++n}`, origin: site.url.origin, needsChrome: true, bootstrap: async () => ({ headers: { cookie: "sid=s-1" } }) });
+    return {
+      site: s,
+      operations,
+      commands: [
+        defineCommand({ name: "note find", summary: "find", args: z.object({ word: z.string() }), uses: [findNotes], run: async ({ word }, ctx) => ctx.call(findNotes, { word }) }),
+        defineCommand({ name: "note add", summary: "add", args: z.object({ text: z.string() }), uses: [addNote], run: async ({ text }, ctx) => ctx.call(addNote, { text }) }),
+      ],
+      deps: { env: { SITE_CLI_HOME: `${home.dir}/${s.skill}`, SITE_CLI_TEST: "1", SITE_CLI_NONINTERACTIVE: "1" }, retryDelays: [], note: () => {} },
+    };
+  };
+
+  test("a read calls the page's tool from headless Chrome, once the page has registered it, with the session's cookies; its result is parsed", async () => {
+    cookies.length = 0;
+    expect(await run(["note", "find", "--word", "planted"], toolApp())).toEqual({ output: { notes: [{ id: "n-0", word: "planted" }] }, code: 0 });
+    expect(cookies).toEqual(["s-1"]);
+  }, 60_000);
+
+  test("a write is a dry run that opens nothing without --confirm; with it the tool runs once", async () => {
+    notes.length = 0;
+    const dry = await run(["note", "add", "--text", "planted"], toolApp());
+    expect(dry).toEqual({ output: { dryRun: true, would: { operation: "add_note", variables: { text: "planted" } } }, code: 0 });
+    expect(notes).toEqual([]);
+    expect(await run(["note", "add", "--text", "planted", "--confirm"], toolApp())).toEqual({ output: { id: "n-1" }, code: 0 });
+    expect(notes).toEqual(["planted"]);
+  }, 60_000);
+
+  test("check compares each tool with its Contract and calls only the read; a changed inputSchema is Drift by path (exit 3), and the write is never called", async () => {
+    notes.length = 0;
+    expect(await run(["check"], toolApp())).toEqual({
+      output: { ok: true, operations: [{ operation: "find_notes", effect: "read", status: "ok" }, { operation: "add_note", effect: "write", status: "ok" }] },
+      code: 0,
+    });
+    const stale = defineOperation({ ...addNote, webmcp: { ...addNote.webmcp!, inputSchema: input("body") } });
+    const { output, code } = await run(["check"], toolApp([findNotes, stale]));
+    expect(code).toBe(3);
+    const drifts = (output as any).error.drifts as { fingerprint: string }[];
+    expect(drifts).toHaveLength(1);
+    expect(drifts[0]!.fingerprint).toEndWith(":add_note:webmcp:inputSchema.properties.body:removed");
+    expect(notes).toEqual([]);
+  }, 90_000);
+
+  test("a user's write whose tool's inputSchema changed is the same Drift by path as check's (exit 3), and the tool is never called", async () => {
+    notes.length = 0;
+    const stale = defineOperation({ ...addNote, webmcp: { ...addNote.webmcp!, inputSchema: input("body") } });
+    const app = toolApp([findNotes, stale]);
+    app.commands = [defineCommand({ name: "note add", summary: "add", args: z.object({ text: z.string() }), uses: [stale], run: async ({ text }, ctx) => ctx.call(stale, { text }) })];
+    const { output, code } = await run(["note", "add", "--text", "planted", "--confirm"], app);
+    expect(code).toBe(3);
+    const error = (output as any).error;
+    expect(error.fingerprint).toEndWith(":add_note:webmcp:inputSchema.properties.body:removed");
+    expect(error.writeNotResent).toBeUndefined();
+    expect(notes).toEqual([]);
+  }, 60_000);
+});
+
+describe.skipIf(skip)("WebMCP Operations: what the site says on the tool's page (#247 review)", () => {
+  /** find_notes, registered by a page; its execute fetches `api` and throws on an error answer, as a page's own tool does. */
+  const tool = (api: string) => `document.modelContext.registerTool({
+  name: "find_notes", description: "Finds notes.",
+  inputSchema: { type: "object", properties: { word: { type: "string" } }, required: ["word"] },
+  async execute() { const r = await fetch("${api}"); if (!r.ok) throw new Error("failed"); return r.json(); },
+});`;
+  const html = (script: string, status = 200) => new Response(`<!doctype html><script>${script}</script>`, { status, headers: { "content-type": "text/html" } });
+  const signedIn = (req: Request) => cookieOf(req, "sid") === "new";
+  const site = Bun.serve({
+    port: 0,
+    fetch(req) {
+      const path = new URL(req.url).pathname;
+      if (path === "/down") return html("", 503);
+      if (path === "/tool-down") return html(tool("/api/down"));
+      if (path === "/api/down") return new Response("down", { status: 503 });
+      if (path === "/login") return html("");
+      // An SPA shell: signed out, its script sends the user to the sign-in page after load; signed in, it registers the tool.
+      if (path === "/spa") return html(`setTimeout(() => { if (!document.cookie.includes("sid=new")) location.href = "/login"; else { ${tool("/api/notes")} } }, 200);`);
+      // One whose API refuses an expired sign-in with 401, after which it registers nothing.
+      if (path === "/spa-401") return html(`fetch("/api/me").then((r) => { if (r.ok) { ${tool("/api/notes")} } });`);
+      if (path === "/api/me") return signedIn(req) ? Response.json({ id: "u-1" }) : new Response("", { status: 401 });
+      if (path === "/api/notes") return Response.json({ notes: [] });
+      return new Response("not found", { status: 404 });
+    },
+  });
+  minis.push(site);
+
+  const findOn = (page: string) =>
+    defineOperation({
+      name: "find_notes",
+      effect: "read",
+      webmcp: { page, tool: "find_notes", inputSchema: { type: "object", properties: { word: { type: "string" } }, required: ["word"] } },
+      variables: z.object({ word: z.string().min(1) }),
+      response: z.object({ notes: z.array(z.unknown()) }),
+    });
+  /** A Client whose tools run in real Chrome; its plain fetch is never used, and its sign-in answers with `logins`. */
+  const toolClient = (s: ReturnType<typeof makeSite>, logins: Array<Record<string, string> | null> = []) => {
+    const dir = `${home.dir}/review${++n}`;
+    const d = makeDeps(fakeFetch(() => new Response("unexpected", { status: 500 })).fetch, dir, logins);
+    const tools = webmcpTransport(s, { env: { SITE_CLI_HOME: dir, SITE_CLI_TEST: "1" } });
+    return { c: client(s, { ...d.deps, webmcp: tools }), tools, loginCalls: d.loginCalls, dir };
+  };
+
+  test("a tool's page the site answers with 503 is network after the retries, not webmcp Drift; so is a tool whose own request got 503", async () => {
+    for (const page of ["/down", "/tool-down"]) {
+      const { c, tools } = toolClient(makeSite({ origin: site.url.origin, needsChrome: true }));
+      try {
+        const e = await failureOf(c.call(findOn(page), { word: "planted" }));
+        expect([page, e.kind, e.fingerprint]).toEqual([page, "network", undefined]);
+        expect(e.message).toContain("503");
+      } finally {
+        await tools.close();
+      }
+    }
+  }, 120_000);
+
+  for (const page of ["/spa", "/spa-401"]) {
+    test(`a page that signs the user out after load (${page}): signed out, so the sign-in is renewed and the tool called again`, async () => {
+      const s = loginSite({ origin: site.url.origin });
+      s.login = { ...s.login!, startUrl: `${site.url.origin}/login`, hosts: [], paths: ["/login"] };
+      const { c, tools, loginCalls, dir } = toolClient(s, [{ cookie: "sid=new" }]);
+      saveSession(dir, { headers: { cookie: "sid=old" }, ids: { customerId: "C-1" } });
+      try {
+        expect(await c.call(findOn(page), { word: "planted" })).toEqual({ notes: [] });
+        expect(loginCalls).toEqual([true]);
+      } finally {
+        await tools.close();
+      }
+    }, 120_000);
+  }
+});
+
+describe.skipIf(skip)("WebMCP Operations: a tab used again, and a sign-in wall (#247 review)", () => {
+  const html = (body: string) => new Response(`<!doctype html>${body}`, { headers: { "content-type": "text/html" } });
+  /** A tool whose execute fetches `api` (and returns all the same, whatever it got), or fetches nothing. */
+  const register = (name: string, api?: string) => `document.modelContext.registerTool({
+  name: "${name}", description: "Planted.", inputSchema: { type: "object", properties: {} },
+  async execute() { ${api ? `await fetch("${api}").catch(() => {});` : ""} return { ok: true }; },
+});`;
+  const site = Bun.serve({
+    port: 0,
+    fetch(req) {
+      const path = new URL(req.url).pathname;
+      if (path === "/tools") return html(`<script>${register("forbidden", "/api/forbidden")}${register("plain")}${register("down", "/api/down")}</script>`);
+      if (path === "/api/forbidden") return Response.json({});
+      if (path === "/api/down") return new Response("down", { status: 503 });
+      // A signed-out visitor's sign-in wall: sent there by a script after load, or shown in place of the page.
+      if (path === "/walled") return html(`<script>setTimeout(() => (location.href = "/wall"), 200);</script>`);
+      if (path === "/wall") return html(`<form id="wall_form">sign in</form>`);
+      if (path === "/wall-shown") return html(`<form id="wall_form">sign in</form>`);
+      return new Response("not found", { status: 404 });
+    },
+  });
+  minis.push(site);
+  const env = () => ({ SITE_CLI_HOME: `${home.dir}/reuse${++n}`, SITE_CLI_TEST: "1" });
+
+  test("a call on the same page after one that met a site.never request, or a 5xx, reports only its own: another tool is called, a missing one is missing", async () => {
+    const s = makeSite({ origin: site.url.origin, needsChrome: true, never: [{ path: "/api/forbidden*", why: "planted" }] });
+    const tools = webmcpTransport(s, { env: env() });
+    try {
+      expect(await tools.invoke("/tools", "forbidden", {})).toMatchObject({ kind: "never", called: true });
+      expect((await tools.invoke("/tools", "plain", {})).kind).toBe("done");
+      expect((await tools.invoke("/tools", "down", {})).kind).toBe("done");
+      expect(await tools.find("/tools", "gone")).toEqual({ kind: "missing" });
+      // A request site.never forbids during the call at hand is still reported.
+      expect(await tools.invoke("/tools", "forbidden", {})).toMatchObject({ kind: "never", called: true });
+    } finally {
+      await tools.close();
+    }
+  }, 90_000);
+
+  for (const page of ["/walled", "/wall-shown"]) {
+    test(`an auth "none" tool page that ends on site.signInWall (${page}) is network with blocked sign-in-wall, not webmcp Drift`, async () => {
+      const s = makeSite({ origin: site.url.origin, needsChrome: true, signInWall: { paths: ["/wall"], selector: "form#wall_form" } });
+      const tools = webmcpTransport(s, { env: env() });
+      const d = makeDeps(fakeFetch(() => new Response("unexpected", { status: 500 })).fetch, `${home.dir}/wall${++n}`);
+      const op = defineOperation({
+        name: "find_notes",
+        effect: "read",
+        webmcp: { page, tool: "find_notes", inputSchema: { type: "object", properties: {} } },
+        variables: z.object({}),
+        response: z.object({}),
+      });
+      try {
+        const e = await failureOf(client(s, { ...d.deps, webmcp: tools }).call(op, {}));
+        expect([e.kind, e.details.blocked, e.fingerprint]).toEqual(["network", "sign-in-wall", undefined]);
+      } finally {
+        await tools.close();
+      }
+    }, 60_000);
+  }
 });
