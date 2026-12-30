@@ -292,7 +292,8 @@ export function draftOperation(
   lines.push(`  name: ${JSON.stringify(name)},`);
   if (op.effectUnknown) {
     lines.push("  // A persisted query (hash only) sent by POST: nothing in the Capture says whether it writes, so it");
-    lines.push("  // was treated as a write. Declare its effect from what it does to the user's data.");
+    lines.push("  // was treated as a write. Declare its effect from what it does to the user's data; a write's rebuilt");
+    lines.push("  // graphql below starts with `mutation`, not `query`.");
   }
   lines.push(`  effect: ${JSON.stringify(op.effect)},`);
   lines.push(...(op.kind === "graphql" ? graphqlLines(op, name) : restLines(op)), ...responseLines(op), ...noteLines(op));
