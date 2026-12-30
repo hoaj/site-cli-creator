@@ -30,7 +30,7 @@ import { ContractError, DryRun, Failure, NeverConflict, ProfileUnavailable, notR
 import { blockHost, blockSignal } from "./bot-wall";
 import { PAGE_REQUEST_TIMEOUT_MS, type PageSeen } from "./chrome-context";
 import { decodeBody, parsedBody, readBody } from "./decode-body";
-import { gqlCode, gqlErrors, gqlMessage, gqlPath, gqlServerError, hasRootData, INPUT_CODES, isValidation, unauthenticated } from "./graphql-answer";
+import { gqlCode, gqlErrors, gqlMessage, gqlPath, gqlServerError, hasRootData, INPUT_CODES, isPersistedMiss, isValidation, unauthenticated } from "./graphql-answer";
 import { onSiteDomain, siteDomain } from "./hosts";
 import { extractHtml, htmlMatches, isHtmlType, type HtmlContract } from "./html";
 import { driftFingerprint, errorName, fieldPath, zodDiff, type BreakType } from "./fingerprint";
@@ -177,15 +177,17 @@ function requestHeaders(op: Pick<Operation, "html">, session: Record<string, str
 
 export function buildRequest(op: Operation, vars: unknown, base: { origin: string; graphqlPath?: string; headers: Record<string, string> }): Request {
   const headers = requestHeaders(op, base.headers);
+  if (op.persistedQuery !== undefined) {
+    if (op.graphql === undefined) throw new ContractError(`${op.name} sets persistedQuery but no graphql`);
+    if (!/^[0-9a-f]{64}$/.test(op.persistedQuery.sha256Hash)) throw new ContractError(`${op.name}: persistedQuery.sha256Hash must be 64 lowercase hex characters`);
+  }
   if (op.graphql !== undefined) {
     if (!base.graphqlPath) throw new ContractError(`site.graphqlPath is not set, but ${op.name} is a GraphQL Operation`);
     headers["content-type"] = "application/json";
-    return {
-      method: "POST",
-      url: base.origin + base.graphqlPath,
-      headers,
-      body: JSON.stringify({ operationName: op.name, query: op.graphql, variables: vars ?? {} }),
-    };
+    const doc = op.persistedQuery
+      ? { operationName: op.name, variables: vars ?? {}, extensions: { persistedQuery: { version: 1, sha256Hash: op.persistedQuery.sha256Hash } } }
+      : { operationName: op.name, query: op.graphql, variables: vars ?? {} };
+    return { method: "POST", url: base.origin + base.graphqlPath, headers, body: JSON.stringify(doc) };
   }
   if (!op.rest) throw new ContractError(`${op.name} declares neither graphql nor rest`);
   const v = (vars ?? {}) as Record<string, unknown>;
@@ -1122,6 +1124,8 @@ export class Client {
     if (status === 404 || status === 405) return this.fail(op, "http", "", String(status), `the site no longer serves this request (HTTP ${status})`);
     if (op.graphql !== undefined) {
       const errors = gqlErrors(body);
+      if (op.persistedQuery && errors.some(isPersistedMiss))
+        return this.fail(op, "graphql", "", "PERSISTED_QUERY_NOT_FOUND", "the site no longer knows this persisted query's hash: its frontend now sends another one");
       const invalid = errors.find(isValidation);
       if (invalid) {
         const path = gqlPath(gqlMessage(invalid));

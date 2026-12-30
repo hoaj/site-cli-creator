@@ -126,6 +126,7 @@ Each `src/operations/<name>.ts` exports:
 | `name` | the GraphQL `operationName`, or `METHOD /path` for REST. A read the frontend never sends but the site's own API offers (a list it hardcodes, which a flag needs to resolve a name to an id) is named after its root field, its query written by the agent and recorded once by the Capture ([#252](https://github.com/hoaj/site-cli-creator/issues/252)) |
 | `effect` | `read` or `write`, declared and never inferred from the method |
 | `graphql` / `rest` | the trimmed query: only the fields the CLI reads, not the frontend's text |
+| `persistedQuery` | only for a server that runs only the queries it knows by their hash: the frontend's hash, sent in `extensions.persistedQuery` instead of the text; a hash the server no longer knows is Drift ([#250](https://github.com/hoaj/site-cli-creator/issues/250)) |
 | `html` | when the answer is HTML (below): CSS selectors that pick the values the CLI reads, and `from` when the HTML sits inside a JSON answer |
 | `variables` | a Zod schema, validated before any call (input kind) |
 | `response` | a Zod schema covering only the fields the CLI reads. The script drafts it from the Capture, and the agent cuts it down and decides which fields may be null, because one Capture is too narrow to decide nullability |

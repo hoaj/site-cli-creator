@@ -45,4 +45,6 @@ export function gqlServerError(body: unknown): string | undefined {
   return codes.find((c) => SERVER_CODES.has(c) || c.startsWith("INTERNAL"));
 }
 
+/** A persisted query's hash the server does not know (Apollo's code or message): the frontend changed and sends another hash now (#250). */
+export const isPersistedMiss = (e: GqlError) => gqlCode(e) === "PERSISTED_QUERY_NOT_FOUND" || gqlMessage(e) === "PersistedQueryNotFound";
 export const isValidation = (e: GqlError) => VALIDATION_CODES.has(gqlCode(e)) || VALIDATION_MESSAGE.test(gqlMessage(e));

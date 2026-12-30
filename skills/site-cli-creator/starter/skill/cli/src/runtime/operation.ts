@@ -26,6 +26,12 @@ export type Operation<V extends z.ZodType = z.ZodType, R extends z.ZodType = z.Z
   /** Trimmed GraphQL query: only the fields the CLI reads. POSTed to origin + site.graphqlPath. */
   graphql?: string;
   /**
+   * A server that runs only the queries it knows by their hash (a safelist) refuses query text: then
+   * the request carries this hash in `extensions.persistedQuery` and no `query`, as the frontend sends
+   * it. `graphql` stays: it names what the Operation reads and runs, for `site.never` and `check --writes`.
+   */
+  persistedQuery?: { sha256Hash: string };
+  /**
    * REST request. `:name` segments in `path` are filled from variables. `body` builds the request
    * body from variables, sent as JSON, or form-urlencoded when `bodyType` is "form" (a flat object
    * of strings, numbers, booleans or arrays of them). For `check --writes`, the intercepted request's

@@ -222,6 +222,7 @@ type Operation = {
   name: string;                         // GraphQL operationName, or "METHOD /path/:param"
   effect: "read" | "write";
   graphql?: string;                     // trimmed query text
+  persistedQuery?: { sha256Hash: string }; // sent instead of the text, in extensions.persistedQuery; needs graphql (#250)
   rest?: { method: "GET"|"POST"|"PUT"|"PATCH"|"DELETE"; path: string; body?: (vars) => unknown; bodyType?: "json"|"form"; query?: (vars) => Record<string, QueryValue | QueryValue[] | null | undefined> }; // an array repeats its key
   html?: { from?: (body) => unknown; fields: HtmlFields };  // the answer is HTML (runtime/html.ts, below)
   variables: z.ZodType;                 // validated before any call → input
@@ -301,6 +302,7 @@ class Failure extends Error { kind; message; fingerprint?; diff?; drifts?; stack
 | a redirect hop to another origin (`Answer.end` `offsite` in `fetchFollowing`); a read (GET/HEAD) follows a hop to an https host `site.redirectHosts` matches (`isRedirectHost`) instead, without the headers `hopDrops` names (runtime/never.ts, as `guardFetch`'s: `authorization` and `proxy-authorization`, and `cookie` off the effective origin's domain) | drift (breakType `http`, code = the 3xx status) |
 | `html`: no HTML where expected (`not_html`, path `""`, or `from` when `html.from` throws or returns no string), a list's `in` container gone (`no_match`, path the list's: `notices`, `events[].tags`), inline JSON or a `jsVar` literal that does not parse (`invalid_json`) | drift (breakType `html`) |
 | GraphQL `errors[]` with a validation code / "Cannot query field" | drift (breakType `graphql`) |
+| an Operation with `persistedQuery` answered `PERSISTED_QUERY_NOT_FOUND` or `PersistedQueryNotFound` (`isPersistedMiss`) | drift (breakType `graphql`, code `PERSISTED_QUERY_NOT_FOUND`) |
 | GraphQL/HTTP 400/422 rejecting input that passed `variables` | drift (breakType `input-rejected`) |
 | response fails Zod | drift (breakType `zod`, path, code = Zod issue code) |
 | a command's result fails its `output` schema (`checkOutput()` in `runTask()`, not `call`) | drift (breakType `output`, the command's name for the operation, path in the output schema, code = Zod issue code) |

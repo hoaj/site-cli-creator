@@ -35,6 +35,21 @@ describe("request building", () => {
     expect(JSON.parse(r.body!)).toEqual({ operationName: "getCustomer", query: getCustomer.graphql, variables: { customerId: "C-1" } });
   });
 
+  test("a persisted GraphQL Operation (#250) posts its hash in extensions and no query text, as the frontend does", () => {
+    const hash = "a".repeat(64);
+    const persisted = defineOperation({ ...getCustomer, persistedQuery: { sha256Hash: hash } });
+    const r = buildRequest(persisted, { customerId: "C-1" }, { origin: "https://x.test", graphqlPath: "/gql", headers: {} });
+    expect(r.url).toBe("https://x.test/gql");
+    expect(JSON.parse(r.body!)).toEqual({ operationName: "getCustomer", variables: { customerId: "C-1" }, extensions: { persistedQuery: { version: 1, sha256Hash: hash } } });
+  });
+
+  test("a persistedQuery without graphql, or whose hash is no SHA-256 hex, is a ContractError (#250)", () => {
+    const base = { origin: "https://x.test", graphqlPath: "/gql", headers: {} };
+    const { graphql: _, ...noText } = getCustomer;
+    expect(() => buildRequest(defineOperation({ ...noText, persistedQuery: { sha256Hash: "a".repeat(64) } }), { customerId: "C-1" }, base)).toThrow(ContractError);
+    expect(() => buildRequest(defineOperation({ ...getCustomer, persistedQuery: { sha256Hash: "not-a-hash" } }), { customerId: "C-1" }, base)).toThrow(ContractError);
+  });
+
   test("REST fills :params (encoded), adds query and JSON body", () => {
     const get = buildRequest(getOrder, { orderId: "a/b c", expand: true }, { origin: "https://x.test", headers: {} });
     expect(get.method).toBe("GET");
@@ -1116,6 +1131,17 @@ describe("drift", () => {
     const f = await failure(client(makeSite(), makeDeps(fetch, home.dir).deps).call(listProducts, { customerId: "C" }));
     expect(f.fingerprint).toBe("acme:shop:listProducts:graphql::GRAPHQL_VALIDATION_FAILED");
     expect(f.message).not.toContain("whatever");
+  });
+
+  test("a persisted query's hash the site no longer knows (#250) → drift graphql PERSISTED_QUERY_NOT_FOUND, by code or by Apollo's message", async () => {
+    const persisted = defineOperation({ ...listProducts, persistedQuery: { sha256Hash: "b".repeat(64) } });
+    for (const error of [{ message: "PersistedQueryNotFound", extensions: { code: "PERSISTED_QUERY_NOT_FOUND" } }, { message: "PersistedQueryNotFound" }]) {
+      const { fetch } = fakeFetch(() => json({ errors: [error] }));
+      const f = await failure(client(makeSite(), makeDeps(fetch, home.dir).deps).call(persisted, { customerId: "C" }));
+      expect(f.kind).toBe("drift");
+      expect(f.fingerprint).toBe("acme:shop:listProducts:graphql::PERSISTED_QUERY_NOT_FOUND");
+      expect(f.message).toContain("hash");
+    }
   });
 
   test("GraphQL BAD_USER_INPUT → drift input-rejected, message keeps no server text", async () => {
