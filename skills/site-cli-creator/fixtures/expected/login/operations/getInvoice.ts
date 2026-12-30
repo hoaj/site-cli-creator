@@ -1,6 +1,7 @@
 // From captures/invoice-show/GET-api-invoices-id.shape.json.
 import { z } from "zod";
-import { defineOperation } from "../runtime/operation";
+import { defineOperation, pickFrom } from "../runtime/operation";
+import listInvoices from "./listInvoices";
 
 export default defineOperation({
   name: "GET /api/invoices/:id",
@@ -16,5 +17,6 @@ export default defineOperation({
     status: z.string(),
     lines: z.array(z.object({ text: z.string(), amountDKK: z.number() })),
   }),
-  needs: { id: { from: "GET /api/invoices", pick: (r) => r.invoices[0]?.id } },
+  // pickFrom types r by listInvoices' response, so a callback inside the pick typechecks.
+  needs: { id: pickFrom(listInvoices, (r) => r.invoices.map((i) => i.id)[0]) },
 });

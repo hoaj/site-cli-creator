@@ -7,7 +7,7 @@ import { z } from "zod";
 import { run } from "../src/main";
 import { chainOrder, capturedVariables, check, chromeWriteChecker, compareWrite, isDeclaredRead, isReadOnlyRequest, matchesOperation, parseCaptured, triggerStep, triggerVerdict, withChain, type WriteChecker } from "../src/runtime/check";
 import { Failure } from "../src/runtime/envelope";
-import { defineOperation } from "../src/runtime/operation";
+import { defineOperation, pickFrom } from "../src/runtime/operation";
 import { saveSession } from "../src/runtime/session";
 import { client, fakeFetch, getCustomer, getOrder, happySite, json, listProducts, loginSite, makeApp, makeDeps, makeSite, renameOrder, tempHome } from "./helpers";
 
@@ -47,6 +47,18 @@ describe("chain order", () => {
   test("--op keeps the Operation and its chain; unknown names are input", () => {
     expect(withChain([getOrder, getInvoice, listProducts, getCustomer], "getInvoice").map((o) => o.name)).toEqual(["getInvoice", "listProducts", "getCustomer"]);
     expect(() => withChain([getOrder], "nope")).toThrow(Failure);
+  });
+});
+
+describe("pickFrom (#274)", () => {
+  test("a pick typed by the Operation it reads: a callback inside it typechecks, a field the response lacks does not", () => {
+    const need = pickFrom(listProducts, (r) => r.data.listProducts.filter((p) => p.status === "active").map((p) => p.id)[0]);
+    // @ts-expect-error -- listProducts' response has no data.products
+    pickFrom(listProducts, (r) => r.data.products);
+    expect(need.from).toBe("listProducts");
+    const op = defineOperation({ ...getInvoice, name: "picked", needs: { productId: need } });
+    expect(chainOrder([op, listProducts, getCustomer]).map((o) => o.name)).toEqual(["getCustomer", "listProducts", "picked"]);
+    expect(need.pick({ data: { listProducts: [{ id: "P-1", status: "closed" }, { id: "P-2", status: "active" }] } })).toBe("P-2");
   });
 });
 

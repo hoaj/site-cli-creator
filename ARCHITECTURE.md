@@ -231,7 +231,7 @@ type Operation = {
   webmcp?: { page: string; tool: string; inputSchema: object; outputSchema?: object; from?: (output) => unknown }; // a page's tool instead of a request (runtime/webmcp.ts, below)
   variables: z.ZodType;                 // validated before any call → input
   response: z.ZodType;                  // only fields the CLI reads → Zod failure is Drift
-  needs?: Record<string, { from: "session"; key: string } | { from: string; pick: (result: any) => unknown } | { value: unknown }>; // value: a constant
+  needs?: Record<string, { from: "session"; key: string } | { from: string; pick: (result: any) => unknown } | { value: unknown }>; // value: a constant; pickFrom(op, pick) builds the second, its pick typed by op's response (#274)
   trigger?: (page: Page) => Promise<void>;  // writes only
 };
 ```
