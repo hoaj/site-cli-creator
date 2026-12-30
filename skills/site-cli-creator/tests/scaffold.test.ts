@@ -683,6 +683,29 @@ describe.skipIf(!realStarterReady)("against the real Starter code", () => {
     for (const rel of ["cli/src/site.ts", "cli/package.json"]) expect(differ[0]).not.toContain(rel);
   }, 60_000);
 
+  test("--from warns that a SKILL.md without never markers kept its When NOT to use lines (#282)", () => {
+    const { src, move } = movable("move-markers");
+    const path = join(src, "SKILL.md");
+    const before = readFileSync(path, "utf8");
+    const after = before.replace(/<!-- never:(start|end) -->\n/g, "");
+    expect(after).not.toBe(before);
+    writeFileSync(path, after);
+    const warnings = move();
+    expect(warnings.filter((w) => w.includes("<!-- never:start -->") && w.includes("## When NOT to use")).length).toBe(1);
+  }, 60_000);
+
+  test("--from warns of each ## heading of the old SKILL.md that the new one lacks (#282)", () => {
+    const { src, move } = movable("move-headings");
+    const path = join(src, "SKILL.md");
+    writeFileSync(path, `${readFileSync(path, "utf8")}\n## Ordering rules\n\nAsk first.\n\n\`\`\`sh\n## a comment, not a heading\n\`\`\`\n\n## Store names\n`);
+    const warnings = move();
+    const lost = warnings.filter((w) => w.includes("## Ordering rules"));
+    expect(lost.length).toBe(1);
+    expect(lost[0]).toContain("## Store names");
+    for (const kept of ["## Commands", "## When it fails", "a comment"]) expect(lost[0]).not.toContain(kept);
+    expect(warnings.some((w) => w.includes("never:start"))).toBe(false);
+  }, 60_000);
+
   test("the generated skill's runtime tests pass once the placeholders are filled", () => {
     const cli = join(work, "real", "skills", "shop", "cli");
     symlinkSync(join(SKILL_ROOT, "..", "..", "node_modules"), join(cli, "node_modules"));

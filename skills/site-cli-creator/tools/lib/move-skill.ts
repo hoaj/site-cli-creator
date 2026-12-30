@@ -105,9 +105,8 @@ export function carrySkill(moved: MovedSkill, skillDir: string, target: { plugin
   let siteSource = moved.siteSource;
   for (const field of PLUGIN_FIELDS) siteSource = siteSource.replace(fieldLine(field), (_line, before: string) => `${before}"${values[field]}"`);
   writeFileSync(join(skillDir, "cli/src/site.ts"), siteSource);
-  carrySkillMd(join(moved.dir, "SKILL.md"), join(skillDir, "SKILL.md"));
+  const warnings = carrySkillMd(join(moved.dir, "SKILL.md"), join(skillDir, "SKILL.md"));
 
-  const warnings: string[] = [];
   const literals = moved.repo !== target.repo ? [moved.repo] : [];
   if (moved.plugin !== target.plugin) literals.push(`${moved.plugin}-feedback`, `${moved.plugin}-deploy`);
   for (const rel of [...copied, "cli/src/site.ts", "SKILL.md"]) {
@@ -137,9 +136,15 @@ export function carrySkill(moved: MovedSkill, skillDir: string, target: { plugin
   return warnings;
 }
 
-/** The moved SKILL.md's hand-written parts: its description line and the `## When NOT to use` lines above the never list. */
-function carrySkillMd(from: string, to: string): void {
-  if (!existsSync(from)) return;
+/** The `## ` headings of a Markdown text, outside its code blocks. */
+const headings = (text: string) => text.replace(/^```[\s\S]*?^```/gm, "").match(/^## .+$/gm) ?? [];
+
+/**
+ * Carries the moved SKILL.md's description line and the `## When NOT to use` lines above its never list: its other
+ * hand-written parts are left to the maintainer. Returns what to tell them.
+ */
+function carrySkillMd(from: string, to: string): string[] {
+  if (!existsSync(from)) return [];
   const old = readText(from);
   let text = readFileSync(to, "utf8");
   const description = /^description: .*$/m.exec(/^---\n([\s\S]*?)\n---\n/.exec(old)?.[1] ?? "")?.[0];
@@ -148,4 +153,13 @@ function carrySkillMd(from: string, to: string): void {
   const lines = section.exec(old)?.[2];
   if (lines !== undefined) text = text.replace(section, (_m, heading: string, _lines: string, never: string) => heading + lines + never);
   writeFileSync(to, text);
+
+  const warnings: string[] = [];
+  if (!old.includes("<!-- never:start -->")) {
+    warnings.push(`the moved skill's SKILL.md has no <!-- never:start --> marker, so its hand-written \`## When NOT to use\` lines were not carried: copy them from ${from} into ${to}`);
+  }
+  const kept = new Set(headings(text));
+  const lost = headings(old).filter((h) => !kept.has(h));
+  if (lost.length) warnings.push(`the new SKILL.md lacks these sections of the moved skill's (${from}), not carried: ${lost.join(", ")}. Copy those the skill needs into ${to}`);
+  return warnings;
 }
