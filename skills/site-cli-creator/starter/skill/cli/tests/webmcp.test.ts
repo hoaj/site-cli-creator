@@ -36,14 +36,17 @@ const addNote = defineOperation({
 
 const pageTool = (name: string, inputSchema: Record<string, unknown> = INPUT): PageTool => ({ toolId: `t-${name}`, frameId: "f-1", name, description: "planted", inputSchema });
 
-/** A Deps.webmcp that answers from queues and records every use. */
+/** The tools as the page registers them when nothing else is queued: as their Contracts have them. */
+const REGISTERED: Record<string, Record<string, unknown>> = { find_notes: INPUT, add_note: addNote.webmcp!.inputSchema };
+
+/** A Deps.webmcp that answers from queues and records every use; `find` without a queued answer finds the tool as REGISTERED has it. */
 function fakeTools(answers: Array<ToolAnswer | Error> = [], found: ToolFound[] = []) {
   const invoked: { page: string; tool: string; input: unknown; cookie?: string }[] = [];
   const finds: string[] = [];
   const webmcp: WebMcpTransport = {
     async find(page, tool) {
       finds.push(`${page} ${tool}`);
-      return found.shift() ?? { kind: "missing" };
+      return found.shift() ?? (REGISTERED[tool] ? { kind: "tool", tool: pageTool(tool, REGISTERED[tool]) } : { kind: "missing" });
     },
     async invoke(page, tool, input, cookie) {
       invoked.push({ page, tool, input, cookie });
@@ -237,6 +240,35 @@ describe("a WebMCP Operation's call", () => {
     expect([e.kind, e.fingerprint]).toEqual(["drift", "acme:shop:find_notes:auth::403"]);
   });
 
+  test("a tool whose published inputSchema changed is webmcp Drift by path, as check's, and is never called: a read, and a write that is not marked as one that may have taken effect", async () => {
+    const renamed = { type: "object", properties: { term: { type: "string" } }, required: ["term"] };
+    const tools = fakeTools([], [{ kind: "tool", tool: pageTool("find_notes", renamed) }]);
+    const read = await failure(toolClient(tools).c.call(findNotes, { word: "planted" }));
+    expect([read.kind, read.fingerprint]).toEqual(["drift", "acme:shop:find_notes:webmcp:inputSchema.properties.word:removed"]);
+    expect(read.details.diff).toEqual([
+      { path: "inputSchema.properties.word", code: "removed" },
+      { path: "inputSchema.properties.term", code: "added" },
+      { path: "inputSchema.required", code: "changed" },
+    ]);
+    const writes = fakeTools([], [{ kind: "tool", tool: pageTool("add_note", { type: "object", properties: { note: { type: "string" } }, required: ["note"] }) }]);
+    const w = toolClient(writes, makeSite(), true).c;
+    const write = await failure(w.call(addNote, { text: "planted" }));
+    expect([write.kind, write.fingerprint, write.details.writeNotResent]).toEqual(["drift", "acme:shop:add_note:webmcp:inputSchema.properties.text:removed", undefined]);
+    expect([w.writeSent, w.writeNotResent]).toEqual([false, false]);
+    expect([...tools.invoked, ...writes.invoked]).toEqual([]);
+  });
+
+  test("an outputSchema the Contract keeps is compared before the call too; one it does not keep is not", async () => {
+    const op = defineOperation({ ...findNotes, webmcp: { ...findNotes.webmcp!, outputSchema: { type: "object", properties: { notes: { type: "array" } } } } });
+    const changed = { ...pageTool("find_notes"), outputSchema: { type: "object", properties: { items: { type: "array" } } } };
+    const tools = fakeTools([{ kind: "done", output: { notes: [] } }], [{ kind: "tool", tool: changed }, { kind: "tool", tool: changed }]);
+    const { c } = toolClient(tools);
+    const e = await failure(c.call(op, { word: "planted" }));
+    expect(e.fingerprint).toBe("acme:shop:find_notes:webmcp:outputSchema.properties.notes:removed");
+    expect(tools.invoked).toEqual([]);
+    expect(await c.call(findNotes, { word: "planted" })).toEqual({ notes: [] });
+  });
+
   test("a write whose tool never answered, or threw: it may have taken effect, so it is marked not sent again", async () => {
     const tools = fakeTools([Object.assign(new Error("x"), { code: "browser-tool-timeout" }), { kind: "error" }]);
     const timedOut = await failure(toolClient(tools, makeSite(), true).c.call(addNote, { text: "planted" }));
@@ -249,14 +281,14 @@ describe("a WebMCP Operation's call", () => {
 });
 
 describe("check over WebMCP Operations", () => {
-  test("a read: its tool is compared with the Contract, then called; a write: compared only, never called, without --writes too", async () => {
-    const tools = fakeTools([{ kind: "done", output: { notes: [] } }], [{ kind: "tool", tool: pageTool("find_notes") }, { kind: "tool", tool: pageTool("add_note", addNote.webmcp!.inputSchema) }]);
+  test("a read: its tool is compared with the Contract, then called (which compares it again); a write: compared only, never called, without --writes too", async () => {
+    const tools = fakeTools([{ kind: "done", output: { notes: [] } }]);
     const result = await check(toolClient(tools).c, [findNotes, addNote], {});
     expect(result.operations).toEqual([
       { operation: "find_notes", effect: "read", status: "ok" },
       { operation: "add_note", effect: "write", status: "ok" },
     ]);
-    expect(tools.finds).toEqual(["/notes find_notes", "/notes add_note"]);
+    expect(tools.finds).toEqual(["/notes find_notes", "/notes find_notes", "/notes add_note"]);
     expect(tools.invoked.map((i) => i.tool)).toEqual(["find_notes"]);
   });
 

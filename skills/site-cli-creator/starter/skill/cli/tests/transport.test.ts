@@ -487,6 +487,19 @@ document.modelContext.registerTool({
     expect(drifts[0]!.fingerprint).toEndWith(":add_note:webmcp:inputSchema.properties.body:removed");
     expect(notes).toEqual([]);
   }, 90_000);
+
+  test("a user's write whose tool's inputSchema changed is the same Drift by path as check's (exit 3), and the tool is never called", async () => {
+    notes.length = 0;
+    const stale = defineOperation({ ...addNote, webmcp: { ...addNote.webmcp!, inputSchema: input("body") } });
+    const app = toolApp([findNotes, stale]);
+    app.commands = [defineCommand({ name: "note add", summary: "add", args: z.object({ text: z.string() }), uses: [stale], run: async ({ text }, ctx) => ctx.call(stale, { text }) })];
+    const { output, code } = await run(["note", "add", "--text", "planted", "--confirm"], app);
+    expect(code).toBe(3);
+    const error = (output as any).error;
+    expect(error.fingerprint).toEndWith(":add_note:webmcp:inputSchema.properties.body:removed");
+    expect(error.writeNotResent).toBeUndefined();
+    expect(notes).toEqual([]);
+  }, 60_000);
 });
 
 describe.skipIf(skip)("WebMCP Operations: what the site says on the tool's page (#247 review)", () => {

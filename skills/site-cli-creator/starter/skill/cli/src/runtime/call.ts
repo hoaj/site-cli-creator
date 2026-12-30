@@ -23,7 +23,7 @@
 // | other non-2xx                                          | drift http                           |
 // | html: no HTML where expected, a container gone, bad inline JSON | drift html (path, not_html/no_match/invalid_json) |
 // | response (or the values html.fields picked) fails Zod  | drift zod (path, Zod issue code)     |
-// | webmcp: the tool gone from its page, or it threw         | drift webmcp (missing, tool_error); a write whose tool was called: writeNotResent |
+// | webmcp: the tool gone from its page, its inputSchema (or a kept outputSchema) changed, or it threw | drift webmcp (missing; added/removed/changed by schema path, not called; tool_error); a write whose tool was called: writeNotResent |
 // | anything else thrown                                   | bug (caught in main)                 |
 //
 // transport "browser" changes only how a request is sent (deps.fetch from runtime/transport.ts);
@@ -1251,9 +1251,15 @@ export class Client {
     return failure;
   }
 
-  /** A WebMCP Operation (call): its page's tool called with the variables; its result (or what webmcp.from picks) parsed by `response`. */
+  /**
+   * A WebMCP Operation (call): its page's tool compared with the Contract as `check` does (toolDrift), so a tool whose
+   * schema changed is that Drift and never called; then called with the variables, its result (or what webmcp.from
+   * picks) parsed by `response`.
+   */
   private async callTool(op: Operation, vars: unknown): Promise<unknown> {
     const { page, tool, from } = op.webmcp!;
+    const drift = await this.toolDrift(op);
+    if (drift) throw drift;
     const answer = await this.onToolPage(op, (cookie) => this.tools(op).invoke(page, tool, vars, cookie));
     if (answer.kind === "missing") return this.fail(op, "webmcp", "", "missing", `the page ${page} no longer registers the tool ${tool}`);
     if (!this.hook) this.log.answered = true;
@@ -1282,8 +1288,9 @@ export class Client {
   }
 
   /**
-   * `check`: whether a WebMCP Operation's tool still matches its Contract on its page (registered, the same inputSchema
-   * and, when the Contract keeps one, outputSchema; prose aside), as webmcp Drift; undefined when it does. Calls nothing.
+   * `check`, and callTool before every call: whether a WebMCP Operation's tool still matches its Contract on its page
+   * (registered, the same inputSchema and, when the Contract keeps one, outputSchema; prose aside), as webmcp Drift;
+   * undefined when it does. Calls nothing.
    */
   async toolDrift(op: Operation): Promise<Failure | undefined> {
     const { page, tool, inputSchema, outputSchema } = op.webmcp!;
