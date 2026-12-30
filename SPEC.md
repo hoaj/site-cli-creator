@@ -160,7 +160,7 @@ The Zod schema is both the runtime parser and the TypeScript type, so Drift show
 - **`check`** refuses a registry that holds such an Operation. With `--writes`, a trigger request that matches is aborted, even when another rule would let it through (a redirect hop too), and it is reported in `warnings`.
 - **A Starter test** checks the plugin's registry and the source of its Contracts, commands, shared code and `site.ts` hooks, so the plugin's CI fails on a match.
 
-`regen` lists the entries under the CLI skill's `## When NOT to use`. `help` and the MCP server's instructions list them too.
+`regen` lists the entries under the CLI skill's `## When NOT to use`, one line per reason: entries with the same `why` share it, naming each request ([#261](https://github.com/hoaj/site-cli-creator/issues/261)). `help` and the MCP server's instructions list them the same way. None of them adds that the user does it on the site: an entry's `why` says so where it fits.
 
 ## 7. Login, bootstrap and session
 
