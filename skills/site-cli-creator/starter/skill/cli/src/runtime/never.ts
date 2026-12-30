@@ -548,6 +548,12 @@ export function stripSettings(text: string, auth?: Auth): string {
   return out + text.slice(from);
 }
 
+/** `<METHOD> <host><path>`, no query: how a Chrome window (the sign-in's, transport "browser"'s tab) names a request site.never aborted. */
+export function requestLabel(method: string, url: string): string {
+  const u = URL.canParse(url) ? new URL(url) : undefined;
+  return `${method} ${u ? `${u.host}${u.pathname}` : "?"}`;
+}
+
 /** site.never for `help` and the MCP instructions: each rule's label and reason. */
 export function neverList(site: Site): { request: string; why: string }[] {
   return rules(site).map((r) => ({ request: neverRuleLabel(r), why: r.why }));

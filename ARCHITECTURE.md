@@ -59,7 +59,7 @@ The repo root also gets `.github/workflows/site-cli-creator.yml` (the generator'
 | `__OWNER__` | GitHub owner of the plugin repo | `hoaj` |
 | `__DESCRIPTION__` | one-line plugin description | |
 | `__MAINTAINER__` | GitHub login of the maintainer | `hoaj` |
-| `__GENERATOR_VERSION__` | site-cli-creator's own version | `0.39.0` |
+| `__GENERATOR_VERSION__` | site-cli-creator's own version | `0.39.1` |
 | `__ORIGIN__` | the site origin | `https://www.yousee.dk` |
 | `__AUTH__` | `login` or `none` | |
 | `__PREFIX__` | what release tags, workflow names and workflow files start with: empty in a plugin's own repo, `<plugin>-` in a shared repo | `yousee-` |
@@ -390,6 +390,7 @@ class Failure extends Error { kind; message; fingerprint?; diff?; drifts?; stack
 - `browserTransport(site, {env, note})` → `{fetch, close}`. task.ts's `defaultDeps()` uses it for `Deps.fetch` when `site.transport === "browser"` (and a test passed no `fetch`), so site hooks get it as `ctx.fetch` too, and `Deps.release()` calls `close()`. The Client builds, follows redirects (`fetchFollowing`, `redirect: "manual"`), classifies and parses exactly as with plain fetch.
 - **Opening the tab:** the first request opens Chrome:
   - **Context:** always `launchInMemory()` with `blockServiceWorkers`, which keeps nothing on disk; never the skill's `profile/`, which stays the login's. Headless unless `browserWindow` (`runsHeadless(site, env)` in chrome-context.ts, which the write checker shares).
+  - **site.never** (#276): with a non-empty list, the context gets `routeRefusals()` at launch and each tab `refuseRedirects()` before it loads anything, so a request any tab sends that `forbiddenRequest()` matches is aborted (its first URL and every redirect hop), and noted once per `requestLabel()` (`<METHOD> <host><path>`). The Client's own requests are refused earlier, by `guardFetch`; what reaches the route is the pages' own. Each guarded tab also gets `chromeRedirects()`, below.
   - **Cookies:** the first request's `cookie` header (the session's) is set on `<origin>/` before the front page loads and again after it (`setCookies()`, replacing cookies of the same name), so the session wins over what the page set, as with plain fetch.
   - **A `site.redirectHosts` host** (#246): a read (GET, HEAD) of another origin that `isRedirectHost` matches (fetchFollowing's hop) goes from a tab of its own on that origin, opened in the same Chrome (the origin's tab first) as below with `<host origin>/` for `<origin>/` and the hop's `cookie` header (what `hopDrops` left), so it is same-origin there: from the origin's tab, a host without CORS headers fails it as `browser-TypeError`. Tabs are kept by origin for the run; a write there, and any other origin, is fetched from the origin's tab.
   - **Page:** it opens `<origin>/` (`waitUntil: "commit"`, 30 s), waits for `load` for up to 30 s (on some pages it never fires, #230: what is still loading is then stopped, so no late answer replaces the session's cookies), then for `networkidle` for up to 5 s, so a challenge page that sets its cookie and reloads finishes first. If the page ends off the origin, `<origin>/` is fulfilled once with a blank page by `page.route`, so the tab has the origin and reaches no one.
@@ -397,7 +398,7 @@ class Failure extends Error { kind; message; fingerprint?; diff?; drifts?; stack
   - **Like fetch:** `redirect` is the caller's, `"follow"` by default; the Client passes `"manual"`. A `Request` input gives its URL, method, headers and body. A body is text, or `URLSearchParams` sent as a form (`content-type` set when missing); any other body is a TypeError.
   - **Headers:** those Chrome owns (`cookie`, `user-agent`, `origin`, `referer`, `host`, `content-length`, `sec-*`, `proxy-*` …) are dropped.
   - **Responses:** Playwright's `response` events (resource type `fetch`) are kept by URL while the request runs, waiting up to 2 s for a late one.
-    - An `opaqueredirect` answer becomes a `Response` with that 3xx response's status and `Location`.
+    - An `opaqueredirect` answer becomes a `Response` with that 3xx response's status and `Location`. Under site.never's route Playwright sends no `response` event for a manual redirect, so a guarded tab reads it from Chrome's `Network.requestWillBeSent` (`redirectResponse`, resource type `Fetch`) over a CDP session of its own (`chromeRedirects()`); Playwright's event wins when there is one.
     - Any other answer becomes a `Response` with the page's status and its bytes (base64 from the page, since its `Response.text()` is always UTF-8; no body for 101/204/205/304) and Chrome's headers for its final URL (`headersArray()`, `Set-Cookie` included), or the page's when Chrome reported none.
 - **Errors:** each throws an error with `code: "browser-<reason>"`, which the Client treats as a transport error (retries, then network).
   - **The request fails in the page, or a redirect comes with no event:** that error, nothing more.
