@@ -176,14 +176,22 @@ function isTextId(id: string): boolean {
   return id.split(/[-_]/).filter(Boolean).length >= 4;
 }
 
+/** An element's id and class names as they may be shown, here and in a failed --script's error (#291): without the id-like classes, data in a name as `:id`, classes in their order. */
+export function elementNames(id: string | undefined, classAttr = ""): { id?: string; classes: string[] } {
+  const raw = classAttr.split(/\s+/).filter((c) => c && !isIdLike(c));
+  const record = isCmsRecord(raw);
+  return {
+    ...(id ? { id: isIdLike(id) || isTextId(id) ? ":id" : withoutValues(id, record) } : {}),
+    classes: [...new Set(raw.map((c) => withoutValues(c, record)))],
+  };
+}
+
 function describe(el: Element): Omit<HtmlNode, "tag"> {
   const out: Omit<HtmlNode, "tag"> = {};
   const attribs = el.attribs ?? {};
-  const raw = (attribs.class ?? "").split(/\s+/).filter((c) => c && !isIdLike(c));
-  const record = isCmsRecord(raw);
-  if (attribs.id !== undefined && attribs.id !== "") out.id = isIdLike(attribs.id) || isTextId(attribs.id) ? ":id" : withoutValues(attribs.id, record);
-  const classes = [...new Set(raw.map((c) => withoutValues(c, record)))].sort();
-  if (classes.length) out.classes = classes;
+  const names = elementNames(attribs.id, attribs.class);
+  if (names.id) out.id = names.id;
+  if (names.classes.length) out.classes = names.classes.sort();
   const attrs = Object.keys(attribs)
     .map((a) => a.toLowerCase())
     .filter((a) => a !== "id" && a !== "class" && a !== "style" && !isValueLikeKey(a))

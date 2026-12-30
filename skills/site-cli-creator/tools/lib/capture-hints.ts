@@ -1,8 +1,8 @@
 // What a finished Capture tells the agent to look at next (`hints` in its output).
 import { tokenMatches } from "../../starter/skill/cli/src/runtime/site";
+import { elementNames } from "./html-outline";
 import type { OperationShape, SocketEntry } from "./operation-shape";
 import { firstLine } from "./output";
-import { isIdLike } from "./shape";
 
 export type CaptureFacts = {
   /** The origin the Capture recorded (site.ts origin or --origin): site.ts `headers` reach its host only. */
@@ -140,14 +140,12 @@ export const BLOCKED_HINT =
 /** ANSI escape codes, as Playwright's call log carries them. */
 const ANSI = /\x1b\[[0-9;]*m/g;
 
-/** An element as a failed --script's error names it (#291): tag, id and classes only, never its text or other attributes; an id or class that isIdLike or holds a run of 2+ digits is `:id`. */
+/** An element as a failed --script's error names it (#291): tag, id and classes only, never its text or other attributes; id and classes as an HTML outline shows them (elementNames). */
 function elementOutline(startTag: string): string {
   const tag = startTag.match(/^<([a-zA-Z][\w-]*)/)?.[1]?.toLowerCase() ?? "element";
   const attr = (name: string) => startTag.match(new RegExp(`\\s${name}="([^"]*)"`))?.[1];
-  const value = (v: string) => (isIdLike(v) || /\d{2,}/.test(v) ? ":id" : v);
-  const id = attr("id");
-  const classes = [...new Set((attr("class") ?? "").split(/\s+/).filter(Boolean).map(value))];
-  return `<${tag}${id ? ` id="${value(id)}"` : ""}${classes.length ? ` class="${classes.join(" ")}"` : ""}>`;
+  const { id, classes } = elementNames(attr("id"), attr("class"));
+  return `<${tag}${id ? ` id="${id}"` : ""}${classes.length ? ` class="${classes.join(" ")}"` : ""}>`;
 }
 
 const WAIT_NOTE = "the calls the start page makes while it loads are sent before the --script starts (the tool waits up to 10 s for its load event), so a waitForResponse or waitForRequest at the script's start may wait for a call that has already answered: start by waiting for an element the Task needs, and wait for a response only after an action the script takes itself (reference/add-task.md, --script)";
@@ -166,7 +164,9 @@ export function unansweredHint(ops: string[]): string {
 export function scriptFailure(message: string): string {
   const text = message.replace(ANSI, "");
   const notes: string[] = [];
-  const tag = text.split("\n").find((l) => l.includes(" intercepts pointer events"))?.match(/<[a-zA-Z][^>]*>/)?.[0];
+  const line = text.split("\n").find((l) => l.includes(" intercepts pointer events"));
+  // `<child> from <root> subtree` names the subtree's root: the banner, not the part of it the click hit.
+  const tag = line?.match(/(?:<\/[\w-]+>|\/>) from (<[a-zA-Z][^>]*>).* subtree intercepts/)?.[1] ?? line?.match(/<[a-zA-Z][^>]*>/)?.[0];
   if (tag) notes.push(`${elementOutline(tag)} intercepts pointer events: something covers the target, such as a cookie banner; accept or close it in the script first (reference/add-task.md, --script)`);
   if (/exceeded while waiting for event "(?:request|response)/.test(text)) notes.push(WAIT_NOTE);
   return firstLine(text) + notes.map((n) => ` (${n})`).join("");

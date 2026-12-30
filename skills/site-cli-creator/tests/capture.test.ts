@@ -380,7 +380,7 @@ fetch("http://localhost:PORT/data/profile").then((r) => r.json()).then(() => fet
 </script></body></html>`;
 
 // A cookie banner that covers the page (#291): a click under it times out. Its text is personal data.
-const COVERED_PAGE = `<!doctype html><html><body><label id="filter">Filter</label><div id="consent" class="cookie-banner" style="position:fixed;inset:0;background:#fff">${SECRETS[2]}</div><script>fetch("/data/profile").then((r) => r.json()).then(() => (window.loaded = true));</script></body></html>`;
+const COVERED_PAGE = `<!doctype html><html><body><label id="filter">Filter</label><div id="consent" class="cookie-banner" style="position:fixed;inset:0;background:#fff"><p style="position:absolute;inset:0;margin:0">${SECRETS[2]}</p></div><script>fetch("/data/profile").then((r) => r.json()).then(() => (window.loaded = true));</script></body></html>`;
 
 // A page whose data is there when the script starts, and a call that never answers (#269).
 const UNANSWERED_PAGE = `<!doctype html><html><body><script>
