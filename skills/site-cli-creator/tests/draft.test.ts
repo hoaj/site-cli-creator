@@ -710,6 +710,23 @@ describe("draft-contract.ts", () => {
     expect(fromExplore.out.mergedFrom).toEqual(["captures/invoice-show/GET-api-invoices-id.shape.json"]);
   }, 30_000);
 
+  test("a shape file of a Capture marked scriptFailed is refused, and never merged into another Task's draft (#281)", () => {
+    const [current] = capture([{ req: { url: `${ORIGIN}/api/invoices/1001` }, body: { id: "x", total: 12 } }]);
+    const [partial] = capture([{ req: { url: `${ORIGIN}/api/invoices/1002` }, body: { id: "y", total: "12.00" } }]);
+    for (const [task, op] of [["invoice-show", current], ["invoice-list", partial]] as const) {
+      mkdirSync(join(work, "failed", "captures", task), { recursive: true });
+      writeFileSync(join(work, "failed", "captures", task, "GET-api-invoices-id.shape.json"), JSON.stringify(op));
+    }
+    writeFileSync(join(work, "failed", "captures", "invoice-list", "index.json"), JSON.stringify({ scriptFailed: true, operations: [] }));
+    const refused = run(join(work, "failed", "captures", "invoice-list", "GET-api-invoices-id.shape.json"));
+    expect(refused.code).toBe(1);
+    expect(refused.out.error.message).toContain("this Capture's --script failed (its index.json says scriptFailed): capture the Task again first");
+    const other = run(join(work, "failed", "captures", "invoice-show", "GET-api-invoices-id.shape.json"));
+    expect(other.code).toBe(0);
+    expect(other.out.mergedFrom).toBeUndefined();
+    expect(other.out.source).not.toContain("z.union");
+  }, 30_000);
+
   test("--help prints the usage and every flag's meaning, exit 0", () => {
     const r = run("--help");
     expect(r.code).toBe(0);
