@@ -69,9 +69,9 @@ function pageSummary(entries: CaptureEntry[]): PageSummary[] {
   return [...pages.values()].map(({ path, document, operations }) => ({ path, ...(document ? { document } : {}), operations }));
 }
 
-type SiteHints = { origin?: string; loginHosts: string[]; tokenRequest?: string | RegExp };
+type SiteHints = { origin?: string; loginHosts: string[]; tokenRequest?: string | RegExp; headers?: string[] };
 
-/** Origin, login hosts and a login skill's tokenRequest from the skill's site.ts, when it can be loaded. */
+/** Origin, login hosts, a login skill's tokenRequest and the names of its `headers` from the skill's site.ts, when it can be loaded. */
 async function siteHints(skillDir: string): Promise<SiteHints> {
   const file = join(skillDir, "cli", "src", "site.ts");
   if (!existsSync(file)) return { loginHosts: [] };
@@ -80,12 +80,14 @@ async function siteHints(skillDir: string): Promise<SiteHints> {
       origin?: unknown;
       auth?: unknown;
       login?: { hosts?: unknown; tokenRequest?: unknown };
+      headers?: unknown;
     };
     const hosts = Array.isArray(site?.login?.hosts) ? site.login.hosts.filter((h): h is string => typeof h === "string") : [];
     const origin = typeof site?.origin === "string" && /^https?:\/\//.test(site.origin) ? site.origin : undefined;
     const token = site?.login?.tokenRequest;
     const tokenRequest = site?.auth === "login" && (typeof token === "string" || token instanceof RegExp) ? token : undefined;
-    return { origin, loginHosts: hosts, ...(tokenRequest !== undefined ? { tokenRequest } : {}) };
+    const headers = site?.headers && typeof site.headers === "object" ? Object.keys(site.headers) : [];
+    return { origin, loginHosts: hosts, headers, ...(tokenRequest !== undefined ? { tokenRequest } : {}) };
   } catch (error) {
     progress(`site.ts not loaded (${(error as Error).message}); using --url's origin`);
     return { loginHosts: [] };
@@ -268,6 +270,8 @@ type Options = {
   origin: string;
   loginHosts: string[];
   tokenRequest?: string | RegExp;
+  /** The header names site.ts `headers` sends. */
+  siteHeaders: string[];
   write: boolean;
   writeOp?: string;
   allowRead: string[];
@@ -360,6 +364,7 @@ async function parseOptions(argv: string[]): Promise<Options> {
     origin,
     loginHosts,
     tokenRequest: site.tokenRequest,
+    siteHeaders: site.headers ?? [],
     write: values.write,
     writeOp: values["write-op"],
     allowRead: values["allow-read"],
@@ -764,6 +769,7 @@ await runTool(async () => {
 
   if (scriptError) fail(`--script failed: ${firstLine(scriptError.message)} (shapes so far written to ${dir}).${suspectNote}${refusedNote}${deniedNote}${blockNote}${persistedNote}`, blocked);
   const hints = captureHints({
+    origin,
     refused,
     denied,
     write: options.write,
@@ -781,6 +787,7 @@ await runTool(async () => {
     explore,
     tokenRequest: options.tokenRequest,
     sentUrl: (op) => recorder.sentUrl(op),
+    siteHeaders: options.siteHeaders,
   });
   return {
     task,

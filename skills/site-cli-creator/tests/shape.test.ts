@@ -1168,6 +1168,39 @@ describe("WebSockets (#90)", () => {
   });
 });
 
+describe("client-identification headers (#250)", () => {
+  test("#250: client-identification headers the frontend sent (apollographql-*, x-*client*) get a hint naming them for site.ts headers, before the bot-block ladder; none once site.ts sends them", () => {
+    const origin = "https://www.shop.example";
+    const r = new CaptureRecorder({ origin });
+    const sent = (headers: Record<string, string>, operationName: string) =>
+      r.record(r.plan(req({ url: `${origin}/graphql`, method: "POST", headers: { "content-type": "application/json", ...headers }, postData: json({ operationName, query: `query ${operationName} { x }` }) }))!, {
+        response: { status: 200, headers: { "content-type": "application/json" }, body: json({ data: { x: 1 } }) },
+      });
+    sent({ "apollographql-client-name": "shop-web", "apollographql-client-version": "4.2.0", "X-Shop-Client": "web" }, "listEvents");
+    // Headers that carry a value per request or per device, not the app's name: never pinned in site.ts.
+    sent({ "x-request-id": SECRETS.uuid, "x-client-data": "abc", "x-client-transaction-id": "t", "x-client-uuid": SECRETS.uuid, "x-client-ip": "1", "x-client-sku": "s", "x-client-current-telemetry": "c", "x-ms-client-request-id": "r" }, "listCategories");
+    // site.headers reaches only the origin: a call to another host of the site does not count.
+    r.record(r.plan(req({ url: "https://api.shop.example/graphql", method: "POST", headers: { "content-type": "application/json", "x-other-client": "web" }, postData: json({ operationName: "elsewhere", query: "query elsewhere { x }" }) }))!, {
+      response: { status: 200, headers: { "content-type": "application/json" }, body: json({ data: { x: 1 } }) },
+    });
+    const facts = { origin, write: false, operations: r.operations(), loginHosts: [], signInHosts: [], suspects: [], blockedElsewhere: [], blockedRequests: [], blockedRedirects: [], sockets: [], explore: false };
+    const hint = captureHints(facts).filter((h) => h.includes("client-identification"));
+    expect(hint).toHaveLength(1);
+    expect(hint[0]).toContain("(apollographql-client-name, apollographql-client-version, x-shop-client)");
+    for (const name of ["x-request-id", "x-client-data", "x-client-transaction-id", "x-client-uuid", "x-client-ip", "x-client-sku", "x-client-current-telemetry", "x-ms-client-request-id", "x-other-client"]) {
+      expect(hint[0]).not.toContain(name);
+    }
+    expect(hint[0]).toContain("site.ts headers");
+    expect(hint[0]).toContain("403 with an empty body");
+    expect(hint[0]).toContain("fix.md#2c-a-bot-block");
+    assertNoSecrets(hint[0]!);
+    expect(hint[0]).not.toContain("shop-web");
+    // Already in site.ts headers (any case): no hint for those.
+    const declared = captureHints({ ...facts, siteHeaders: ["Apollographql-Client-Name", "apollographql-client-version", "x-shop-client"] });
+    expect(declared.join("\n")).not.toContain("client-identification");
+  });
+});
+
 describe("login.tokenRequest (#215)", () => {
   const origin = "https://www.shop.example";
   const facts = { write: false, loginHosts: [], signInHosts: ["login.idp.example"], suspects: [], blockedElsewhere: [], blockedRequests: [], blockedRedirects: [], sockets: [], explore: false };

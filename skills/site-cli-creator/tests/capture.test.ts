@@ -103,6 +103,12 @@ load();
 // A search word typed into --url (#249): capture.ts's next repeats it, and nothing else in the output does.
 const PLANTED_SEARCH = "Strandkiosken";
 
+// A frontend that names itself to its GraphQL server in request headers, as Apollo Client does (#250).
+const CLIENT_HEADERS_PAGE = `<!doctype html><html><body><script>
+fetch("/graphql", { method: "POST", headers: { "content-type": "application/json", "apollographql-client-name": "shop-web", "apollographql-client-version": "4.2.0" },
+  body: JSON.stringify({ operationName: "getCustomer", query: "query getCustomer { getCustomer { id } }" }) }).then(() => (window.loaded = true));
+</script></body></html>`;
+
 // A REST search whose URL parameter is called `query` (#33): the typed word is a value.
 const SEARCH_WORD = "Fjordkaffe";
 const SEARCH_PAGE = `<!doctype html><html><body><script>
@@ -487,6 +493,7 @@ beforeAll(() => {
       if (url.pathname === "/search") return new Response(SEARCH_PAGE, { headers: { "content-type": "text/html" } });
       if (url.pathname === "/api/search/suppliers") return json({ items: [{ name: `${SEARCH_WORD} ApS`, id: CUSTOMER_ID }] });
       if (url.pathname === "/side-effect") return new Response(SIDE_EFFECT_PAGE, { headers: { "content-type": "text/html" } });
+      if (url.pathname === "/client-headers") return new Response(CLIENT_HEADERS_PAGE, { headers: { "content-type": "text/html" } });
       if (url.pathname === "/persisted") return new Response(PERSISTED_PAGE, { headers: { "content-type": "text/html" } });
       if (url.pathname === "/api/settings" && req.method === "POST") {
         writesReceived.push("POST /api/settings");
@@ -768,6 +775,22 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
     expect(byName["POST /api/settings"]).toMatchObject({ effect: "write", aborted: 0 });
     expect(r.out.blockedElsewhere).toEqual([expect.stringMatching(/^POST localhost\/api\/cart$/)]);
     expect(r.out.hints.join(" ")).toContain("--allow-read");
+  }, 120_000);
+
+  test("#250: client-identification headers the frontend sent get a hint naming those site.ts headers does not send yet, and no value", async () => {
+    const skill = join(work, "client-headers-skill");
+    const hint = (r: { out: any }) => (r.out.hints ?? []).filter((h: string) => h.includes("client-identification"));
+    const r = await capture(skill, ["--script", join(work, "loaded.ts")], "/client-headers");
+    expect(r.code, r.stderr).toBe(0);
+    expect(hint(r)).toHaveLength(1);
+    expect(hint(r)[0]).toContain("(apollographql-client-name, apollographql-client-version)");
+    expect(r.everything).not.toContain("shop-web");
+    mkdirSync(join(skill, "cli", "src"), { recursive: true });
+    writeFileSync(join(skill, "cli", "src", "site.ts"), `export default { headers: { "apollographql-client-name": "shop-web" } };\n`);
+    const again = await capture(skill, ["--script", join(work, "loaded.ts")], "/client-headers");
+    expect(again.code, again.stderr).toBe(0);
+    expect(hint(again)).toHaveLength(1);
+    expect(hint(again)[0]).toContain("(apollographql-client-version)");
   }, 120_000);
 
   test("read Task: a persisted query named with --allow-read goes through; other writes do not", async () => {

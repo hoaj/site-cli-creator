@@ -84,6 +84,15 @@ Every body field is a variable of its own, next to the path params and the query
 - An object keyed by data (ids, emails, phone numbers) is a `z.record(z.string(), …)`. Keep it a record: the runtime writes its keys as `{}` in a Fingerprint, so they never reach an issue.
 - GraphQL: keep the `data` wrapper in `response`; the runtime parses the whole body. If the draft's query starts with `# number literals were redacted to 0`, put the real literals (or variables) back and delete that line.
 
+### Persisted queries
+
+Some frontends send a GraphQL read with no query text: only its `operationName`, `variables` and a hash in `extensions.persistedQuery`. The Capture marks it `effectUnknown` and a read Task aborts it; capture again with `--allow-read <operationName>` once you know it only reads, so its answer is recorded ([add-task.md](add-task.md#2-capture-each-task)). Then:
+
+1. **Write the query from the response shape.** `draft-contract.ts` rebuilds one from the shape file's field paths and says so in a comment. Add the root field's arguments and the variable definitions with their types (`$first: Int`), then cut it to the fields the command reads like any other query. A frontend that hashes its queries in the browser (Apollo's automatic persisted queries) still ships their text in its JavaScript: search the page's scripts for the `operationName` (DevTools, Sources) to copy the arguments and types.
+2. **Send it as text under the frontend's `operationName`.** The Contract's `name` stays that name, as for any GraphQL Operation; the runtime sends `{ operationName, query, variables }`, with no hash.
+3. **Check once that the server takes text:** run the command once. Most servers that accept persisted queries (Apollo's included) also take query text. A server that only runs queries it knows by their hash (a safelist) answers every text query with the same error, whatever its fields, naming persisted queries, a safelist or an unknown operation.
+4. **If it refuses text, the CLI must send the hash**, and a Contract cannot carry one: the Starter runtime sends query text only. Stop, tell the maintainer, and offer to file it with `site-cli-creator-feedback` as a feature request (the Operation's shape, the server's error code; never the hash or a value). Build the Task's other Operations meanwhile.
+
 ### `needs`: the chain
 
 Each variable says where it comes from, so `check` calls read Operations in order with no user input:
@@ -233,7 +242,7 @@ export const toDeal = (d: { id: string; name: string }) => ({ id: d.id, name: d.
 | `bootstrapNeedsChrome` | `auth: "none"`, `bootstrap` calls `ctx.pageRequest` (below) | `true`; `regen` then sets `needsChrome` |
 | `accounts(ctx)` | one login holds several accounts | `[{ id, label }]`; with more than one, commands need `--account` |
 | `readOnlyRequests` | the pages send non-GET requests that change no data (token refresh (on the CLI's own profile, `check --writes` aborts a refresh grant to `login.refresh.from` anyway), post-login, analytics the page waits for) | a list of URL path substrings or RegExps (a RegExp is tested against the whole URL) |
-| `headers` | the site refuses plain fetch for want of headers its own pages send (`origin`, `referer`, `sec-fetch-*`, `x-requested-with`, client hints; [fix.md](fix.md#2c-a-bot-block)) | a map of header names to values, sent with every request to the origin under the session's and the Operation's own; never `cookie` or `authorization` |
+| `headers` | the site refuses plain fetch for want of headers its own pages send (`origin`, `referer`, `sec-fetch-*`, `x-requested-with`, client hints, headers that name the frontend app such as `apollographql-client-name`, which the Capture's hints list; [fix.md](fix.md#2c-a-bot-block)) | a map of header names to values, sent with every request to the origin under the session's and the Operation's own; never `cookie` or `authorization` |
 | `signInWall` | `auth: "none"`, a public site that shows a busy signed-out visitor its sign-in page instead of the content (Facebook) | `{ paths?, selector? }`: its sign-in paths (as `login.paths`) and/or a selector only that page has; such an answer exits 5 with `blocked: "sign-in-wall"`, not Drift |
 | `redirectHosts` | a read the site redirects to one of its own other domains (an item served on its country domain), which is Drift without it | a RegExp matched against the whole host name of the redirect's target |
 | `never` | always: what the maintainer decided the plugin must never do (place an order, pay, delete the account) | a list of `{ method?, path, why }` or `{ graphql, why }` |

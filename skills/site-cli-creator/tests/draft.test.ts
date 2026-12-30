@@ -550,6 +550,38 @@ describe("draftOperation", () => {
     expect(source).not.toContain("trigger(page)");
   });
 
+  test("#250: a persisted query that answered drafts a query rebuilt from the response shape's field paths, says so, and compiles", async () => {
+    const [apq] = capture([
+      {
+        req: { url: `${ORIGIN}/graphql`, method: "POST", postData: json({ operationName: "getAccount", variables: { customerId: "C-1" }, extensions: { persistedQuery: { sha256Hash: "ab" } } }) },
+        body: { data: { getAccount: { ...accountBody.data.getAccount, owner: [{ __typename: "Person", name: "x" }, null, { __typename: "Company", vat: "1" }] } } },
+      },
+    ]);
+    const { source } = draftOperation(apq!);
+    expect(source).toContain("rebuilt from the response shape");
+    expect(source).toContain("$customerId");
+    expect(source).toContain("reference/contracts.md, Persisted queries");
+    // Every field path the answer had, nested as it was; a key no GraphQL name can be (kebab-key) left out; a nullable list's objects merged.
+    // A field seen only as null gets a TODO, and so do merged objects whose __typename may differ (a union wants inline fragments).
+    expect(source).toContain(
+      "  graphql: `query getAccount {\n  getAccount {\n    id\n    name\n    plan {\n      price\n      currency\n    }\n    tags\n    endsAt # TODO: seen only as null or []: an object field needs its subfields\n    lines {\n      msisdn\n      roaming\n    }\n    owner {\n      # TODO: only some of these objects have some fields: if their __typename differs, select those in inline fragments (... on <Type> { <field> })\n      __typename\n      name\n      vat\n    }\n  }\n}`,",
+    );
+    expect(source).not.toContain("write the query text here");
+    const op = await importDraft("getAccountPersisted.ts", source);
+    expect(op.graphql).toStartWith("query getAccount {");
+    expect(op.graphql).not.toContain("kebab-key");
+  });
+
+  test("#250: a rebuilt query keeps the subfields of a nullable list of nullable objects that another answer had as null; a field seen only as [] gets a TODO", () => {
+    const persisted = (owner: unknown) => ({
+      req: { url: `${ORIGIN}/graphql`, method: "POST", postData: json({ operationName: "getOwner", variables: {}, extensions: { persistedQuery: { sha256Hash: "ab" } } }) },
+      body: { data: { getOwner: { owner, items: [] } } },
+    });
+    const [apq] = capture([persisted(null), persisted([{ a: 1 }, null])]);
+    const { source } = draftOperation(apq!);
+    expect(source).toContain("  graphql: `query getOwner {\n  getOwner {\n    owner {\n      a\n    }\n    items # TODO: seen only as null or []: an object field needs its subfields\n  }\n}`,");
+  });
+
   test("names: GraphQL passes through, REST files are verb + noun", () => {
     expect(operationFileName("getAccount")).toBe("getAccount");
     for (const [name, file] of [

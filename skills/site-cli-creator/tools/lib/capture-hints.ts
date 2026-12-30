@@ -3,6 +3,8 @@ import { tokenMatches } from "../../starter/skill/cli/src/runtime/site";
 import type { OperationShape, SocketEntry } from "./operation-shape";
 
 export type CaptureFacts = {
+  /** The origin the Capture recorded (site.ts origin or --origin): site.ts `headers` reach its host only. */
+  origin?: string;
   /** refusedPage()'s sentence, when the site refused this Chrome. */
   refused?: string;
   /** deniedCalls()'s sentence, when no data call answered with data and some answered 401 or 403 (#221). */
@@ -32,7 +34,23 @@ export type CaptureFacts = {
   tokenRequest?: string | RegExp;
   /** The URL an Operation was first sent to, as sent (CaptureRecorder.sentUrl): compared with tokenRequest, never printed. */
   sentUrl?: (op: OperationShape) => string | undefined;
+  /** The header names site.ts `headers` already sends. */
+  siteHeaders?: string[];
 };
+
+/**
+ * A request header that names the app calling (#250): `apollographql-client-name`, `x-shop-client`, `x-client-version`.
+ * Not one with a value per request or per device (`x-client-transaction-id`, `x-client-uuid`, MSAL's `x-client-sku`), nor Chrome's own `x-client-data`.
+ */
+const isClientHeader = (name: string) => /^apollographql-client-(?:name|version)$|^x-(?:[a-z0-9]+-)+client$|^x-(?:[a-z0-9]+-)*client-(?:name|version|platform|app)$/.test(name);
+
+/** The client-identification headers the frontend sent with the Capture's calls to the origin's host (the only one site.ts `headers` reaches) that it does not send yet, sorted. */
+export function clientHeaders(operations: OperationShape[], origin: string, siteHeaders: string[] = []): string[] {
+  const declared = new Set(siteHeaders.map((h) => h.toLowerCase()));
+  const host = new URL(origin).hostname;
+  const names = operations.filter((op) => !op.loginFlow && op.host === host).flatMap((op) => Object.keys(op.request.headers));
+  return [...new Set(names.filter((n) => isClientHeader(n) && !declared.has(n)))].sort();
+}
 
 /**
  * The first read the frontend sent with an `authorization` header (#215): not a sign-in step and not on a sign-in host.
@@ -96,6 +114,12 @@ export function captureHints(c: CaptureFacts): string[] {
   }
   const persisted = persistedAborted(c.operations);
   if (persisted.length > 0) hints.push(persistedHint(persisted, c.write ? "" : " (next is that command)"));
+  const client = c.origin ? clientHeaders(c.operations, c.origin, c.siteHeaders) : [];
+  if (client.length > 0) {
+    hints.push(
+      `The frontend sent client-identification headers (${client.join(", ")}). An API that wants them often answers a request without them 403 with an empty body, which looks like a bot wall: put them in site.ts headers with the values the page sends (DevTools, Network, any of these requests; they name the app, not the user) before climbing the bot-block ladder (reference/fix.md#2c-a-bot-block).`,
+    );
+  }
   if (c.operations.some((op) => op.serverAction || op.rsc)) {
     hints.push(
       "Next.js: serverAction (a POST with a next-action header) and rsc (a text/x-component stream) are never Operations. If an aborted server action broke the page, capture again with --allow-read <its path>. Look for the JSON /api route the page also calls (reference/add-task.md, Next.js sites).",
