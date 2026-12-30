@@ -6,7 +6,8 @@
 // the CLI's profile/ stays the login's alone. close() ends it (main at the end of a run and after
 // each MCP tool call, the Client around a sign-in). Every request of its tabs that site.never forbids is
 // aborted, from launch: the front page's own scripts and redirect hops too, not only the Client's (#276).
-import type { BrowserContext, Page, Response as PlaywrightResponse } from "playwright-core";
+import { randomUUID } from "node:crypto";
+import type { BrowserContext, Page } from "playwright-core";
 import { Failure } from "./envelope";
 import { closeContext, launchInMemory, refuseRedirects, routeRefusals, runsHeadless, type Refuse } from "./chrome-context";
 import { onSiteDomain, siteDomain } from "./hosts";
@@ -67,11 +68,8 @@ export function browserTransport(site: Site, options: { env: Env; note(message: 
     }
     return true;
   };
-  /**
-   * Each guarded tab's manual redirects as Chrome's network reported them, by URL. Under site.never's route Playwright
-   * sends no response event for a manual redirect, so its Location comes from here (#276).
-   */
-  const redirects = new WeakMap<Page, Hops>();
+  /** Each tab's requests as Chrome's network reported them, each followed by its own request (chromeRequests, #285). */
+  const requests = new WeakMap<Page, Requests>();
 
   async function close(): Promise<void> {
     const c = context;
@@ -98,10 +96,8 @@ export function browserTransport(site: Site, options: { env: Env; note(message: 
     await setCookies(browser, at, cookieHeader);
     const page = await browser.newPage();
     try {
-      if (guarded) {
-        await refuseRedirects(browser, page, refuse); // a redirect hop too, before the page loads anything
-        redirects.set(page, await chromeRedirects(browser, page));
-      }
+      if (guarded) await refuseRedirects(browser, page, refuse); // a redirect hop too, before the page loads anything
+      requests.set(page, await chromeRequests(browser, page));
       options.note(`opening ${at} in Chrome${headless ? " (headless)" : ""}; requests ${at === origin ? "go" : "to it go"} from that tab`);
       await page.goto(`${at}/`, { waitUntil: "commit", timeout: PAGE_TIMEOUT_MS });
       await loaded(page);
@@ -160,65 +156,56 @@ export function browserTransport(site: Site, options: { env: Env; note(message: 
     });
 
     for (let attempt = 0; ; attempt++) {
-      // Chrome's view of every response: the page cannot read Set-Cookie or a manual redirect's Location.
-      const seen = new Map<string, PlaywrightResponse>();
-      const hops = redirects.get(page);
-      const since = hops?.count() ?? 0;
-      const onResponse = (r: PlaywrightResponse) => {
-        if (r.request().resourceType() === "fetch") seen.set(r.url(), r);
-      };
-      page.on("response", onResponse);
-      let answer: PageAnswer;
+      // The page cannot read Set-Cookie or a manual redirect's Location: Chrome's network events tell them, for this
+      // request alone. Its URL carries a fragment of its own, which Chrome never sends but reports (#285).
+      const tag = `#site-cli-${randomUUID()}`;
+      const own = requests.get(page)!.follow(tag);
       try {
-        answer = await page.evaluate(
-          async ({ url, method, headers, body, redirect, timeout }) => {
-            try {
-              const r = await globalThis.fetch(url, { method, headers, body, redirect, credentials: "include", cache: "no-store", signal: AbortSignal.timeout(timeout) });
-              if (r.type === "opaqueredirect") return { redirect: true as const };
-              const pairs: [string, string][] = [];
-              r.headers.forEach((v, k) => pairs.push([k, v]));
-              const bytes = new Uint8Array(await r.arrayBuffer());
-              let binary = "";
-              for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-              return { status: r.status, url: r.url, headers: pairs, body: btoa(binary) };
-            } catch (e) {
-              return { error: e instanceof Error ? e.name : "error" };
-            }
-          },
-          { url, method, headers, body, redirect, timeout: REQUEST_TIMEOUT_MS },
-        );
-        const finalUrl = "redirect" in answer ? url : "url" in answer ? answer.url : undefined;
-        if (finalUrl && !seen.has(finalUrl) && !(hops && "redirect" in answer)) {
-          await page.waitForEvent("response", { predicate: (r) => r.url() === finalUrl, timeout: EVENT_MS }).then(onResponse, () => {});
+        let answer: PageAnswer;
+        try {
+          answer = await page.evaluate(
+            async ({ url, method, headers, body, redirect, timeout }) => {
+              try {
+                const r = await globalThis.fetch(url, { method, headers, body, redirect, credentials: "include", cache: "no-store", signal: AbortSignal.timeout(timeout) });
+                if (r.type === "opaqueredirect") return { redirect: true as const };
+                const pairs: [string, string][] = [];
+                r.headers.forEach((v, k) => pairs.push([k, v]));
+                const bytes = new Uint8Array(await r.arrayBuffer());
+                let binary = "";
+                for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+                return { status: r.status, url: r.url, headers: pairs, body: btoa(binary) };
+              } catch (e) {
+                return { error: e instanceof Error ? e.name : "error" };
+              }
+            },
+            { url: tagged(url, tag), method, headers, body, redirect, timeout: REQUEST_TIMEOUT_MS },
+          );
+        } catch {
+          if (page.isClosed()) {
+            await close(); // the tab is gone: the next request opens a new one
+            throw transportError("tab");
+          }
+          // The page navigated while the request was in flight (a reload, a redirect of its own). A GET
+          // is safe to send again once it has loaded; anything else may have reached the site.
+          await loaded(page);
+          if ((method === "GET" || method === "HEAD") && attempt < NAVIGATION_RETRIES) continue;
+          throw transportError("navigated");
         }
-      } catch {
-        page.off("response", onResponse);
-        if (page.isClosed()) {
-          await close(); // the tab is gone: the next request opens a new one
-          throw transportError("tab");
-        }
-        // The page navigated while the request was in flight (a reload, a redirect of its own). A GET
-        // is safe to send again once it has loaded; anything else may have reached the site.
-        await loaded(page);
-        if ((method === "GET" || method === "HEAD") && attempt < NAVIGATION_RETRIES) continue;
-        throw transportError("navigated");
-      }
-      page.off("response", onResponse);
 
-      if ("error" in answer) throw transportError(answer.error);
-      if ("redirect" in answer) {
-        const r = seen.get(url);
-        const hop = r ? { status: r.status(), location: r.headers().location } : await hops?.after(url, since, EVENT_MS);
-        if (!hop?.location) throw transportError("redirect");
-        return new Response(null, { status: hop.status, headers: { location: hop.location } });
+        if ("error" in answer) throw transportError(answer.error);
+        if ("redirect" in answer) {
+          const hop = await own.hop(EVENT_MS);
+          if (!hop?.location) throw transportError("redirect");
+          return new Response(null, { status: hop.status, headers: { location: hop.location } });
+        }
+        // Chrome's own headers when it reported them (Set-Cookie included), else what the page saw.
+        const out = new Headers();
+        for (const [k, v] of (await own.headers(EVENT_MS)) ?? answer.headers) out.append(k, v);
+        // The bytes as Chrome got them: readBody decodes them by their charset, as for plain fetch.
+        return new Response(NULL_BODY.has(answer.status) ? null : Buffer.from(answer.body, "base64"), { status: answer.status, headers: out });
+      } finally {
+        own.end();
       }
-      // Chrome's own headers when it reported them (Set-Cookie included), else what the page saw.
-      const reported = seen.get(answer.url);
-      const out = new Headers();
-      if (reported) for (const h of await reported.headersArray()) out.append(h.name, h.value);
-      else for (const [k, v] of answer.headers) out.append(k, v);
-      // The bytes as Chrome got them: readBody decodes them by their charset, as for plain fetch.
-      return new Response(NULL_BODY.has(answer.status) ? null : Buffer.from(answer.body, "base64"), { status: answer.status, headers: out });
     }
   };
 
@@ -244,45 +231,90 @@ export function browserTransport(site: Site, options: { env: Env; note(message: 
 
 type Hop = { status: number; location: string | undefined };
 /**
- * A tab's manual redirects: `count()` of those seen so far, and `after(url, since, ms)` the latest redirect of `url` seen
- * after `count()` was `since`, waiting up to `ms` for it, since Chrome's event may come after the page's answer.
+ * One request of a tab, followed through Chrome's network events by its own CDP requestId, which its redirects keep:
+ * `hop(ms)` its manual redirect's status and Location, `headers(ms)` its final answer's headers as Chrome got them
+ * (Set-Cookie included), undefined when Chrome reports none. Each waits up to `ms`, since Chrome's events may come after
+ * the page's answer. `end()` stops following it.
  */
-type Hops = { count(): number; after(url: string, since: number, ms: number): Promise<Hop | undefined> };
+type Followed = { hop(ms: number): Promise<Hop | undefined>; headers(ms: number): Promise<[string, string][] | undefined>; end(): void };
+/** `follow(tag)`: the request whose URL has the fragment `tag`, sent after this call. */
+type Requests = { follow(tag: string): Followed };
 
-/** The manual redirects `page`'s fetches get, read from Chrome's network events (a request sent on to the Location). */
-async function chromeRedirects(context: BrowserContext, page: Page): Promise<Hops> {
-  const hops = new Map<string, Hop & { n: number }>();
-  const waiting = new Set<() => void>();
-  let n = 0;
+/** `url` with `tag` as its fragment: fetch never sends a fragment, and Chrome reports it as the request's `urlFragment`. */
+function tagged(url: string, tag: string): string {
+  const u = new URL(url);
+  u.hash = tag;
+  return u.href;
+}
+
+/** CDP headers as pairs: Chrome joins a header's repeated values (Set-Cookie) with a newline. */
+const headerPairs = (headers: Record<string, string>): [string, string][] => Object.entries(headers).flatMap(([k, v]) => v.split("\n").map((part): [string, string] => [k, part]));
+
+/** The requests `page` sends, read from Chrome's network events over a CDP session of its own (#276, #285). */
+async function chromeRequests(context: BrowserContext, page: Page): Promise<Requests> {
+  /** `answered`: whether Chrome sent the final answer's raw headers (`hasExtraInfo`), once it reported that answer. */
+  type Entry = { requestId?: string; hops: Hop[]; raw: [string, string][][]; answered?: boolean; changed(): void };
+  const byTag = new Map<string, Entry>();
+  const byId = new Map<string, Entry>();
   const cdp = await context.newCDPSession(page);
-  cdp.on("Network.requestWillBeSent", ({ type, redirectResponse: r }) => {
-    if (!r || type !== "Fetch") return;
-    const location = Object.entries(r.headers).find(([k]) => k.toLowerCase() === "location")?.[1];
-    hops.set(r.url, { status: r.status, location, n: ++n });
-    for (const wake of waiting) wake();
+  cdp.on("Network.requestWillBeSent", ({ requestId, type, request, redirectResponse: r }) => {
+    if (!r) {
+      // Its first event: the fetch's own (a CORS preflight is of another type and has a requestId of its own).
+      const entry = type === "Fetch" && request.urlFragment ? byTag.get(request.urlFragment) : undefined;
+      if (entry && entry.requestId === undefined) {
+        entry.requestId = requestId;
+        byId.set(requestId, entry);
+      }
+      return;
+    }
+    const entry = byId.get(requestId);
+    if (!entry) return;
+    entry.hops.push({ status: r.status, location: Object.entries(r.headers).find(([k]) => k.toLowerCase() === "location")?.[1] });
+    entry.changed();
+  });
+  cdp.on("Network.responseReceived", ({ requestId, hasExtraInfo }) => {
+    const entry = byId.get(requestId);
+    if (!entry) return;
+    entry.answered = hasExtraInfo;
+    entry.changed();
+  });
+  // One per answer, a redirect's included, in order: the final answer's comes after one for each redirect.
+  cdp.on("Network.responseReceivedExtraInfo", ({ requestId, headers }) => {
+    const entry = byId.get(requestId);
+    if (!entry) return;
+    entry.raw.push(headerPairs(headers));
+    entry.changed();
   });
   await cdp.send("Network.enable");
-  const fresh = (url: string, since: number) => {
-    const hop = hops.get(url);
-    return hop && hop.n > since ? { status: hop.status, location: hop.location } : undefined;
-  };
+  /** The first `ready()` that is not undefined, or undefined after `ms`. */
+  const wait = <T>(entry: Entry, ms: number, ready: () => T | undefined) =>
+    new Promise<T | undefined>((resolve) => {
+      const done = (value: T | undefined) => {
+        entry.changed = () => {};
+        clearTimeout(timer);
+        resolve(value);
+      };
+      const timer = setTimeout(() => done(undefined), ms);
+      entry.changed = () => {
+        const value = ready();
+        if (value !== undefined) done(value);
+      };
+      entry.changed();
+    });
   return {
-    count: () => n,
-    after: (url, since, ms) =>
-      new Promise((resolve) => {
-        const done = (hop: Hop | undefined) => {
-          waiting.delete(check);
-          clearTimeout(timer);
-          resolve(hop);
-        };
-        const check = () => {
-          const hop = fresh(url, since);
-          if (hop) done(hop);
-        };
-        const timer = setTimeout(() => done(undefined), ms);
-        waiting.add(check);
-        check();
-      }),
+    follow(tag) {
+      const entry: Entry = { hops: [], raw: [], changed: () => {} };
+      byTag.set(tag, entry);
+      return {
+        hop: (ms) => wait(entry, ms, () => entry.hops[0]),
+        headers: async (ms) =>
+          (await wait(entry, ms, () => (entry.answered === false ? { raw: undefined } : entry.answered && entry.raw.length > entry.hops.length ? { raw: entry.raw[entry.hops.length] } : undefined)))?.raw,
+        end() {
+          byTag.delete(tag);
+          if (entry.requestId !== undefined) byId.delete(entry.requestId);
+        },
+      };
+    },
   };
 }
 
