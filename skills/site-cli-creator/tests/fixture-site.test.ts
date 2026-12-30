@@ -882,6 +882,8 @@ async function loadExpected(auth: "login" | "none", origin: string) {
     const fn = `define${name[0]!.toUpperCase()}${name.slice(1)}`;
     writeFileSync(join(src, "runtime", `${name}.ts`), `export const ${fn} = <T>(x: T): T => x;\n`);
   }
+  // A needs entry picked from another Operation's result, as the runtime's pickFrom builds it.
+  writeFileSync(join(src, "runtime", "operation.ts"), "export const defineOperation = <T>(x: T): T => x;\nexport const pickFrom = (op: { name: string }, pick: (result: any) => unknown) => ({ from: op.name, pick });\n");
   // Commands end with an input error through the runtime's helper.
   writeFileSync(
     join(src, "runtime", "command.ts"),

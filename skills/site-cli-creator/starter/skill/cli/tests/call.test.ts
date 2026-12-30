@@ -1,5 +1,5 @@
 // The classification table (SPEC §10), row by row, against a fake fetch.
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { once } from "node:events";
 import { existsSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, type AddressInfo, type Socket } from "node:net";
@@ -218,22 +218,24 @@ describe("network", () => {
     const sockets = new Set<Socket>();
     const server = createServer((socket) => void sockets.add(socket)).listen(0, "127.0.0.1");
     await once(server, "listening");
+    // Attempts are counted where they are sent: under load a 200 ms attempt may time out before it even connects (#275).
+    const sent = spyOn(globalThis, "fetch");
     try {
       const site = makeSite({ origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}` });
       // No fake fetch: defaultDeps' own plain fetch, its timeout cut to 200 ms.
       const own: Partial<Deps> = { env: { SITE_CLI_HOME: home.dir }, sleep: async () => {}, retryDelays: [0, 0], note: () => {} };
-      const started = Date.now();
       const f = await failure(new Client(site, defaultDeps({ site, operations: [getCustomer], commands: [], deps: own }, 200)).call(getCustomer, { customerId: "C-1" }));
       expect(f.kind).toBe("network");
       expect(f.fingerprint).toBeUndefined();
       expect(f.message).toContain("connection failed: TimeoutError");
-      expect(sockets.size).toBe(3); // each read attempt was sent and timed out
-      expect(Date.now() - started).toBeLessThan(3_000);
+      expect(sent.mock.calls.filter(([input]) => String(input instanceof Request ? input.url : input).startsWith(site.origin))).toHaveLength(3); // each read attempt timed out
+      expect(sockets.size).toBeLessThanOrEqual(3);
     } finally {
+      sent.mockRestore();
       for (const socket of sockets) socket.destroy();
       server.close();
     }
-  });
+  }, 30_000);
 
   test("a hook's request that timed out is network, never a bug Fingerprint (#242)", async () => {
     const thrown = [
@@ -287,7 +289,12 @@ describe("a write that may have reached the site and got no answer (#242)", () =
 
   test("a write the site takes and answers only after the request timed out: one request, network with writeNotResent, on the CLI and MCP", async () => {
     let received = 0;
-    const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: async () => (received++, await Bun.sleep(600), json({ ok: true })) });
+    // The site takes the write and answers only once the client has given up, however slowly the machine runs (#275).
+    let release = () => {};
+    const released = new Promise<void>((resolve) => (release = resolve));
+    const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: async () => (received++, await released, json({ ok: true })) });
+    // Requests are counted where they are sent: under load a 200 ms attempt may time out before it reaches the server.
+    const sent = spyOn(globalThis, "fetch");
     try {
       const site = makeSite({ origin: `http://127.0.0.1:${server.port}` });
       // No fake fetch: defaultDeps' own plain fetch, its timeout cut to 200 ms.
@@ -298,11 +305,14 @@ describe("a write that may have reached the site and got no answer (#242)", () =
         expectMayHaveRun(e);
         expect(e.message).toContain("connection failed: TimeoutError");
       }
-      expect(received).toBe(2); // one request a run, never sent again
+      expect(sent.mock.calls.filter(([input]) => String(input instanceof Request ? input.url : input).startsWith(site.origin))).toHaveLength(2); // one request a run, never sent again
+      expect(received).toBeLessThanOrEqual(2);
     } finally {
+      sent.mockRestore();
+      release();
       server.stop(true);
     }
-  });
+  }, 30_000);
 
   test("a write answered 5xx or with a GraphQL server error: network with writeNotResent, on the CLI and MCP", async () => {
     const five = fakeFetch(() => json({}, 503));
@@ -1732,9 +1742,10 @@ describe("login.refresh: renew the session with plain fetch before Chrome (#94)"
     writeFileSync(join(home.dir, "renew.lock"), "other-run");
     const { fetch } = site("Bearer chrome");
     const { deps, loginCalls, notes } = makeDeps(fetch, home.dir, [{ authorization: "Bearer chrome" }]);
-    const started = Date.now();
-    await client(refreshSite(), deps).call(getCustomer, { customerId: "C-1" });
-    expect(Date.now() - started).toBeLessThan(2_000); // the test deps' sleep is instant
+    // Counted in the run's own sleeps, not by a clock: a loaded machine takes longer for the same polls (#275).
+    const slept: number[] = [];
+    await client(refreshSite(), { ...deps, sleep: async (ms) => void slept.push(ms) }).call(getCustomer, { customerId: "C-1" });
+    expect(slept.filter((ms) => ms === 100)).toHaveLength(150); // 150 polls of 100 ms, then given up on
     expect(loginCalls).toEqual([true]);
     expect(notes.join("\n")).toContain("still renewing");
     expect(readFileSync(join(home.dir, "renew.lock"), "utf8")).toBe("other-run"); // never removed another run's lock

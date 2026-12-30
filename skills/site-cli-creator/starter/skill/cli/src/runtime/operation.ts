@@ -86,3 +86,12 @@ export type Operation<V extends z.ZodType = z.ZodType, R extends z.ZodType = z.Z
 };
 
 export const defineOperation = <V extends z.ZodType, R extends z.ZodType>(op: Operation<V, R>): Operation<V, R> => op;
+
+/**
+ * A `needs` entry picked from another Operation's parsed result, with `pick` typed by that Operation's `response`
+ * (#274): a callback inside it (`map`, `find`) gets typed items, and a field the response lacks fails the typecheck
+ * instead of `check`. `needs: { id: pickFrom(listInvoices, (r) => r.invoices.find((i) => i.status === "open")?.id) }`.
+ */
+export function pickFrom<R extends z.ZodType>(op: Operation<any, R>, pick: (result: z.output<R>) => unknown): { from: string; pick(result: any): unknown } {
+  return { from: op.name, pick };
+}
