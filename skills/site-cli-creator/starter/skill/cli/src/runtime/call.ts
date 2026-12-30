@@ -119,6 +119,11 @@ export type ClientOptions = {
   surface?: Surface;
   /** This run's log, shared with the Clients siteCtx makes for hooks (internal). */
   log?: RunLog;
+  /**
+   * false: a 429 ends at once as blocked "rate-limit", with no wait or retry. The Client of a login.refresh.renew, whose
+   * time limit a Retry-After wait could outlast, which would drop a refresh token the site never took (#294).
+   */
+  retry429?: false;
 };
 
 /** How many requests site.never refused in this run, and the last one: a hook that catches one still fails with it. */
@@ -304,12 +309,14 @@ export class Client {
    * postLogin's draft, bootstrap's empty one. Its answers prove nothing about the run's Session (`answered`, #198).
    */
   private readonly hook: boolean;
+  private readonly retry429: boolean;
   private readonly refusals: Refusals;
 
   constructor(site: Site, deps: Deps, options: ClientOptions = {}) {
     this.site = site;
     this.log = options.log ?? { refusals: { count: 0 }, writeSent: false, writeNotResent: false, writeRan: false, answered: false };
     this.hook = options.log !== undefined;
+    this.retry429 = options.retry429 ?? true;
     this.refusals = this.log.refusals;
     // Every request this Client makes goes through one site.never guard: Operations (each redirect
     // hop of fetchFollowing), the hooks' ctx.fetch and login.refresh.renew's plain fetch.
@@ -400,9 +407,12 @@ export class Client {
     if (this.log.notResent !== mark) throw this.log.notResent;
   }
 
-  /** A context for site hooks. `live`: calls go through this client (with reauth); otherwise through a fixed session. */
+  /**
+   * A context for site hooks. `live`: calls go through this client (with reauth); otherwise through a fixed session.
+   * `base`: the plain fetch of a login.refresh.renew (only renew passes one).
+   */
   siteCtx(session: Session, live: boolean, base?: Fetch): SiteCtx {
-    const caller = live ? this : new Client(this.site, this.deps, { session, reauth: false, confirm: true, log: this.log });
+    const caller = live ? this : new Client(this.site, this.deps, { session, reauth: false, confirm: true, log: this.log, ...(base && { retry429: false }) });
     // ctx.cookies(): what this hook's ctx.fetch answers set, over Chrome's jar under transport
     // "browser" (asked only when the hook uses the Operations' fetch, never for renew's plain one).
     const set = new Map<string, string>();
@@ -1084,6 +1094,7 @@ export class Client {
       if (transport === undefined && res!.status === 429) {
         // A rate limit (SPEC §10): the site's own Retry-After, waited for once when it is short, else the retries; then blocked "rate-limit".
         const wait = retryAfterMs(res!.retryAfter, Date.now());
+        if (!this.retry429) throw rateLimitFailure(this.origin, wait);
         if (wait !== undefined && wait <= RETRY_AFTER_CAP_MS && !waited) {
           waited = true;
           this.deps.note(`${op.name}: HTTP 429, the site asked to wait ${Math.ceil(wait / 1000)} s; waiting`);

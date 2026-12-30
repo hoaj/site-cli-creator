@@ -1,5 +1,5 @@
 // The classification table (SPEC §10), row by row, against a fake fetch.
-import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, jest, spyOn, test } from "bun:test";
 import { once } from "node:events";
 import { existsSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, type AddressInfo, type Socket } from "node:net";
@@ -1616,6 +1616,33 @@ describe("login.refresh: renew the session with plain fetch before Chrome (#94)"
     expect([e.kind, e.details.blocked]).toEqual(["network", RATE_LIMIT]);
     expect(e.message).toContain("is limiting requests (HTTP 429)");
     expect([e.message, ...notes].join("\n")).not.toContain("automated traffic");
+  });
+
+  test("a 429 with a Retry-After to renew's ctx.call ends at once: the wait never outlasts the renew's 30 s, so the refresh token is kept (#294)", async () => {
+    savedWithRefresh();
+    const { fetch, calls } = fakeFetch((r) => (r.url.includes("/api/") ? json({}, 429, { "retry-after": "45" }) : json({}, 401)));
+    const { deps } = makeDeps(fetch, home.dir);
+    const limited = refreshSite(async (ctx) => {
+      await ctx.call(getOrder, { orderId: "1" });
+      return null;
+    });
+    // A fake clock: the renew's time limit and the wait run on it, with no real waiting.
+    jest.useFakeTimers();
+    try {
+      deps.sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      let settled = false;
+      const run = failure(client(limited, deps).call(getCustomer, { customerId: "C-1" })).finally(() => (settled = true));
+      for (let i = 0; i < 200 && !settled; i++) {
+        for (let tick = 0; tick < 50; tick++) await Promise.resolve();
+        jest.advanceTimersByTime(1_000);
+      }
+      const e = await run;
+      expect([e.kind, e.details.blocked]).toEqual(["network", RATE_LIMIT]);
+      expect(loadSession(home.dir)!.refresh).toEqual({ token: "r1" });
+      expect(calls.filter((c) => c.url.includes("/api/"))).toHaveLength(1);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   test("an MCP tool call renews too, where it would never open Chrome", async () => {
