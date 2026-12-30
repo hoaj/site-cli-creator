@@ -26,7 +26,7 @@ import { deniedCalls, LoadLog, pageAnswer, refusedPage, type Answered, type Page
 import { parseHttpUrl, parseOrigin } from "./lib/scaffold";
 import { parseJson, redactPath } from "./lib/shape";
 import { loginHostName } from "../starter/skill/cli/src/runtime/site";
-import { publishedSchema, WEBMCP_FLAG, type PageTool } from "../starter/skill/cli/src/runtime/webmcp";
+import { WEBMCP_FLAG, type PageTool } from "../starter/skill/cli/src/runtime/webmcp";
 
 const USAGE =
   "bun tools/capture.ts --skill-dir <dir> --task <slug> | --explore --url <start> [--write] [--write-op <op>] [--allow-read <op>] [--block <part>] [--script <file.ts>] [--profile <dir>] [--headless] [--origin <url>] [--login-host <host>]";
@@ -650,24 +650,11 @@ async function attachRecorder(context: BrowserContext, recorder: CaptureRecorder
 /** A WebMCP tool a page registered (#247), as the Capture lists it: the site's published contract, never a value. */
 type ToolEntry = { page: string; name: string; description: string; inputSchema?: unknown; outputSchema?: unknown; annotations?: Record<string, true> };
 
-/** The keys of a tool's schema whose text the page wrote, which may name a value: redactText goes over them. */
-const TOOL_TEXT = new Set(["description", "title", "pattern"]);
-
-/**
- * A page often registers its tools signed in, and may fill them from the user: every text of a tool's schema (TOOL_TEXT)
- * with the values seen in this Capture redacted (recorder.redactText). A property's schema is an object, never a text.
- */
-function redactSchemaText(schema: unknown, recorder: CaptureRecorder): unknown {
-  if (Array.isArray(schema)) return schema.map((v) => redactSchemaText(v, recorder));
-  if (!schema || typeof schema !== "object") return schema;
-  return Object.fromEntries(Object.entries(schema).map(([k, v]) => [k, typeof v === "string" && TOOL_TEXT.has(k) ? recorder.redactText(v) : redactSchemaText(v, recorder)]));
-}
-
 /**
  * The WebMCP tools the site's pages register (#247), listed over the DevTools Protocol and never called: by page (its path
  * as an explore Capture writes it, at the end), name, description, inputSchema and outputSchema without their values
- * (publishedSchema: no defaults or examples, enum and const as a count), every text without a value seen in this Capture
- * (redactSchemaText), and the annotations that are set. A Chrome without the WebMCP domain lists none.
+ * (recorder.toolSchema: structural keywords only, enum and const as a count, no value seen in this Capture in a text or
+ * a name), and the annotations that are set. A Chrome without the WebMCP domain lists none.
  */
 function watchTools(context: BrowserContext, recorder: CaptureRecorder, originHost: string): () => ToolEntry[] {
   const seen = new Map<string, { url: string; tool: PageTool }>();
@@ -697,8 +684,8 @@ function watchTools(context: BrowserContext, recorder: CaptureRecorder, originHo
         page,
         name: tool.name,
         description: recorder.redactText(tool.description),
-        ...(tool.inputSchema && { inputSchema: redactSchemaText(publishedSchema(tool.inputSchema, true), recorder) }),
-        ...(tool.outputSchema && { outputSchema: redactSchemaText(publishedSchema(tool.outputSchema, true), recorder) }),
+        ...(tool.inputSchema && { inputSchema: recorder.toolSchema(tool.inputSchema) }),
+        ...(tool.outputSchema && { outputSchema: recorder.toolSchema(tool.outputSchema) }),
         ...(set.length && { annotations: Object.fromEntries(set.map(([k]) => [k, true as const])) }),
       });
     }

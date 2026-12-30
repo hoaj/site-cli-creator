@@ -9,6 +9,7 @@ import { isSignInStep } from "../tools/lib/sign-in-steps";
 import { htmlInJson, htmlOutline, mergeOutlines, outlineHasData, type HtmlNode } from "../tools/lib/html-outline";
 import { accountPage } from "../fixtures/site/pages";
 import { isIdLike, isValueLikeKey, mergeShapes, redactPath, shapeOf } from "../tools/lib/shape";
+import { schemaDiff } from "../starter/skill/cli/src/runtime/webmcp";
 
 // Values that must never show up in anything the Capture produces.
 const SECRETS = {
@@ -688,6 +689,64 @@ describe("Capture safety", () => {
     r.record(plan, { response: { status: 200, headers: { "content-type": "application/json" }, body: json({ name: "Mette Larsen", email: "mette@example.dk", street: "Vesterbrogade 1", status: "paid" }) } });
     expect(r.redactText("Books a class for Mette Larsen (mette@example.dk), near Vesterbrogade. Only paid bookings.")).toBe("Books a class for :value (:value), near :value. Only :value bookings.");
     expect(r.redactText("Lists the user's notes.")).toBe("Lists the user's notes.");
+  });
+
+  test("a WebMCP tool's pattern holding a value seen in the Capture is redacted there, and check ignores patterns, so the inputSchema copied into the Contract is no Drift (#247)", () => {
+    const r = new CaptureRecorder({ origin });
+    const plan = r.plan(req({ url: `${origin}/api/me` }))!;
+    r.record(plan, { response: { status: 200, headers: { "content-type": "application/json" }, body: json({ zone: "planted-zone-7" }) } });
+    const live = { type: "object", properties: { zone: { type: "string", pattern: "^(planted-zone-7|other)$" } }, required: ["zone"] };
+    const recorded = r.toolSchema(live);
+    expect(JSON.stringify(recorded)).not.toContain("planted-zone-7");
+    expect(recorded).toEqual({ type: "object", properties: { zone: { type: "string", pattern: "^(:value|other)$" } }, required: ["zone"] });
+    expect(schemaDiff(recorded, live, "inputSchema")).toEqual([]);
+  });
+
+  test("a WebMCP tool's schema keeps only structural keywords, and a property name or required entry that is data (a value seen, or value-like) is not recorded and not compared by check (#247)", () => {
+    const r = new CaptureRecorder({ origin });
+    const plan = r.plan(req({ url: `${origin}/api/me` }))!;
+    r.record(plan, { response: { status: 200, headers: { "content-type": "application/json" }, body: json({ first: "Plantedname", email: "planted@example.test" }) } });
+    const live = {
+      type: "object",
+      $comment: "Filled for Plantedname",
+      "x-vendor-note": "planted@example.test",
+      errorMessage: "Plantedname must pick one",
+      properties: {
+        word: { type: "string", minLength: 1, maxLength: 40, format: "email", "x-hint": "Plantedname" },
+        people: {
+          type: "object",
+          properties: { Plantedname: { type: "boolean" }, "planted@example.test": { type: "boolean" } },
+          required: ["Plantedname"],
+          additionalProperties: false,
+        },
+        when: { anyOf: [{ type: "string", format: "date" }, { type: "null" }], nullable: true },
+        tags: { type: "array", items: { $ref: "#/$defs/tag" }, minItems: 0, maxItems: 5, uniqueItems: true },
+      },
+      required: ["word", "Plantedname"],
+      $defs: { tag: { type: "string", examples: ["Plantedname"] } },
+    };
+    const recorded = r.toolSchema(live);
+    const text = JSON.stringify(recorded);
+    for (const planted of ["Plantedname", "planted@example.test", "$comment", "x-vendor-note", "errorMessage", "x-hint", "uniqueItems"]) expect(text).not.toContain(planted);
+    expect(recorded).toEqual({
+      type: "object",
+      properties: {
+        word: { type: "string", minLength: 1, maxLength: 40, format: "email" },
+        people: { type: "object", properties: "2 names, not recorded", required: "a name, not recorded", additionalProperties: false },
+        when: { anyOf: [{ type: "string", format: "date" }, { type: "null" }], nullable: true },
+        tags: { type: "array", items: { $ref: "#/$defs/tag" }, minItems: 0, maxItems: 5 },
+      },
+      required: "2 names, not recorded",
+      $defs: { tag: { type: "string" } },
+    });
+    expect(schemaDiff(recorded, live, "inputSchema")).toEqual([]);
+    const changed = { ...live, properties: { ...live.properties, word: { type: "integer" } } };
+    expect(schemaDiff(recorded, changed, "inputSchema").map((d) => `${d.path}:${d.code}`)).toEqual([
+      "inputSchema.properties.word.type:changed",
+      "inputSchema.properties.word.minLength:removed",
+      "inputSchema.properties.word.maxLength:removed",
+      "inputSchema.properties.word.format:removed",
+    ]);
   });
 
   test("bearer claim names, response header names and Set-Cookie names are recorded, never their values", () => {

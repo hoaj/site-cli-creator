@@ -339,16 +339,21 @@ const SHARED_WORKER = `const ws = new WebSocket("ws://" + location.host + "/live
 ws.onopen = () => ws.send("from a SharedWorker");`;
 
 // A page that registers a WebMCP tool for agents (#247): its name, description and inputSchema are the site's published
-// contract, but a page may fill them from the signed-in user: a default or example, the allowed values (enum, const), and
-// descriptions and titles that name a value the page also fetched. The Capture never calls it.
+// contract, but a page may fill them from the signed-in user: a default or example, the allowed values (enum, const),
+// descriptions, titles and patterns that name a value the page also fetched, free text in any other keyword ($comment,
+// errorMessage, x-), and property names (a household keyed by its members). The Capture never calls it.
 const WEBMCP_PAGE = `<!doctype html><html><body><script>
 document.modelContext.registerTool({
   name: "find_notes",
   description: "Finds the notes of ${SECRETS[2]} that hold a word.",
   inputSchema: {
     type: "object",
+    $comment: "Filled for ${SECRETS[2]}",
+    "x-owner": "${SECRETS[0]}",
+    errorMessage: "${SECRETS[3]} is not allowed",
     properties: {
-      word: { type: "string", description: "The word to look for.", default: "${SECRETS[0]}" },
+      word: { type: "string", description: "The word to look for.", default: "${SECRETS[0]}", pattern: "^(?!${SECRETS[4]})" },
+      household: { type: "object", properties: { Jens: { type: "boolean" }, "${SECRETS[0]}": { type: "boolean" } }, required: ["Jens"] },
       limit: { type: "integer", examples: [${CUSTOMER_ID}] },
       place: { type: "string", title: "${SECRETS[3]}", description: "One of the addresses of ${SECRETS[0]}.", enum: ["${SECRETS[3]}", "${SECRETS[6]}"] },
       kind: { const: "${SECRETS[1]}" },
@@ -1087,7 +1092,7 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
     expect(split.out).toMatchObject({ task: "event-list", startPath: "/events", operations: [{ operation: "GET /events" }] });
   }, 120_000);
 
-  test("a page that registers WebMCP tools: webmcpTools lists each by page, name, description and inputSchema, without the schema's values (defaults, examples, enum and const members, values seen in its prose), and a hint says to check whether one covers the Task; the tool is never called (#247)", async () => {
+  test("a page that registers WebMCP tools: webmcpTools lists each by page, name, description and inputSchema, without the schema's values (defaults, examples, enum and const members, values seen in its prose and patterns, keywords that are not structural, names that are data), and a hint says to check whether one covers the Task; the tool is never called (#247)", async () => {
     writesReceived = [];
     const r = await capture(join(work, "webmcp-skill"), ["--script", join(work, "loaded.ts")], `/webmcp/customers/${CUSTOMER_ID}`);
     expect(r.code, JSON.stringify(r.out) + r.stderr).toBe(0);
@@ -1102,7 +1107,8 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
         inputSchema: {
           type: "object",
           properties: {
-            word: { type: "string", description: "The word to look for." },
+            word: { type: "string", description: "The word to look for.", pattern: "^(?!:value)" },
+            household: { type: "object", properties: "2 names, not recorded", required: "a name, not recorded" },
             limit: { type: "integer" },
             place: { type: "string", title: ":value", description: "One of the addresses of :value.", enum: "2 values, not recorded" },
             kind: { const: "a value, not recorded" },
@@ -1113,7 +1119,9 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
       },
     ];
     expect(r.out.webmcpTools).toEqual(tools);
-    expect(JSON.parse(readFileSync(join(r.dir, "index.json"), "utf8")).webmcpTools).toEqual(tools);
+    const index = readFileSync(join(r.dir, "index.json"), "utf8");
+    expect(JSON.parse(index).webmcpTools).toEqual(tools);
+    for (const planted of ["Jens", "$comment", "x-owner", "errorMessage"]) expect(index).not.toContain(planted);
     expect(r.out.hints.join("\n")).toContain("WebMCP tools (webmcpTools)");
     expect(r.out.hints.join("\n")).toContain("reference/add-task.md");
   }, 120_000);

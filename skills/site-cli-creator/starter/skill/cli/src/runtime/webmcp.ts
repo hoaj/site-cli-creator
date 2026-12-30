@@ -29,22 +29,41 @@ export type PageTool = {
   annotations?: Record<string, boolean>;
 };
 
-/** What a schema may hold that is a value, not a shape (a default may be the signed-in user's own): never recorded. */
-const VALUE_KEYS = new Set(["default", "examples", "example"]);
+/**
+ * The JSON Schema keywords a tool's schema is recorded and compared by: its structure, the prose (PROSE_KEYS) and the
+ * values it allows (LISTED_KEYS). Any other keyword is dropped at any depth: a default or example (may be the signed-in
+ * user's own), `$comment`, `errorMessage`, an `x-` vendor keyword, and whatever else a page may fill with free text.
+ */
+const KEYWORDS = new Set([
+  "type", "properties", "items", "required", "additionalProperties", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum",
+  "minLength", "maxLength", "minItems", "maxItems", "format", "anyOf", "oneOf", "allOf", "not", "$ref", "$defs", "definitions",
+  "nullable", "description", "title", "pattern", "enum", "const",
+]);
 /**
  * The values a schema allows, which a page may fill from the signed-in user (their saved addresses): the Capture writes
- * how many there are, never which (LISTED), and `check` ignores them, so a user's own list changing is no Drift.
+ * how many there are, never which (LISTED), and `check` ignores them, so a user's own list changing is no Drift. Names
+ * that are the user's data (a property keyed by a saved address) the Capture writes as `names` instead of the list,
+ * the `$ref`, or the `properties`, `$defs` or `definitions` they key, and `check` does not compare those (NOT_RECORDED).
  */
 const LISTED_KEYS = new Set(["enum", "const"]);
-export const LISTED = { enum: (n: number) => `${n} values, not recorded`, const: "a value, not recorded" };
-/** Prose: the Capture keeps it for the agent to judge a tool by; `check` ignores it. */
-const PROSE_KEYS = new Set(["description", "title"]);
+export const LISTED = {
+  enum: (n: number) => `${n} values, not recorded`,
+  const: "a value, not recorded",
+  names: (n: number) => (n === 1 ? "a name, not recorded" : `${n} names, not recorded`),
+};
+const NOT_RECORDED = /^(\d+ names|a name), not recorded$/;
+/**
+ * Text the page wrote: the Capture keeps it, with the values it saw redacted, for the agent to judge a tool by and write
+ * `variables` from; `check` ignores it, so a redacted one is no Drift.
+ */
+export const PROSE_KEYS = new Set(["description", "title", "pattern"]);
 /** Keywords whose object maps names to schemas: its keys are property names, never keywords. */
-const NAMED = new Set(["properties", "patternProperties", "$defs", "definitions", "dependentSchemas"]);
+export const NAMED = new Set(["properties", "$defs", "definitions"]);
 
 /**
- * A tool's schema without the values it may carry (defaults, examples; enum and const as LISTED says), and with `prose`
- * false (`check`) without its descriptions and titles, and without enum and const at all.
+ * A tool's schema with only its KEYWORDS, so without the values it may carry (defaults, examples; enum and const as
+ * LISTED says), and with `prose` false (`check`) without its descriptions, titles and patterns, and without enum and
+ * const at all.
  */
 export function publishedSchema(schema: unknown, prose: boolean): unknown {
   const walk = (value: unknown, names: boolean): unknown => {
@@ -52,7 +71,7 @@ export function publishedSchema(schema: unknown, prose: boolean): unknown {
     if (!value || typeof value !== "object") return value;
     const out: Record<string, unknown> = {};
     for (const [key, v] of Object.entries(value)) {
-      if (!names && (VALUE_KEYS.has(key) || (!prose && (PROSE_KEYS.has(key) || LISTED_KEYS.has(key))))) continue;
+      if (!names && (!KEYWORDS.has(key) || (!prose && (PROSE_KEYS.has(key) || LISTED_KEYS.has(key))))) continue;
       if (!names && LISTED_KEYS.has(key)) {
         out[key] = key === "enum" && Array.isArray(v) ? LISTED.enum(v.length) : LISTED.const;
         continue;
@@ -68,12 +87,14 @@ const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v =
 
 /**
  * Where a tool's live schema differs from the Contract's, prose aside (publishedSchema): `removed` and `added` keys,
- * else `changed` for a differing value (an array as a whole: `required`, `enum`). Paths start at `root` and join keys
- * with dots; they name schema keys, never a value.
+ * else `changed` for a differing value (an array as a whole: `required`, `enum`). Names the Contract holds as not
+ * recorded (LISTED.names) are not compared. Paths start at `root` and join keys with dots; they name schema keys, never
+ * a value.
  */
 export function schemaDiff(expected: unknown, live: unknown, root: string): DiffEntry[] {
   const out: DiffEntry[] = [];
   const walk = (a: unknown, b: unknown, path: string) => {
+    if (typeof a === "string" && NOT_RECORDED.test(a)) return;
     if (isObject(a) && isObject(b)) {
       for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) {
         const at = `${path}.${key}`;
