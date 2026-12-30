@@ -306,7 +306,8 @@ export function draftHtml(outline: HtmlNode[], from?: string): string[] {
     ].join("\n");
     lines.push(`  // The page answers HTML: html.fields picks the values with CSS selectors (the outline is in the shape`);
     lines.push(`  // file). Drafted: the repeated ${selectorOf(list.item)} as the list${container ? `, in its container ${container.css}, which must be on` : "; give it a container (`in`) that is on"}`);
-    lines.push(`  // the page even when the list is empty, so a changed layout is Drift instead of an empty list.`);
+    lines.push(`  // the page even when the list is empty, so a changed layout is Drift instead of an empty list. When the site`);
+    lines.push(`  // shows a no-results element, name it in \`empty\` too: then [] means no results and nothing else.`);
   } else {
     const fields = [...fieldsOf({ tag: "#root", children: outline }, used, false, sk, null), ...vars.fields];
     fieldsSource = objectLines(fields, 3, "source");
