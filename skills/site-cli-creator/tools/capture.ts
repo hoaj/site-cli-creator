@@ -262,14 +262,16 @@ function earlierOperations(dir: string): (Answered & EarlierOperation)[] {
 
 /**
  * What the earlier Capture's index.json says for allowReadLost: the write it let through (`wrote`), by name, and the
- * --allow-read flags it was given (`allowRead`, undefined for an older Capture); nothing when it does not parse.
+ * --allow-read flags it was given (`allowRead`, undefined for an older Capture), and whether its --script failed
+ * (`scriptFailed`, #281); nothing when it does not parse.
  */
-function earlierIndex(dir: string): { wrote: string[]; allowRead?: string[] } {
+function earlierIndex(dir: string): { wrote: string[]; allowRead?: string[]; scriptFailed?: true } {
   try {
-    const { wrote, allowRead } = JSON.parse(readFileSync(join(dir, "index.json"), "utf8")) ?? {};
+    const { wrote, allowRead, scriptFailed } = JSON.parse(readFileSync(join(dir, "index.json"), "utf8")) ?? {};
     return {
       wrote: typeof wrote === "string" ? wrote.split(", ") : [],
       ...(Array.isArray(allowRead) && allowRead.every((a) => typeof a === "string") ? { allowRead } : {}),
+      ...(scriptFailed === true ? { scriptFailed } : {}),
     };
   } catch {
     return { wrote: [] };
@@ -757,10 +759,12 @@ await runTool(async () => {
 
   const operations = recorder.operations();
   const dir = join(skillDir, "captures", task);
+  // A Capture whose --script failed was written only for want of an earlier one (#281): it counts as none, so the next Capture of the Task replaces it.
+  const earlier = captureFiles(dir).length > 0 && !earlierIndex(dir).scriptFailed;
   // Reads the earlier Capture of the Task let through with --allow-read that this one aborted without it: it would
   // replace that Capture with one that lacks them and every call they lead to, so it is kept (cold read 1, #249).
   const dropped =
-    captureFiles(dir).length > 0 ? allowReadLost(operations, earlierOperations(dir), (op, flag) => recorder.allowReadMatches(op, flag), earlierIndex(dir)) : { lost: [], flags: [] };
+    earlier ? allowReadLost(operations, earlierOperations(dir), (op, flag) => recorder.allowReadMatches(op, flag), earlierIndex(dir)) : { lost: [], flags: [] };
   // A read Capture that aborted persisted queries (#249), or reads the earlier one let through: this same Capture
   // again, with one --allow-read for each. Never for --write: running it again would send the Task's write again.
   const persisted = options.write ? [] : persistedAborted(operations);
@@ -784,16 +788,16 @@ await runTool(async () => {
   const denials = refusal ? undefined : recording.loadLog.denied();
   // What the earlier Capture had data for that now answers 401 or 403, with no data call answering data (#221, review):
   // only on a denial, so the earlier shape files are read only then.
-  const lost = denials ? recording.loadLog.lostData(earlierOperations(dir), (key) => recorder.writtenName(key)) : [];
+  const lost = denials && earlier ? recording.loadLog.lostData(earlierOperations(dir), (key) => recorder.writtenName(key)) : [];
   // A refused, data-losing or failed Capture never replaces an earlier Capture of the Task: it keeps it and fails. Refused
   // (#158), also when earlier page loads or calls had data (#160): the Task's data may have been on the refused page.
   // Lost data (#221): Operations that had data in the earlier Capture now answer 401 or 403 and nothing has data, so the
   // data calls hold only the site's errors (the page's HTML may have changed all the same: an accepted limit). Failed
   // (#214): a --script that failed stopped partway, so its shapes may lack the Task's other Operations. Without an earlier
-  // Capture, it is written as usual (refused with earlier data: the refusal as a note; denied: a hint; failed: then exit 1).
+  // Capture (or over one whose --script failed, #281), it is written as usual (refused with earlier data: the refusal as a note; denied: a hint; failed: then exit 1).
   // Reads lost for want of --allow-read (dropped) come before a failed --script, which they may have caused.
   const keptFor = refusal ? "refused" : lost.length ? "lost" : dropped.lost.length ? "allow-read" : scriptError ? "script" : undefined;
-  const kept = keptFor !== undefined && captureFiles(dir).length > 0;
+  const kept = keptFor !== undefined && earlier;
   const refused = refusal ? refusedPage(refusal, options.headless, kept) : undefined;
   const refusedNote = refused ? ` ${refused}` : "";
   const denied = denials ? deniedCalls(denials, options.headless, !kept ? "written" : keptFor === "lost" ? "named" : "kept") : undefined;
@@ -837,6 +841,7 @@ await runTool(async () => {
   const index = {
     task,
     ...(explore ? { explore: true } : {}),
+    ...(scriptError ? { scriptFailed: true } : {}),
     startPath: recorder.redactValues(redactPath(new URL(startUrl).pathname), true),
     write: options.write,
     ...(recorder.wrote ? { wrote: recorder.wrote } : {}),
@@ -851,7 +856,7 @@ await runTool(async () => {
   writeJson(join(dir, "index.json"), index);
 
   const unansweredNote = scriptError ? unanswered(operations) : [];
-  if (scriptError) fail(`--script failed: ${scriptFailure(scriptError.message)} (shapes so far written to ${dir}).${suspectNote}${refusedNote}${deniedNote}${blockNote}${unansweredNote.length ? ` ${unansweredHint(unansweredNote)}` : ""}${persistedNote}`, blocked);
+  if (scriptError) fail(`--script failed: ${scriptFailure(scriptError.message)} (shapes so far written to ${dir}, marked scriptFailed in its index.json: build nothing on them; the next Capture of the Task replaces them).${suspectNote}${refusedNote}${deniedNote}${blockNote}${unansweredNote.length ? ` ${unansweredHint(unansweredNote)}` : ""}${persistedNote}`, blocked);
   const hints = captureHints({
     origin,
     refused,

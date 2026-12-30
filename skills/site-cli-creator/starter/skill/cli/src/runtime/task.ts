@@ -123,7 +123,7 @@ export async function runTask(client: Client, command: Command, args: unknown, a
     // In the try: a site hook run here (postLogin, accounts) may already have sent a write (#200).
     if (site.auth === "login") await client.ensureSession();
     const chosen = await client.resolveAccount(account);
-    deps.note(`${command.name}: ${command.uses.map((o) => o.name).join(" → ") || "no Operations"}`);
+    deps.note(`${command.name}: ${command.uses.length ? `uses ${command.uses.map((o) => o.name).join(", ")}` : "no Operations"}`);
     // A refusal the command caught (a fallback) still ends it: the user does that step on the site. So does a write not
     // sent again (#194): the user checks on the site first. It ends with what refuseResend threw (its session failure, or
     // a bug renewing the sign-in there), marked writeNotResent below.

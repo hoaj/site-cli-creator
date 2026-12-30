@@ -916,6 +916,7 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
     const skill = join(work, "persisted-wait-skill");
     writeFileSync(join(work, "wait-event.ts"), 'export default async (page) => {\n  await page.waitForSelector(".event", { timeout: 3000 });\n};\n');
     for (const earlier of [false, true]) {
+      if (earlier) earlierCapture(skill, "profile-show"); // a Capture that did not fail: a failed one would be replaced (#281)
       const r = await capture(skill, ["--script", join(work, "wait-event.ts")], "/persisted");
       expect(r.code, JSON.stringify(r.out)).toBe(1);
       const message: string = r.out.error.message;
@@ -1351,6 +1352,28 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
     expect(lost).toMatchObject({ seen: 1, aborted: 0 });
   }, 120_000);
 
+  test("#281: a failed --script with no earlier Capture marks index.json scriptFailed; the next Capture replaces it, failed (still marked) or finished (mark dropped)", async () => {
+    const skill = join(work, "failed-twice-skill");
+    const index = (r: { dir: string }) => JSON.parse(readFileSync(join(r.dir, "index.json"), "utf8"));
+    const first = await capture(skill, ["--script", join(work, "broken.ts")]);
+    expect(first.code).toBe(1);
+    expect(first.out.error.message).toContain("shapes so far written to");
+    expect(first.out.error.message).toContain("the next Capture of the Task replaces them");
+    expect(index(first).scriptFailed).toBe(true);
+
+    writeFileSync(join(first.dir, "GET-planted.shape.json"), '{"planted":true}\n');
+    const second = await capture(skill, ["--script", join(work, "broken-late.ts")]);
+    expect(second.code).toBe(1);
+    expect(second.out.error.message).toContain("shapes so far written to");
+    expect(second.out.error.message).not.toContain("was kept");
+    expect(second.files).not.toContain("GET-planted.shape.json");
+    expect(index(second).scriptFailed).toBe(true);
+
+    const third = await capture(skill, ["--script", join(work, "loaded.ts")]);
+    expect(third.code, third.stderr).toBe(0);
+    expect(index(third).scriptFailed).toBeUndefined();
+  }, 180_000);
+
   test("a refused --explore keeps the earlier explore Capture (#158)", async () => {
     const skill = join(work, "walled-explore-skill");
     const dir = earlierCapture(skill, "explore");
@@ -1500,6 +1523,7 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
     blockedReceived = [];
     const skill = join(work, "needs-me-failed-skill");
     for (const earlier of [false, true]) {
+      if (earlier) earlierCapture(skill, "profile-show"); // a Capture that did not fail: a failed one would be replaced (#281)
       const r = await capture(skill, ["--script", join(work, "waits-for-data.ts"), "--block", "/api/me"], "/needs-me");
       expect(r.code, r.stderr).toBe(1);
       const { message, blockedRequests } = r.out.error;
