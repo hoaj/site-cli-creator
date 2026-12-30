@@ -18,6 +18,8 @@ export type CaptureFacts = {
   operations: OperationShape[];
   /** slugHint()'s sentence, when a path may still hold a title's slug. */
   slugs?: string;
+  /** false when site.ts says auth: "none" (#272): no hint names a sign-in host to add. */
+  signIn?: boolean;
   /** The login hosts named in site.ts or with --login-host. */
   loginHosts: string[];
   /** The hosts sign-in steps went to, sorted. */
@@ -262,7 +264,8 @@ export function captureHints(c: CaptureFacts): string[] {
     );
   }
   if (c.blockedElsewhere.length > 0) {
-    hints.push("Writes to hosts outside the recorded scope were aborted (blockedElsewhere). A sign-in host among them: add --login-host <host>. An API the Task needs on another domain is a CLI skill of its own (add-skill --origin, reference/contracts.md, API on another host).");
+    const signIn = c.signIn === false ? "" : " A sign-in host among them: add --login-host <host>.";
+    hints.push(`Writes to hosts outside the recorded scope were aborted (blockedElsewhere).${signIn} An API the Task needs on another domain is a CLI skill of its own (add-skill --origin, reference/contracts.md, API on another host).`);
   }
   if (c.blockedRequests.length > 0) hints.push(BLOCKED_HINT);
   if (c.blockedRedirects.length > 0) {

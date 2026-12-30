@@ -1178,6 +1178,7 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
     expect(none.out.blockedElsewhere.join(" ")).toContain("/api/collect");
     expect(none.stderr).not.toContain("a host the sign-in may go through");
     expect((none.out.hints ?? []).join("\n")).not.toContain("--login-host 127.0.0.1");
+    expect((none.out.hints ?? []).join("\n")).not.toContain("A sign-in host among them");
 
     site("login");
     const login = await capture(skill, ["--script", join(work, "loaded.ts")], "/api-origin");

@@ -866,6 +866,7 @@ await runTool(async () => {
     wrote: recorder.wrote,
     operations,
     slugs: slugHint(operations, files, (s) => recorder.isListedSlug(s)),
+    signIn: options.signIn,
     loginHosts,
     signInHosts,
     suspects,

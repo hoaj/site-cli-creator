@@ -1412,6 +1412,16 @@ describe("the data-is-in-the-HTML hint (#102, #221)", () => {
     r.record(r.plan(req({ url: `${origin}/api/profile` }))!, { response: { status, headers: { "content-type": "application/json" }, body: json({ error: "UNAUTHENTICATED" }) } });
     return r.operations();
   }
+describe("the blockedElsewhere hint (#272)", () => {
+  test("a skill with no sign-in gets no advice to add a sign-in host; any other does", () => {
+    const facts = { write: false, operations: [], loginHosts: [], signInHosts: [], suspects: [], blockedElsewhere: ["POST www.shop.example"], blockedRequests: [], blockedRedirects: [], sockets: [], explore: false };
+    const none = captureHints({ ...facts, signIn: false }).join("\n");
+    expect(none).toContain("(blockedElsewhere). An API the Task needs on another domain is a CLI skill of its own");
+    expect(none).not.toContain("--login-host");
+    expect(captureHints(facts).join("\n")).toContain("A sign-in host among them: add --login-host <host>.");
+  });
+});
+
 
   /** The sentence the denied hint ends with when a page load answered 2xx with text (#221, review). */
   const HTML_ESCAPE = "If the Task's data is in the page's HTML (a public page whose script only asks who is signed in), ignore this hint and keep the page load as an HTML Operation.";
