@@ -227,6 +227,14 @@ describe("regen.ts", () => {
     expect(regen(login).out.needsChrome).toBe(true);
   });
 
+  test("auth none, reads only, one a WebMCP Operation: needsChrome true, its tool is called from Chrome (#247)", () => {
+    const skill = fakeSkill("none-webmcp", "none", { getAccount: "read" });
+    const file = join(skill, "cli/src/operations/getAccount.ts");
+    writeFileSync(file, readFileSync(file, "utf8").replace("variables:", 'webmcp: { page: "/", tool: "get_account", inputSchema: { type: "object" } }, variables:'));
+    expect(regen(skill).out.needsChrome).toBe(true);
+    expect(readFileSync(join(skill, "cli/src/site.ts"), "utf8")).toContain("needsChrome: true,");
+  });
+
   test("auth none, reads only, transport browser: needsChrome true (#93)", () => {
     const skill = fakeSkill("none-browser", "none", { getAccount: "read" });
     const site = join(skill, "cli/src/site.ts");

@@ -1,7 +1,8 @@
 // `check` (SPEC §10): calls every read Operation live in chain order and validates it against
 // its Contract. With --writes (or --op <write>) it also drives each write's trigger(page) in Chrome
 // (a window with site.browserWindow), intercepts the write request, compares its shape and aborts
-// it. Never writes.
+// it. A WebMCP Operation's tool, a write's too, is compared with its Contract on its page first, calling nothing
+// (Client.toolDrift). Never writes.
 import type { Client } from "./call";
 import { ContractError, Failure, type DriftEntry } from "./envelope";
 import { operationSegment } from "./fingerprint";
@@ -134,7 +135,7 @@ export async function check(client: Client, operations: Operation[], options: Ch
       row(op, "skipped", stopped!.details.blocked ? "blocked" : "session");
       continue;
     }
-    if (op.effect === "write") {
+    if (op.effect === "write" && !op.webmcp) {
       if (options.writes || op === target) writes.push(op);
       else row(op, "skipped", "run check --writes");
       continue;
@@ -148,6 +149,15 @@ export async function check(client: Client, operations: Operation[], options: Ch
       continue;
     }
     try {
+      if (op.webmcp) {
+        // Its tool on its page, compared with the Contract: listing the page's tools sends nothing, so a write's too.
+        const drift = await client.toolDrift(op);
+        if (drift) throw drift;
+        if (op.effect === "write") {
+          row(op, "ok");
+          continue;
+        }
+      }
       const chained = await chainVariables(client, op, chain);
       if ("missing" in chained) {
         skip(chained.missing);

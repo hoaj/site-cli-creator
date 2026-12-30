@@ -680,6 +680,26 @@ export class CaptureRecorder {
     return this.receivedValues.has(v) || this.headerValues.has(v) || (isIdLike(v) && !VERSION.test(v));
   }
 
+  /**
+   * Text a page wrote (a WebMCP tool's description, title or pattern, #247) with every value seen in this Capture in it
+   * replaced by `:value`, as redactValues finds one in a path: a whole value (`jens.hansen@example.dk`, `Vestergade 12`),
+   * or a capitalised word inside one (`Vestergade`).
+   */
+  redactText(text: string): string {
+    const mark = "\u0001"; // stands for `:value` until the end, so no shorter value matches inside it
+    let out = text;
+    for (const v of [...this.values].sort((a, b) => b.length - a.length)) {
+      if (!out.includes(v)) continue;
+      const escaped = v.replace(/[.*+?^$()|[\]{}\\]/g, "\\$&");
+      out = out.replace(new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, "gu"), mark);
+    }
+    out = out.replace(/[^\s,;|/()]+/g, (word) => {
+      const bare = word.replace(/^["'«“]+/, "").replace(/[.:!?"'»”]+$/, "");
+      return /[A-Z]/.test(bare) && this.valueWords.has(bare) ? word.replace(bare, mark) : word;
+    });
+    return out.replaceAll(mark, ":value");
+  }
+
   /** Whether a path segment (decoded) is the slug of a page in a list the Capture saw. */
   isListedSlug(segment: string): boolean {
     return this.linked.has(segment);

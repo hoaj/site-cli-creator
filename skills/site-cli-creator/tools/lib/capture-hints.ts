@@ -29,6 +29,8 @@ export type CaptureFacts = {
   blockedRedirects: string[];
   /** The WebSockets the pages opened. */
   sockets: SocketEntry[];
+  /** How many WebMCP tools the pages registered (webmcpTools, #247). */
+  webmcpTools?: number;
   explore: boolean;
   /** site.ts login.tokenRequest, for a login skill. */
   tokenRequest?: string | RegExp;
@@ -184,6 +186,11 @@ export function captureHints(c: CaptureFacts): string[] {
   if (live.length > 0) {
     hints.push(
       `This site sends data over a WebSocket (sockets: ${live.map((s) => `${s.host}${s.path}`).join(", ")}); site-cli-creator cannot build Contracts for it. Check that the data the user saw is in a recorded Operation's shape file: a Task whose data came only over the socket cannot be built (reference/add-task.md, WebSockets).`,
+    );
+  }
+  if (c.webmcpTools) {
+    hints.push(
+      "The site's pages register WebMCP tools (webmcpTools): tools the site publishes for agents, each with a description and an inputSchema. Before building the Task from the recorded calls, check whether one covers it, and choose by how the Task is used: a one-off action with a user present, or bulk or scheduled reads (reference/add-task.md, WebMCP tools).",
     );
   }
   const unstopped = c.sockets.filter((s) => s.unstopped);

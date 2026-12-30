@@ -115,10 +115,13 @@ await runTool(async () => {
   if (neverBad.length) fail(`site.ts: ${neverBad.join("; ")}`);
   const operations: { name: string; effect: string }[] = [];
   const forbidden: string[] = [];
+  /** A WebMCP Operation's tool is called from Chrome (#247). */
+  let webmcp = false;
   for (const file of operationFiles) {
     const op = await defaultExport(join(paths.operations, file));
     if (op.effect !== "read" && op.effect !== "write") fail(`operations/${file}: effect must be "read" or "write"`);
     operations.push({ name: String(op.name), effect: op.effect });
+    if (op.webmcp) webmcp = true;
     for (const problem of neverProblems(site as unknown as Site, [op as unknown as Operation])) forbidden.push(`operations/${file}: ${problem}`);
     // The same rule and text as the Starter's `check` (runtime/needs.ts).
     const never = op.effect === "read" ? neverCheckable(op) : undefined;
@@ -144,7 +147,7 @@ await runTool(async () => {
     );
   }
   for (const w of warnings) progress(`warning: ${w}`);
-  const needsChrome = site.auth === "login" || site.transport === "browser" || site.bootstrapNeedsChrome === true || operations.some((o) => o.effect === "write");
+  const needsChrome = site.auth === "login" || site.transport === "browser" || site.bootstrapNeedsChrome === true || webmcp || operations.some((o) => o.effect === "write");
   writeFileSync(paths.site, setNeedsChrome(readFileSync(paths.site, "utf8"), needsChrome));
 
   const commands = helpCommands(runHelp(paths.cli, paths.main));

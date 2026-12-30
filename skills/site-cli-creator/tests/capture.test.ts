@@ -338,6 +338,29 @@ ws.onmessage = () => postMessage("done");`;
 const SHARED_WORKER = `const ws = new WebSocket("ws://" + location.host + "/live/shared");
 ws.onopen = () => ws.send("from a SharedWorker");`;
 
+// A page that registers a WebMCP tool for agents (#247): its name, description and inputSchema are the site's published
+// contract, but a page may fill them from the signed-in user: a default or example, the allowed values (enum, const), and
+// descriptions and titles that name a value the page also fetched. The Capture never calls it.
+const WEBMCP_PAGE = `<!doctype html><html><body><script>
+document.modelContext.registerTool({
+  name: "find_notes",
+  description: "Finds the notes of ${SECRETS[2]} that hold a word.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      word: { type: "string", description: "The word to look for.", default: "${SECRETS[0]}" },
+      limit: { type: "integer", examples: [${CUSTOMER_ID}] },
+      place: { type: "string", title: "${SECRETS[3]}", description: "One of the addresses of ${SECRETS[0]}.", enum: ["${SECRETS[3]}", "${SECRETS[6]}"] },
+      kind: { const: "${SECRETS[1]}" },
+    },
+    required: ["word"],
+  },
+  annotations: { readOnlyHint: true },
+  async execute() { await fetch("/api/tool-ran", { method: "POST" }); return { name: "${SECRETS[2]}" }; },
+});
+fetch("/api/customers/${CUSTOMER_ID}/profile").then((r) => r.json()).then(() => (window.loaded = true));
+</script></body></html>`;
+
 // Pages whose `load` never fires (#230): the image never answers, or a stylesheet that holds back the page's own scripts too.
 const NEVER_LOADS_PAGE = `<!doctype html><html><body><img src="/never-answers"><script>
 fetch("/data/profile").then((r) => r.json()).then(() => (window.loaded = true));
@@ -476,6 +499,11 @@ beforeAll(() => {
       if (url.pathname === "/shell") return new Response(SHELL_PAGE, { headers: { "content-type": "text/html" } });
       if (url.pathname === "/welcome") return new Response(WELCOME_PAGE, { headers: { "content-type": "text/html" } });
       if (url.pathname === "/forbidden-then-data") return new Response(FORBIDDEN_THEN_DATA_PAGE, { status: 403, headers: { "content-type": "text/html" } });
+      if (url.pathname === `/webmcp/customers/${CUSTOMER_ID}`) return new Response(WEBMCP_PAGE, { headers: { "content-type": "text/html" } });
+      if (url.pathname === "/api/tool-ran") {
+        writesReceived.push("tool ran");
+        return json({ ok: true });
+      }
       if (url.pathname === "/events") return new Response(EVENTS_PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
       if (url.pathname === "/events/4711") return new Response(EVENT_PAGE, { headers: { "content-type": "text/html" } });
       if (url.pathname === "/views/ajax") return json([{ command: "settings", settings: {} }, { command: "insert", data: `<div class="view">${`<span class="who">${SECRETS[2]}</span>`.repeat(4)}</div>` }]);
@@ -1057,6 +1085,37 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
     const split = runTool(toolPath("split-capture"), ["--skill-dir", skill, "--task", "event-list", "--op", "GET /events"]);
     expect(split.code, JSON.stringify(split.out) + split.stderr).toBe(0);
     expect(split.out).toMatchObject({ task: "event-list", startPath: "/events", operations: [{ operation: "GET /events" }] });
+  }, 120_000);
+
+  test("a page that registers WebMCP tools: webmcpTools lists each by page, name, description and inputSchema, without the schema's values (defaults, examples, enum and const members, values seen in its prose), and a hint says to check whether one covers the Task; the tool is never called (#247)", async () => {
+    writesReceived = [];
+    const r = await capture(join(work, "webmcp-skill"), ["--script", join(work, "loaded.ts")], `/webmcp/customers/${CUSTOMER_ID}`);
+    expect(r.code, JSON.stringify(r.out) + r.stderr).toBe(0);
+    assertNoValues(r.everything);
+    expect(r.everything).not.toContain(CUSTOMER_ID);
+    expect(writesReceived).toEqual([]);
+    const tools = [
+      {
+        page: "/webmcp/customers/:id",
+        name: "find_notes",
+        description: "Finds the notes of :value that hold a word.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            word: { type: "string", description: "The word to look for." },
+            limit: { type: "integer" },
+            place: { type: "string", title: ":value", description: "One of the addresses of :value.", enum: "2 values, not recorded" },
+            kind: { const: "a value, not recorded" },
+          },
+          required: ["word"],
+        },
+        annotations: { readOnly: true },
+      },
+    ];
+    expect(r.out.webmcpTools).toEqual(tools);
+    expect(JSON.parse(readFileSync(join(r.dir, "index.json"), "utf8")).webmcpTools).toEqual(tools);
+    expect(r.out.hints.join("\n")).toContain("WebMCP tools (webmcpTools)");
+    expect(r.out.hints.join("\n")).toContain("reference/add-task.md");
   }, 120_000);
 
   test("a token exchange on a host not in site.ts goes through, and a write aborted there names --login-host while recording (#85)", async () => {

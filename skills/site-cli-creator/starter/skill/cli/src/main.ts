@@ -123,7 +123,9 @@ async function runMcp(app: App, deps: Deps, f: Record<string, unknown>): Promise
       ? `sends its requests from Chrome (transport "browser")`
       : app.site.bootstrapNeedsChrome
         ? "reads what its bootstrap needs from the site's page in Chrome (bootstrapNeedsChrome)"
-        : undefined;
+        : app.operations.some((op) => op.webmcp)
+          ? "calls the site's WebMCP tools from Chrome"
+          : undefined;
   if (chromeFor && !findChrome(deps.env).path) {
     throw input(`this CLI skill ${chromeFor}, and there is no Chrome here; remote mode needs Chrome in its image`);
   }

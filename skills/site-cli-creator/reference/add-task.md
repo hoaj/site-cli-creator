@@ -8,6 +8,8 @@ Done when every Task is a command that returns the card's output from source, `c
 
 From the issue or the user, write each Task in plain words. Turn a vague one into something checkable ("see my latest bill" → which fields, how many bills). Outside `add-skill`, branch: `git switch -c add-task/<slug>`.
 
+**First, check whether the site offers the Task to agents itself.** A site may register WebMCP tools in its pages, publish an API or run a remote MCP server. Each Capture lists the pages' tools in `webmcpTools`, with a hint. When one covers the Task, the choice between it and the recorded calls is made per Task, by how the Task is used ([WebMCP tools](#webmcp-tools)).
+
 When the user can't name the Tasks yet, or wants several read Tasks from one walk through the site, explore first ([explore.md](explore.md)): one Capture, cards for the candidate Tasks, the user picks, then step 5 here.
 
 **A plugin in a shared repo** (its `generated.json` has a `pluginDir` other than `.`): find its feature requests with `gh issue list --repo <owner/name> --state open --label feature --label <plugin>`, and run every `cd <plugin>` in `plugins/<plugin>`.
@@ -96,6 +98,16 @@ A Pages Router site's data route (`GET /_next/data/:id/en-US/:id2/events.json` a
 
 - **Prefer the page itself.** Its HTML carries the same props in `<script id="__NEXT_DATA__">`: make the page load an [HTML Operation](contracts.md#html-operations) that reads `{ css: "script#__NEXT_DATA__", json: true }`, and drop the data route.
 - **Or chain the data route to the page.** An HTML Operation on the page reads `__NEXT_DATA__` (`html: { fields: { nextData: { css: "script#__NEXT_DATA__", json: true } } }`, `response: z.object({ nextData: z.object({ buildId: z.string().min(1), locale: z.string().min(1) }) })`; leave `locale` out when the paths hold none), and the data route takes the build id from it through `needs`: `needs: { buildId: { from: "GET /events", pick: (r) => r.nextData.buildId } }`. `needs` feeds `check` only: the command does the same itself, calling the page first and passing its `nextData.buildId` to the data route. Rename the build id's `:id` to `:buildId` in the data route's `name`, `rest.path` and `variables` together, and a locale segment to `:locale` the same way, picked from `r.nextData.locale`, when the site has more than one locale.
+
+### WebMCP tools
+
+Some sites register tools for agents in their pages (WebMCP, `document.modelContext.registerTool`). Chrome has supported it since version 149, and at the time of writing it is behind an origin trial. The Capture lists every tool a page registered in `webmcpTools`: `page`, `name`, `description`, `inputSchema`, `outputSchema` when the page publishes one, and the annotations that are set (`readOnly`, `consequential`). Values are left out, as everywhere in a Capture: no defaults or examples, an `enum` or `const` as how many values it allows, and `:value` in a description or title where the page wrote a value the Capture also saw (often the signed-in user's name). It never calls one. Read each description and schema, and decide per Task, not per plugin:
+
+- **A public API or a remote MCP server the site offers** beats both below. Build an API as REST Operations (a CLI skill of its own when it is on another domain: [contracts.md](contracts.md#api-on-another-host)). For a remote MCP server, tell the user: their agent can connect to it directly, with no CLI.
+- **A one-off action with a user present** (book, order, change their own data) that a tool covers: prefer the tool. The site invited agents to use it, its `inputSchema` changes less often than the frontend's calls, and a change to it is a precise Drift signal. Keep it as a WebMCP Operation ([contracts.md](contracts.md#webmcp-operations)) and drop the recorded calls it replaces. The card's `uses` names the tool.
+- **Bulk or scheduled reads** (a daily list, many pages): the recorded calls over plain fetch, as for any Task. A tool needs Chrome with its page open on every call, like `transport: "browser"`.
+
+A tool also stays out when it cannot run in the CLI's headless Chrome: a site whose sign-in is not in its cookies (a token in localStorage), or a tool that asks the user to confirm inside the page. When no tool covers the Task, its description and schema may still help you read the recorded calls, since tools often call the same API.
 
 Show the result as two lists, kept and dropped, with a one-line reason per Operation.
 

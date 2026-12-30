@@ -17,6 +17,7 @@ import type { RemoteConfig } from "./remote-config";
 import type { Session } from "./session";
 import type { Fetch, Site } from "./site";
 import { browserTransport } from "./transport";
+import { webmcpTransport } from "./webmcp";
 
 export type App = {
   site: Site;
@@ -53,6 +54,8 @@ export function defaultDeps(app: App, requestTimeoutMs = REQUEST_TIMEOUT_MS): De
   const proxied = proxy && proxiedFetch(proxy, app.deps?.note ?? note);
   // transport "browser": requests leave from a Chrome tab on the site; release() closes that Chrome.
   const tab = app.site.transport === "browser" && !app.deps?.fetch ? browserTransport(app.site, { env, note: app.deps?.note ?? note }) : undefined;
+  // WebMCP Operations: their tools are called from a Chrome of their own, opened on first use; release() closes it too.
+  const tools = webmcpTransport(app.site, { env });
   // Every plain-fetch request (the Operations', every hook's ctx.fetch, renew's, selftest's) goes through the picked
   // proxy, if any, and is bounded, keeping its own signal.
   const send: Fetch = proxied ? proxied.fetch : (input, init) => fetch(input, init);
@@ -70,8 +73,10 @@ export function defaultDeps(app: App, requestTimeoutMs = REQUEST_TIMEOUT_MS): De
     ...(tab && { cookies: (cookie?: string) => tab.cookies(cookie) }), // hooks' ctx.cookies() under transport "browser"
     login: (headless, options) => chromeLogin(app.site, { headless, note, env, fromProfile: options?.fromProfile }),
     pageRequest: (url, match) => pageRequest(app.site, env, url, match),
+    webmcp: tools,
     release: async () => {
       await tab?.close();
+      await tools.close();
       proxied?.close();
     },
     sleep: (ms) => Bun.sleep(ms),

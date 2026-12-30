@@ -43,6 +43,7 @@ One file per Operation: `cli/src/operations/<file>.ts`, `export default defineOp
 | `persistedQuery` | only for a server that refuses query text: `{ sha256Hash }`, the frontend's hash, sent instead of the text ([Persisted queries](#persisted-queries)) |
 | `rest` | `{ method, path, query?: (vars) => ({...}), body?: (vars) => ({...}), bodyType?: "json" \| "form" }`; build the body the Capture shows from `variables` (below). A query value that is an array repeats its key (`categories[]=a&categories[]=b`); undefined is left out |
 | `html` | the answer is HTML: `{ fields, from? }` picks the values with CSS selectors ([HTML Operations](#html-operations)) |
+| `webmcp` | instead of `graphql` or `rest`: a tool the site's page registers, `{ page, tool, inputSchema, outputSchema?, from? }` ([WebMCP Operations](#webmcp-operations)) |
 | `variables` | every input the call takes, as Zod; a failure is exit 2 (input) and nothing is sent |
 | `response` | only the fields the command reads (below) |
 | `needs` | where each variable comes from (below) |
@@ -181,6 +182,37 @@ export default defineOperation({
 - **The request** asks for HTML (`accept: text/html`) and carries the session's headers like any call (with `from`, it asks for JSON). A redirect to a login host is signed out, as for an API.
 - **Drift** has its own Fingerprints: `html:<list>:no_match` (a container gone), `html::not_html` (the answer is no longer HTML), `html:from:not_html`, `html:<field>:invalid_json` (inline JSON, or a `jsVar` literal, that no longer parses); a missing or emptied field is ordinary `zod` Drift on the picked object (`zod:notices[].title:invalid_type`), and so is a `jsVar` variable no script assigns any more (null: `zod:<field>:invalid_type`).
 - **Out of reach:** values a page's scripts compute with no call, no inline JSON and no JSON literal assigned to a variable; a literal that is no JSON, a bare or member assignment (`events = [...]`, `obj.events = [...]`) and a `JSON.parse('...')` payload; XML feeds; and anything behind a captcha.
+
+### WebMCP Operations
+
+A tool a page of the site registers for agents (the Capture's `webmcpTools`), chosen for the Task in [add-task.md](add-task.md#webmcp-tools). The CLI opens the tool's page in headless Chrome with the Session's cookies, waits up to 10 s for the page to register the tool, and calls it with the variables as its input. It never sends a request of its own. `draft-contract` does not draft one, so write it by hand from the Capture's entry:
+
+- `name`: the tool's name. The file: `<tool name>.ts`.
+- `webmcp.page`: the entry's `page`, a path on the origin. A `:id` there stands for a value the Capture redacted: pick a page that registers the same tool with no value in its path (often the front page).
+- `webmcp.tool`, `webmcp.inputSchema` (and `webmcp.outputSchema` when the entry has one): copied from the entry as they are. `check` compares them with what the page publishes, ignoring descriptions, titles and which values an `enum` or `const` allows (the entry writes only how many). In `variables`, such a field is a `z.enum` only when its values are the site's own (sort orders, found on the site); a list from the user's own data (their saved addresses) stays `z.string()`. A changed schema is Drift with the schema key as its path (`<tool>:webmcp:inputSchema.properties.date:removed`), and so is a tool gone from its page (`webmcp::missing`).
+- `variables`: the `inputSchema` written as Zod. Chrome does not check the input against the schema, so this does.
+- `response`: the shape of what the tool returns, cut down as for any response. The Capture never calls a tool, so read the shape from one run of the command (`bun src/main.ts <noun> <verb>`, a read only). A write without an `outputSchema` cannot be run to see it: start `response` from what the tool's description says it returns, or as `z.unknown()`, and tighten it after the user's first run with `--confirm`. When the value sits inside the result (an MCP-style `{ content: [{ type: "text", text: "<JSON>" }] }`), `webmcp.from` picks it, and `response` parses what it returns.
+- `effect`: from what the tool does to the user's data, as for any Operation (its `readOnly` annotation is a hint, not proof). A write keeps the dry run and `--confirm`, and needs no `trigger`: `check` compares its tool without calling it, even without `--writes`. A write whose tool reports an error or never answers may have done its work, so the CLI does not send it again.
+- `needs`: as for any read, so `check` can call it.
+
+```ts
+// From captures/note-find/index.json (webmcpTools).
+export default defineOperation({
+  name: "find_notes",
+  effect: "read",
+  webmcp: {
+    page: "/notes",
+    tool: "find_notes",
+    inputSchema: { type: "object", properties: { word: { type: "string" } }, required: ["word"] },
+    from: (output: any) => JSON.parse(output.content[0].text),
+  },
+  variables: z.object({ word: z.string().min(1) }),
+  response: z.object({ notes: z.array(z.object({ id: z.string(), title: z.string() })) }),
+  needs: { word: { value: "a" } },
+});
+```
+
+A tool's error text is never passed on (a `tool_error` Drift names only the tool), and every request the page or the tool sends that `site.never` forbids is aborted and ends the call as a bug.
 
 ### Writes and `trigger`
 

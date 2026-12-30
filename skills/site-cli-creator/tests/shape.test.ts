@@ -682,6 +682,14 @@ describe("Capture safety", () => {
     expect(r.redactValues("/search/Vesterbrogade")).toBe("/search/:id");
   });
 
+  test("a page's text (a WebMCP tool's description, #247) loses each value seen, whole or as a capitalised word, and keeps the rest", () => {
+    const r = new CaptureRecorder({ origin });
+    const plan = r.plan(req({ url: `${origin}/api/me` }))!;
+    r.record(plan, { response: { status: 200, headers: { "content-type": "application/json" }, body: json({ name: "Mette Larsen", email: "mette@example.dk", street: "Vesterbrogade 1", status: "paid" }) } });
+    expect(r.redactText("Books a class for Mette Larsen (mette@example.dk), near Vesterbrogade. Only paid bookings.")).toBe("Books a class for :value (:value), near :value. Only :value bookings.");
+    expect(r.redactText("Lists the user's notes.")).toBe("Lists the user's notes.");
+  });
+
   test("bearer claim names, response header names and Set-Cookie names are recorded, never their values", () => {
     const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString("base64url");
     const jwt = `${b64({ alg: "HS256" })}.${b64({ sub: "99812345", account_ref: SECRETS.customerId, email: SECRETS.email, exp: 1700000000 })}.c2ln`;

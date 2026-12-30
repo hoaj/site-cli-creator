@@ -1,5 +1,6 @@
 // Chrome contexts on the tool-owned profile or in memory, for everything that opens Chrome: sign-in
-// (login.ts), write checks (write-check.ts), transport "browser" (transport.ts) and bootstrap's ctx.pageRequest.
+// (login.ts), write checks (write-check.ts), transport "browser" (transport.ts), WebMCP Operations (webmcp.ts) and
+// bootstrap's ctx.pageRequest.
 import { existsSync } from "node:fs";
 import type { BrowserContext, Cookie, Page, Request } from "playwright-core";
 import { blockSignal, SIGN_IN_WALL } from "./bot-wall";
@@ -80,9 +81,9 @@ export function chromeMissing(site: Site, env: Env = process.env): Failure | nul
 
 /**
  * `blockServiceWorkers`: pages register none, so every request a page sends goes to the network,
- * where Playwright sees it and its redirects (transport "browser").
+ * where Playwright sees it and its redirects (transport "browser"). `args`: Chrome's own flags (webmcp.ts's WEBMCP_FLAG).
  */
-export type LaunchOptions = { blockServiceWorkers?: boolean };
+export type LaunchOptions = { blockServiceWorkers?: boolean; args?: string[] };
 
 export async function launch(site: Site, userDataDir: string, headless: boolean, env: Env = process.env): Promise<BrowserContext> {
   const missing = chromeMissing(site, env);
@@ -117,7 +118,7 @@ export async function launchInMemory(site: Site, headless: boolean, env: Env = p
   const { proxy, relay } = await chromeProxy(env);
   let browser;
   try {
-    browser = await chromium.launch({ ...chromeLaunchOptions(findChrome(env)), headless, ...(proxy && { proxy }) });
+    browser = await chromium.launch({ ...chromeLaunchOptions(findChrome(env)), headless, ...(proxy && { proxy }), ...(options.args && { args: options.args }) });
   } catch (error) {
     relay?.close();
     throw error;
@@ -180,7 +181,7 @@ export function neverRequest(r: Request): { method: string; url: string; body?: 
 }
 
 /** A context route that aborts each request whose first URL `refuse` forbids and continues the rest. */
-async function routeRefusals(context: BrowserContext, refuse: Refuse): Promise<void> {
+export async function routeRefusals(context: BrowserContext, refuse: Refuse): Promise<void> {
   await context.route("**/*", (route) => (refuse(neverRequest(route.request())) ? route.abort() : route.continue()));
 }
 
