@@ -133,6 +133,15 @@ describe("split-capture.ts", () => {
     refused(["--task", "x-show", "--op", "getCustomer", "--start-path", "bills"], "--start-path must start with /");
   });
 
+  test("refuses an explore Capture marked scriptFailed, and writes nothing (#281)", () => {
+    const file = join(explore, "index.json");
+    writeFileSync(file, `${JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), scriptFailed: true })}\n`);
+    const r = split(["--task", "bill-list", "--op", "GET /api/bills"]);
+    expect(r.code, JSON.stringify(r.out)).toBe(1);
+    expect(r.out.error.message).toContain("the explore Capture's --script failed; capture --explore again first");
+    expect(existsSync(join(skill, "captures", "bill-list"))).toBe(false);
+  });
+
   test("a page load whose page also called JSON reads is taken with a warning naming them (#102, review 2)", () => {
     const r = split(["--task", "bill-page", "--op", "GET /bills"]);
     expect(r.code, JSON.stringify(r.out)).toBe(0);

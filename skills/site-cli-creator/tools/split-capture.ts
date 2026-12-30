@@ -15,7 +15,7 @@ import { toolCommand } from "./lib/paths";
 
 const USAGE = "bun tools/split-capture.ts --skill-dir <dir> --task <slug> --op <operation> [--op <operation>]... [--start-path <path>]";
 
-type ExploreIndex = { startPath?: string; loginHosts?: string[]; operations: CaptureEntry[] };
+type ExploreIndex = { startPath?: string; loginHosts?: string[]; scriptFailed?: true; operations: CaptureEntry[] };
 
 function readExplore(skillDir: string): { dir: string; index: ExploreIndex } {
   const dir = join(skillDir, "captures", EXPLORE);
@@ -30,6 +30,8 @@ function readExplore(skillDir: string): { dir: string; index: ExploreIndex } {
     fail(`${file} is not JSON: ${(error as Error).message}`);
   }
   if (!Array.isArray(index?.operations)) fail(`${file} lists no operations`);
+  // A failed --script's shapes would pass for a good Capture of the Task once copied without the mark (#281).
+  if (index.scriptFailed) fail("the explore Capture's --script failed; capture --explore again first");
   return { dir, index };
 }
 
