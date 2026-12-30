@@ -131,7 +131,7 @@ describe("draftOperation", () => {
 
   test("REST: path params, query and body become variables", async () => {
     const { name, source } = draftOperation(restOp);
-    expect(name).toBe("PATCH /api/customers/:id/invoices/:id");
+    expect(name).toBe("PATCH /api/customers/:id/invoices/:id2");
     const op = await importDraft("patchInvoice.ts", source);
     expect(op.rest?.method).toBe("PATCH");
     expect(op.rest?.path).toBe("/api/customers/:id/invoices/:id2");
@@ -144,6 +144,27 @@ describe("draftOperation", () => {
     expect(op.effect).toBe("write");
     expect(op.response.safeParse({ invoice: { id: "I", total: 1, lines: [] } }).success).toBe(true);
     expect(source).toContain("trigger(page)");
+  });
+
+  test("REST: the name is the method + the path template, with the same renamed params (cold read)", async () => {
+    // A Next.js data route: the build id and the page's id are both `:id` in the Capture.
+    const [data] = capture(
+      ["AbC123xyz/en-US/987654", "AbC123xyz/en-US/123456"].map((p) => ({ req: { url: `${ORIGIN}/_next/data/${p}/events.json` }, body: { pageProps: { events: [{ id: "1" }] } } })),
+    ) as [OperationShape];
+    expect(data.operation).toBe("GET /_next/data/:id/en-US/:id/events.json");
+    const { name, source } = draftOperation(data);
+    const op = await importDraft("getEventsJson.ts", source);
+    expect(op.rest?.path).toBe("/_next/data/:id/en-US/:id2/events.json");
+    expect(name).toBe(`${op.rest?.method} ${op.rest?.path}`);
+    expect(op.name).toBe(name);
+  });
+
+  test("a Next.js data route's draft says its build id changes with every deploy and where to read it (cold read)", () => {
+    const [data] = capture([{ req: { url: `${ORIGIN}/_next/data/AbC123xyz/en-US/events.json` }, body: { pageProps: {} } }]) as [OperationShape];
+    const { source } = draftOperation(data);
+    expect(source).toContain("the build id, which changes with every deploy");
+    expect(source).toContain("__NEXT_DATA__");
+    expect(draftOperation(restOp).source).not.toContain("__NEXT_DATA__");
   });
 
   test("a drafted REST write passes check --writes against a page that sends exactly the captured body", async () => {
@@ -550,6 +571,38 @@ describe("draftOperation", () => {
     expect(source).not.toContain("trigger(page)");
   });
 
+  test("#250: a persisted query that answered drafts a query rebuilt from the response shape's field paths, says so, and compiles", async () => {
+    const [apq] = capture([
+      {
+        req: { url: `${ORIGIN}/graphql`, method: "POST", postData: json({ operationName: "getAccount", variables: { customerId: "C-1" }, extensions: { persistedQuery: { sha256Hash: "ab" } } }) },
+        body: { data: { getAccount: { ...accountBody.data.getAccount, owner: [{ __typename: "Person", name: "x" }, null, { __typename: "Company", vat: "1" }] } } },
+      },
+    ]);
+    const { source } = draftOperation(apq!);
+    expect(source).toContain("rebuilt from the response shape");
+    expect(source).toContain("$customerId");
+    expect(source).toContain("reference/contracts.md, Persisted queries");
+    // Every field path the answer had, nested as it was; a key no GraphQL name can be (kebab-key) left out; a nullable list's objects merged.
+    // A field seen only as null gets a TODO, and so do merged objects whose __typename may differ (a union wants inline fragments).
+    expect(source).toContain(
+      "  graphql: `query getAccount {\n  getAccount {\n    id\n    name\n    plan {\n      price\n      currency\n    }\n    tags\n    endsAt # TODO: seen only as null or []: an object field needs its subfields\n    lines {\n      msisdn\n      roaming\n    }\n    owner {\n      # TODO: only some of these objects have some fields: if their __typename differs, select those in inline fragments (... on <Type> { <field> })\n      __typename\n      name\n      vat\n    }\n  }\n}`,",
+    );
+    expect(source).not.toContain("write the query text here");
+    const op = await importDraft("getAccountPersisted.ts", source);
+    expect(op.graphql).toStartWith("query getAccount {");
+    expect(op.graphql).not.toContain("kebab-key");
+  });
+
+  test("#250: a rebuilt query keeps the subfields of a nullable list of nullable objects that another answer had as null; a field seen only as [] gets a TODO", () => {
+    const persisted = (owner: unknown) => ({
+      req: { url: `${ORIGIN}/graphql`, method: "POST", postData: json({ operationName: "getOwner", variables: {}, extensions: { persistedQuery: { sha256Hash: "ab" } } }) },
+      body: { data: { getOwner: { owner, items: [] } } },
+    });
+    const [apq] = capture([persisted(null), persisted([{ a: 1 }, null])]);
+    const { source } = draftOperation(apq!);
+    expect(source).toContain("  graphql: `query getOwner {\n  getOwner {\n    owner {\n      a\n    }\n    items # TODO: seen only as null or []: an object field needs its subfields\n  }\n}`,");
+  });
+
   test("names: GraphQL passes through, REST files are verb + noun", () => {
     expect(operationFileName("getAccount")).toBe("getAccount");
     for (const [name, file] of [
@@ -567,6 +620,8 @@ describe("draftOperation", () => {
       expect(operationFileName(name!), name).toBe(file!);
     }
     expect(namePathParams("/a/:id/b/:id/c")).toEqual({ path: "/a/:id/b/:id2/c", params: ["id", "id2"] });
+    // A Next.js data path ends in `:id.json` (#251): the param is `id`, `.json` stays after it.
+    expect(namePathParams("/_next/data/:id/en-US/:id.json")).toEqual({ path: "/_next/data/:id/en-US/:id2.json", params: ["id", "id2"] });
   });
 });
 
@@ -609,6 +664,12 @@ describe("draft-contract.ts", () => {
     expect(named.out.error.message).toContain("operations/getInvoice.ts");
     const printed = run(shapeFile);
     expect(printed.out).toMatchObject({ operation: "GET /api/invoices/:id", file: "src/operations/getInvoice.ts" });
+    // A repeated param: the refusal names the drafted name, with its renamed params (cold read).
+    const [lines] = capture([{ req: { url: `${ORIGIN}/api/invoices/1001/lines/2002` }, body: { id: "x" } }]);
+    const linesFile = join(dir, "GET-api-invoices-id-lines-id.shape.json");
+    writeFileSync(linesFile, JSON.stringify(lines));
+    expect(run(linesFile, "--name", "getLine").out.error.message).toContain('a REST Operation\'s name is "GET /api/invoices/:id/lines/:id2"');
+    expect(run(linesFile).out.operation).toBe("GET /api/invoices/:id/lines/:id2");
   }, 30_000);
 
   test("the same Operation in the skill's other Captures is merged in, so nullability shows", () => {

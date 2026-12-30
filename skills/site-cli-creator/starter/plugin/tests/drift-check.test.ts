@@ -161,6 +161,8 @@ describe("planIssues", () => {
     const [p] = planIssues(SKILL, classify(5, JSON.stringify({ error: { kind: "network", blocked: "challenge page" } })), [], undefined, [], "acme/shop-plugin");
     expect(p).toMatchObject({ title: "check: shop:shop: the daily check failed (blocked)", labels: ["bug"] });
     expect(p!.body).toContain("dailyCheck: false");
+    // A wall that is the runner's address: the workflow passes the repository secret SITE_CLI_PROXY to the check (#245).
+    expect(p!.body).toContain("`SITE_CLI_PROXY` repository secret");
   });
 
   test("a sign-in wall that lasted: a check: issue that says the site may now want a sign-in, not to turn the check off (#218)", () => {
@@ -275,6 +277,10 @@ describe("checkSkill", () => {
 
 test("isolatedEnv drops the job's secrets and keeps the rest", () => {
   expect(isolatedEnv({ PATH: "/bin", HOME: "/h", SECRETS_JSON: "{}", GH_TOKEN: "t", GITHUB_TOKEN: "t", SESSION_SHOP_SHOP: "s", X: undefined })).toEqual({ PATH: "/bin", HOME: "/h" });
+});
+
+test("isolatedEnv keeps SITE_CLI_PROXY: the check goes through the proxy the workflow passes from its secret (#245)", () => {
+  expect(isolatedEnv({ PATH: "/bin", SITE_CLI_PROXY: "http://u:p@proxy.example:3128" })).toEqual({ PATH: "/bin", SITE_CLI_PROXY: "http://u:p@proxy.example:3128" });
 });
 
 test("fileIssues opens only what is not open yet and returns every number", () => {

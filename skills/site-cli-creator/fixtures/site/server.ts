@@ -6,19 +6,49 @@
 // API on the second host name with a key its script builds (#103).
 //
 //   bun fixtures/site/server.ts --auth login|none [--port N] [--drift <name>] [--anonymous]
+//                               [--persisted apq|safelist] [--client-header] [--next]
 //
 // --anonymous (auth login): like Jira Cloud, a signed-out request is served as an anonymous user
 // instead of refused (the invoice list 200 with none, one invoice 404, GraphQL 200 with data null
 // and a NOT_FOUND error); GET /api/me still answers 401 without a session.
+//
+// Opt-in patterns of real sites, off by default (#249, #250, #251):
+// --persisted apq|safelist: the account page's frontend sends every GraphQL operation (its queries and addNote) with
+//   no query text: operationName, variables and extensions.persistedQuery { version: 1, sha256Hash } (the SHA-256 of
+//   its query text). The server runs the hashes it knows (the frontend's queries); an unknown one answers 200
+//   { errors: [{ message: "PersistedQueryNotFound", extensions: { code: "PERSISTED_QUERY_NOT_FOUND" } }] }. `apq`
+//   (Apollo's automatic persisted queries) also runs query text, and its frontend ships the text and hashes it in the
+//   browser; `safelist` refuses any request that carries query text (400, code PERSISTED_QUERY_ID_REQUIRED, a message
+//   naming the safelist), and its frontend ships only the hashes. The persisted-hash drift changes every hash.
+// --client-header: POST /graphql answers 403 with an empty body unless the request carries the
+//   apollographql-client-name header the frontend sends (GRAPHQL_CLIENT in pages.ts); REST is untouched.
+// --next: a public Next.js-style area: /find/<country>--<city> (events near a place, each linking its group) and
+//   /<group urlname>/events (a group's events), each with an inline __NEXT_DATA__ (page /find/[location] or
+//   /[urlname]/events, its query, buildId, locale en-US) and a script that fetches the page's data route,
+//   GET /_next/data/<buildId>/en-US/<path>.json → { pageProps, __N_SSP: true }; another build id answers 404.
 //
 // Run this way, the site also takes `POST /__drift?name=<drift|none>` on its own origin, so a
 // Drift can be switched on and off while every session stays signed in (as a real site's
 // change keeps its users' sessions): curl -X POST "http://127.0.0.1:<port>/__drift?name=type-change"
 
 import { checkVariables, execute, GraphQLFailure, parse, validate, type GraphQLError } from "./graphql";
-import { ACCOUNT, buildSchema, CALENDAR_EVENTS, EVENTS, INVOICES, newStore, NOTICES, SEARCH_KEY, SUBSCRIPTIONS, USER, type Note } from "./data";
+import { ACCOUNT, buildSchema, CALENDAR_EVENTS, EVENTS, GROUP_EVENTS, GROUPS, INVOICES, newStore, NEXT_BUILD_ID, NOTICES, PLACES, SEARCH_KEY, SUBSCRIPTIONS, USER, type Note } from "./data";
 import { loginOriginFor } from "./hosts";
-import { accountPage, calendarPage, eventsPage, loginPage, NOTE_FORM, noticesPage, OAUTH_CLIENT_ID, type Auth, type NoteForm } from "./pages";
+import {
+  accountPage,
+  calendarPage,
+  eventsPage,
+  GRAPHQL_CLIENT,
+  loginPage,
+  nextGroupPage,
+  nextPlacePage,
+  NOTE_FORM,
+  noticesPage,
+  OAUTH_CLIENT_ID,
+  persistedQueries,
+  type Auth,
+  type NoteForm,
+} from "./pages";
 
 export const DRIFTS = [
   "rename-field", // listSubscriptions[].status is returned as `state`
@@ -38,11 +68,17 @@ export const DRIFTS = [
   "sign-in-wall", // auth none: every second REST read (GET /api/invoices*) is redirected (302) to /login?next=<path>, a sign-in page on the site's own origin, as a public site does to a signed-out address that has asked much lately (Facebook)
   "page-wall", // the site's pages (GET /, GET /notices) answer 403 with the HTML challenge page to headless Chrome (a `HeadlessChrome` user-agent); data APIs are untouched (#119)
   "js-var-renamed", // GET /calendar assigns its events to another variable (events), so a jsVar field reads null (#112)
+  "persisted-hash", // the frontend's queries no longer ask for __typename, so (with --persisted) it sends new hashes and the server forgets the old ones
 ] as const;
 
 export type Drift = (typeof DRIFTS)[number];
 
 export type RequestLogEntry = { method: string; host: string; path: string; operationName?: string };
+
+/** How the server takes persisted GraphQL queries (--persisted): see the header comment. */
+export type Persisted = "apq" | "safelist";
+
+export const PERSISTED: readonly Persisted[] = ["apq", "safelist"];
 
 export type FixtureSite = {
   /** The site origin, http://127.0.0.1:<port>. */
@@ -132,8 +168,16 @@ function noteForm(drift: Drift | null): NoteForm {
   return NOTE_FORM;
 }
 
-/** `control`: serve POST /__drift?name=<drift|none> (the command-line server turns it on). */
-export function startFixtureSite(opts: { port?: number; auth: Auth; control?: boolean; anonymous?: boolean }): FixtureSite {
+/** `control`: serve POST /__drift?name=<drift|none> (the command-line server turns it on). `persisted`, `clientHeader`, `next`: the opt-in patterns in the header comment. */
+export function startFixtureSite(opts: {
+  port?: number;
+  auth: Auth;
+  control?: boolean;
+  anonymous?: boolean;
+  persisted?: Persisted;
+  clientHeader?: boolean;
+  next?: boolean;
+}): FixtureSite {
   const { auth } = opts;
   let drift: Drift | null = null;
   /** sign-in-wall: REST reads so far, so every second one is walled. */
@@ -190,7 +234,7 @@ export function startFixtureSite(opts: { port?: number; auth: Auth; control?: bo
   };
 
   const graphql = async (req: Request, entry: RequestLogEntry): Promise<Response> => {
-    let body: { operationName?: unknown; query?: unknown; variables?: unknown };
+    let body: { operationName?: unknown; query?: unknown; variables?: unknown; extensions?: unknown };
     try {
       body = (await req.json()) as typeof body;
     } catch {
@@ -198,6 +242,8 @@ export function startFixtureSite(opts: { port?: number; auth: Auth; control?: bo
     }
     const operationName = typeof body.operationName === "string" ? body.operationName : undefined;
     entry.operationName = operationName;
+    // --client-header: a gateway that knows its clients refuses an unnamed one with nothing to read.
+    if (opts.clientHeader && req.headers.get("apollographql-client-name") !== GRAPHQL_CLIENT["apollographql-client-name"]) return new Response(null, { status: 403 });
     // serveAnonymous: an anonymous user sees no account.
     const anon = auth === "login" && anonymous && !loggedIn(req);
     const blocked = gate(req, false, anon);
@@ -205,10 +251,20 @@ export function startFixtureSite(opts: { port?: number; auth: Auth; control?: bo
     if (anon) return json(200, { data: null, errors: [gqlError("Not found.", "NOT_FOUND")] });
 
     const errors = (status: number, list: GraphQLError[]) => json(status, { errors: list });
-    if (typeof body.query !== "string") return errors(400, [gqlError("Missing query.", "BAD_REQUEST")]);
+    let query = body.query;
+    if (opts.persisted) {
+      if (typeof query === "string" && opts.persisted === "safelist")
+        return errors(400, [gqlError("This server runs only the operations on its safelist: send one by its hash in extensions.persistedQuery, with no query text.", "PERSISTED_QUERY_ID_REQUIRED")]);
+      const hash = (body.extensions as { persistedQuery?: { sha256Hash?: unknown } } | undefined)?.persistedQuery?.sha256Hash;
+      if (typeof query !== "string" && typeof hash === "string") {
+        query = persistedQueries(noteForm(drift), drift === "persisted-hash").get(hash);
+        if (query === undefined) return json(200, { errors: [gqlError("PersistedQueryNotFound", "PERSISTED_QUERY_NOT_FOUND")] });
+      }
+    }
+    if (typeof query !== "string") return errors(400, [gqlError("Missing query.", "BAD_REQUEST")]);
     let ops;
     try {
-      ops = parse(body.query);
+      ops = parse(query);
     } catch (e) {
       if (e instanceof GraphQLFailure) return errors(400, [gqlError(e.message, e.code)]);
       throw e;
@@ -322,6 +378,36 @@ export function startFixtureSite(opts: { port?: number; auth: Auth; control?: bo
     return json(200, { hits, nbHits: hits.length }, cors);
   };
 
+  /**
+   * --next: a page of the Next.js-style area, or its data route (#251), public in both auth modes; undefined for a
+   * path that is neither. `path` is the page's (`/find/dk--aarhus`, `/strikkecafe/events`, a trailing slash allowed).
+   */
+  const nextArea = (pathname: string): Response | undefined => {
+    const data = /^\/_next\/data\/([^/]+)\/([^/]+)(\/.+)\.json$/.exec(pathname);
+    const path = data ? data[3]! : pathname.replace(/(.)\/$/, "$1");
+    const location = /^\/find\/([^/]+)$/.exec(path)?.[1];
+    const urlname = /^\/([^/]+)\/events$/.exec(path)?.[1];
+    if (!data && location === undefined && urlname === undefined) return undefined;
+    // Like Next.js after a deploy: a data route of another build is gone.
+    const current = !data || (data[1] === NEXT_BUILD_ID && data[2] === "en-US");
+    const place = PLACES.find((p) => p.slug === location);
+    const group = GROUPS.find((g) => g.urlname === urlname);
+    if (current && place) {
+      const groups = GROUPS.filter((g) => g.place === place.slug);
+      const events = GROUP_EVENTS.flatMap(({ group: name, ...e }) => {
+        const g = groups.find((x) => x.urlname === name);
+        return g ? [{ ...e, group: { urlname: g.urlname, name: g.name } }] : [];
+      });
+      return data ? json(200, { pageProps: { place, events }, __N_SSP: true }) : html(200, nextPlacePage(place, PLACES, NEXT_BUILD_ID));
+    }
+    if (current && group) {
+      const events = GROUP_EVENTS.filter((e) => e.group === group.urlname).map(({ group: _g, ...e }) => e);
+      if (data) return json(200, { pageProps: { group, events }, __N_SSP: true });
+      return html(200, nextGroupPage(group, PLACES.find((p) => p.slug === group.place)!, NEXT_BUILD_ID));
+    }
+    return data ? json(404, { notFound: true }) : html(404, "<!doctype html><title>404</title><h1>404 - This page could not be found.</h1>");
+  };
+
   /** GET /auth/callback: trades the login host's one-time code for the site's session cookies. */
   const authCallback = (url: URL): Response => {
     const code = url.searchParams.get("code") ?? "";
@@ -381,7 +467,8 @@ export function startFixtureSite(opts: { port?: number; auth: Auth; control?: bo
     }
     if (route === "GET /login" && auth === "none" && drift === "sign-in-wall") return html(200, loginPage());
     if (route === "GET /") {
-      const page = html(200, accountPage(auth, noteForm(drift)) + (drift === "bot-wall" ? BOT_SCRIPT : ""));
+      const frontend = { persisted: opts.persisted, clientHeader: opts.clientHeader, rebuilt: drift === "persisted-hash" };
+      const page = html(200, accountPage(auth, noteForm(drift), frontend) + (drift === "bot-wall" ? BOT_SCRIPT : ""));
       if (auth === "login") return sessionOf(req) ? page : redirect(302, `${loginUrl}/login`);
       const existing = readCookies(req)[CSRF_COOKIE];
       if (existing && csrfTokens.has(existing)) return page;
@@ -397,6 +484,10 @@ export function startFixtureSite(opts: { port?: number; auth: Auth; control?: bo
     if (auth === "none" && route === "GET /events") return html(200, eventsPage(loginUrl));
     // The public calendar (#112): in both auth modes, with no session and no outage switches.
     if (route === "GET /calendar") return html(200, calendarPage(CALENDAR_EVENTS, drift === "js-var-renamed" ? "events" : "calendarEvents"));
+    if (opts.next && req.method === "GET") {
+      const answer = nextArea(url.pathname);
+      if (answer) return answer;
+    }
 
     if (auth === "login") {
       // Who is signed in, as a frontend asks on load: 401 without a session, also under serveAnonymous.
@@ -480,7 +571,7 @@ if (import.meta.main) {
   };
   const usage = (problem: string): never => {
     console.error(
-      `${problem}\nusage: bun fixtures/site/server.ts --auth login|none [--port N] [--drift ${DRIFTS.join("|")}] [--anonymous]\n` +
+      `${problem}\nusage: bun fixtures/site/server.ts --auth login|none [--port N] [--drift ${DRIFTS.join("|")}] [--anonymous] [--persisted ${PERSISTED.join("|")}] [--client-header] [--next]\n` +
         "while it runs: curl -X POST '<url>/__drift?name=<drift|none>' switches Drift without signing anyone out",
     );
     process.exit(2);
@@ -493,7 +584,13 @@ if (import.meta.main) {
   if (drift !== undefined && !DRIFTS.includes(drift as Drift)) usage(`unknown drift "${drift}"`);
   const anonymous = args.includes("--anonymous");
   if (anonymous && auth !== "login") usage("--anonymous needs --auth login");
-  const site = startFixtureSite({ auth: auth as Auth, port, control: true, anonymous });
+  const persisted = flag("persisted");
+  if (args.includes("--persisted") && !PERSISTED.includes(persisted as Persisted)) usage(`--persisted must be ${PERSISTED.join(" or ")}`);
+  const clientHeader = args.includes("--client-header");
+  const next = args.includes("--next");
+  const site = startFixtureSite({ auth: auth as Auth, port, control: true, anonymous, persisted: persisted as Persisted | undefined, clientHeader, next });
   if (drift) site.setDrift(drift as Drift);
-  console.log(JSON.stringify({ url: site.url, loginUrl: site.loginUrl, auth, drift: drift ?? null, anonymous, control: `POST ${site.url}/__drift?name=<drift|none>` }));
+  console.log(
+    JSON.stringify({ url: site.url, loginUrl: site.loginUrl, auth, drift: drift ?? null, anonymous, persisted: persisted ?? null, clientHeader, next, control: `POST ${site.url}/__drift?name=<drift|none>` }),
+  );
 }

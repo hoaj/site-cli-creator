@@ -7,15 +7,18 @@
 // | GraphQL data null + server error code (after retries)  | network (INTERNAL*, SERVICE_UNAVAILABLE) |
 // | a write: any of the two above but 429 and a connection that never opened | network, writeNotResent, not sent again |
 // | login: 401/403, or a read's redirect to a login host   | renew (login.refresh), else sign in again; retry; still → drift auth |
+// |   (a 401/403 whose GraphQL errors are one of the two persisted-query rows below is that row: no renew, no sign-in) |
 // | login: a read's redirect to a login.paths entry, or its 2xx HTML answer showing login.signedOutSelector | as a login-host redirect; still after the sign-in → session |
 // | login: a write answered with any of the redirects or pages above                | session, not sent again; renew, else headless sign-in (never headed) |
 // | login: sessionProbe not 2xx (5xx/429 aside), once a run before the first call | sign in again before sending |
 // | login: sign-in doesn't complete                        | session                              |
-// | none: 401/403                                          | rerun bootstrap, retry; still → drift auth |
+// | none: 401/403 (a persisted-query row below aside)      | rerun bootstrap, retry; still → drift auth |
 // | none, a read: a redirect to a signInWall path, or a 2xx HTML answer showing signInWall.selector | network, blocked "sign-in-wall", not retried |
 // | a GraphQL write that ran (root data) with UNAUTHENTICATED | drift auth, not sent again, no renew (no login step) |
 // | 404/405                                                | drift http (code = status)           |
 // | GraphQL validation error                               | drift graphql                        |
+// | GraphQL: a persisted query's hash unknown (with persistedQuery) | drift graphql PERSISTED_QUERY_NOT_FOUND |
+// | GraphQL: query text refused, persisted queries only (no persistedQuery), any status | drift graphql PERSISTED_QUERY_REQUIRED |
 // | 400/422 or GraphQL input error                         | drift input-rejected                 |
 // | other non-2xx                                          | drift http                           |
 // | html: no HTML where expected, a container gone, bad inline JSON | drift html (path, not_html/no_match/invalid_json) |
@@ -30,7 +33,7 @@ import { ContractError, DryRun, Failure, NeverConflict, ProfileUnavailable, notR
 import { blockHost, blockSignal } from "./bot-wall";
 import { PAGE_REQUEST_TIMEOUT_MS, type PageSeen } from "./chrome-context";
 import { decodeBody, parsedBody, readBody } from "./decode-body";
-import { gqlCode, gqlErrors, gqlMessage, gqlPath, gqlServerError, hasRootData, INPUT_CODES, isValidation, unauthenticated } from "./graphql-answer";
+import { gqlCode, gqlErrors, gqlMessage, gqlPath, gqlServerError, hasRootData, INPUT_CODES, isPersistedMiss, isValidation, unauthenticated, wantsPersisted } from "./graphql-answer";
 import { onSiteDomain, siteDomain } from "./hosts";
 import { extractHtml, htmlMatches, isHtmlType, type HtmlContract } from "./html";
 import { driftFingerprint, errorName, fieldPath, zodDiff, type BreakType } from "./fingerprint";
@@ -154,6 +157,14 @@ function unsafeToResend(op: Operation, res: Answer): "ran" | "signed-out" | unde
 }
 
 /**
+ * A GraphQL answer that refuses the document sent, as classify reads it: query text a server that runs only persisted
+ * queries refuses (no persistedQuery), or a hash it no longer knows (with persistedQuery). Never an auth failure (#250).
+ */
+function refusesDocument(op: Operation, body: unknown): boolean {
+  return op.graphql !== undefined && gqlErrors(body).some(op.persistedQuery ? isPersistedMiss : wantsPersisted);
+}
+
+/**
  * Answered with success: 2xx, and for GraphQL no errors or a data object with a non-null root field (partial success).
  * A 2xx may also be a page that is no answer to the write.
  */
@@ -177,15 +188,18 @@ function requestHeaders(op: Pick<Operation, "html">, session: Record<string, str
 
 export function buildRequest(op: Operation, vars: unknown, base: { origin: string; graphqlPath?: string; headers: Record<string, string> }): Request {
   const headers = requestHeaders(op, base.headers);
+  if (op.persistedQuery !== undefined) {
+    if (op.graphql === undefined) throw new ContractError(`${op.name} sets persistedQuery but no graphql`);
+    // Either case, as the Capture records it (tools/lib/graphql.ts), and sent as it is: the frontend's own spelling (#250).
+    if (!/^[0-9a-f]{64}$/i.test(op.persistedQuery.sha256Hash)) throw new ContractError(`${op.name}: persistedQuery.sha256Hash must be 64 hex characters`);
+  }
   if (op.graphql !== undefined) {
     if (!base.graphqlPath) throw new ContractError(`site.graphqlPath is not set, but ${op.name} is a GraphQL Operation`);
     headers["content-type"] = "application/json";
-    return {
-      method: "POST",
-      url: base.origin + base.graphqlPath,
-      headers,
-      body: JSON.stringify({ operationName: op.name, query: op.graphql, variables: vars ?? {} }),
-    };
+    const doc = op.persistedQuery
+      ? { operationName: op.name, variables: vars ?? {}, extensions: { persistedQuery: { version: 1, sha256Hash: op.persistedQuery.sha256Hash } } }
+      : { operationName: op.name, query: op.graphql, variables: vars ?? {} };
+    return { method: "POST", url: base.origin + base.graphqlPath, headers, body: JSON.stringify(doc) };
   }
   if (!op.rest) throw new ContractError(`${op.name} declares neither graphql nor rest`);
   const v = (vars ?? {}) as Record<string, unknown>;
@@ -1024,7 +1038,10 @@ export class Client {
   }
 
   private isAuthFailure(op: Operation, res: Answer): boolean {
-    if (res.status === 401 || res.status === 403 || res.end?.kind === "signed-out") return true;
+    if (res.end?.kind === "signed-out") return true;
+    // A refusal of the document itself, at any status: no sign-in changes it, so classify reports it (#250).
+    if (refusesDocument(op, res.body)) return false;
+    if (res.status === 401 || res.status === 403) return true;
     return op.graphql !== undefined && unauthenticated(res.body);
   }
 
@@ -1122,6 +1139,10 @@ export class Client {
     if (status === 404 || status === 405) return this.fail(op, "http", "", String(status), `the site no longer serves this request (HTTP ${status})`);
     if (op.graphql !== undefined) {
       const errors = gqlErrors(body);
+      if (op.persistedQuery && errors.some(isPersistedMiss))
+        return this.fail(op, "graphql", "", "PERSISTED_QUERY_NOT_FOUND", "the site no longer knows this persisted query's hash: its frontend now sends another one");
+      if (!op.persistedQuery && errors.some(wantsPersisted))
+        return this.fail(op, "graphql", "", "PERSISTED_QUERY_REQUIRED", "the site runs only persisted queries and refuses query text: send this one by its hash (persistedQuery in the Contract; site-cli-creator's contracts.md, Persisted queries)");
       const invalid = errors.find(isValidation);
       if (invalid) {
         const path = gqlPath(gqlMessage(invalid));

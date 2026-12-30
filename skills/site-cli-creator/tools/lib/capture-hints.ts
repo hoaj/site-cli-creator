@@ -3,6 +3,8 @@ import { tokenMatches } from "../../starter/skill/cli/src/runtime/site";
 import type { OperationShape, SocketEntry } from "./operation-shape";
 
 export type CaptureFacts = {
+  /** The origin the Capture recorded (site.ts origin or --origin): site.ts `headers` reach its host only. */
+  origin?: string;
   /** refusedPage()'s sentence, when the site refused this Chrome. */
   refused?: string;
   /** deniedCalls()'s sentence, when no data call answered with data and some answered 401 or 403 (#221). */
@@ -32,18 +34,98 @@ export type CaptureFacts = {
   tokenRequest?: string | RegExp;
   /** The URL an Operation was first sent to, as sent (CaptureRecorder.sentUrl): compared with tokenRequest, never printed. */
   sentUrl?: (op: OperationShape) => string | undefined;
+  /** The header names site.ts `headers` already sends. */
+  siteHeaders?: string[];
 };
 
 /**
+ * A request header that names the app calling (#250): `apollographql-client-name`, `x-shop-client`, `x-client-version`.
+ * Not one with a value per request or per device (`x-client-transaction-id`, `x-client-uuid`, MSAL's `x-client-sku`), nor Chrome's own `x-client-data`.
+ * The recorder keeps their values in a shape file's `request.headers`: they name the app, not the user (CaptureRecorder.isClientValue redacts one that is a value).
+ */
+export const isClientHeader = (name: string) => /^apollographql-client-(?:name|version)$|^x-(?:[a-z0-9]+-)+client$|^x-(?:[a-z0-9]+-)*client-(?:name|version|platform|app)$/.test(name);
+
+/** The client-identification headers the frontend sent with the Capture's calls to the origin's host (the only one site.ts `headers` reaches) that it does not send yet, sorted. */
+export function clientHeaders(operations: OperationShape[], origin: string, siteHeaders: string[] = []): string[] {
+  const declared = new Set(siteHeaders.map((h) => h.toLowerCase()));
+  const host = new URL(origin).hostname;
+  const names = operations.filter((op) => !op.loginFlow && op.host === host).flatMap((op) => Object.keys(op.request.headers));
+  return [...new Set(names.filter((n) => isClientHeader(n) && !declared.has(n)))].sort();
+}
+
+/**
  * The first read the frontend sent with an `authorization` header (#215): not a sign-in step and not on a sign-in host.
- * `operations` is in the order first sent, so it is the earliest call login can wait for.
+ * A read is also a call --allow-read let through (a persisted query, a POST search). `operations` is in the order
+ * first sent, so it is the earliest call login can wait for.
  */
 export function firstAuthorized(c: Pick<CaptureFacts, "operations" | "loginHosts" | "signInHosts">): OperationShape | undefined {
   const signIn = new Set([...c.loginHosts, ...c.signInHosts]);
   return c.operations.find(
-    (op) => "authorization" in op.request.headers && op.effect === "read" && !op.loginFlow && !op.navigation && !signIn.has(op.host),
+    (op) => "authorization" in op.request.headers && (op.effect === "read" || op.allowedRead) && !op.loginFlow && !op.navigation && !signIn.has(op.host),
   );
 }
+
+/**
+ * The persisted GraphQL queries (hash only, sent by POST: `effectUnknown`, not a server action) a Capture aborted (#249):
+ * each one may be a read the page needed, which --allow-read lets through.
+ */
+export function persistedAborted(operations: OperationShape[]): string[] {
+  return operations.filter((op) => op.kind === "graphql" && op.effectUnknown && op.aborted > 0).map((op) => op.operation);
+}
+
+/** What to do about persisted queries a Capture aborted (#249); `rerun` follows the flags: where the command is, or the command. */
+export function persistedHint(persisted: string[], rerun: string): string {
+  const one = persisted.length === 1;
+  return (
+    `effectUnknown: ${persisted.join(", ")} ${one ? "is a persisted GraphQL query" : "are persisted GraphQL queries"} (hash only), treated as a write and aborted. If ${one ? "it only reads" : "they only read"}, capture again with ${allowReadFlags(persisted)}${rerun}. ` +
+    `Check first that ${one ? "it changes" : "each one changes"} nothing on the site: a write named there goes through for real. ` +
+    "That Capture may name more: a page may send more persisted queries once these answer (one that needs another's data), so capture again the same way until none is aborted."
+  );
+}
+
+/** What an earlier Capture's shape file says of one Operation (capture.ts reads them for allowReadLost). */
+export type EarlierOperation = Pick<OperationShape, "operation" | "allowedRead" | "effectUnknown"> &
+  Partial<Pick<OperationShape, "kind" | "path">> & { responses: { status: number }[] };
+
+/** What --allow-read takes for an Operation: a GraphQL operationName, else its path (a part of host/path). */
+const allowReadValue = (op: { operation: string; kind?: string; path?: string }) => (op.kind === "rest" && op.path ? op.path : op.operation);
+
+/**
+ * Reads the Task's earlier Capture got through --allow-read that this one aborted for want of it: `lost`, this run's
+ * aborted Operations that the earlier Capture marks `allowedRead`, or that answered 2xx there while their effect is
+ * unknown (a persisted query, a server action) and were not its write (`earlierIndex.wrote`). Such a run never replaces
+ * the earlier Capture; `flags` is every --allow-read to pass again: the earlier Capture's own (`earlierIndex.allowRead`,
+ * its index.json `allowRead`), then, for a lost one none of them lets through, its name or path, and, when the earlier
+ * index.json records none (an older Capture), each `allowedRead` of the earlier Capture. A shape file's path may have
+ * redacted a value the request's path holds (redactValues), so a path is named only when `matches` (as plan() matches,
+ * against the URL this run sent: CaptureRecorder.allowReadMatches) says it lets the read through; a lost one no flag
+ * lets through does not keep the earlier Capture, which would be kept again on every run (#249).
+ */
+export function allowReadLost(
+  operations: OperationShape[],
+  earlier: EarlierOperation[],
+  matches: (op: OperationShape, flag: string) => boolean,
+  earlierIndex: { wrote?: string[]; allowRead?: string[] } = {},
+): { lost: string[]; flags: string[] } {
+  const { wrote = [], allowRead } = earlierIndex;
+  const byName = new Map(earlier.map((e) => [e.operation, e]));
+  const lost = operations.flatMap((op): { op: OperationShape; flag?: string }[] => {
+    const before = byName.get(op.operation);
+    if (!before || op.aborted === 0 || op.allowedRead || op.loginFlow) return [];
+    const answered = op.effectUnknown && before.responses.some((r) => r.status >= 200 && r.status < 300) && !wrote.includes(op.operation);
+    if (!before.allowedRead && !answered) return [];
+    if (allowRead?.some((flag) => matches(op, flag))) return [{ op }];
+    const own = allowReadValue(op);
+    return matches(op, own) ? [{ op, flag: own }] : [];
+  });
+  if (lost.length === 0) return { lost: [], flags: [] };
+  // The lost ones in the order this Capture sent them.
+  const flags = [...(allowRead ?? []), ...lost.flatMap((l) => (l.flag ? [l.flag] : [])), ...(allowRead ? [] : earlier.filter((e) => e.allowedRead).map(allowReadValue))];
+  return { lost: lost.map((l) => l.op.operation), flags: [...new Set(flags)] };
+}
+
+/** `--allow-read <a> --allow-read <b>`. */
+export const allowReadFlags = (operations: string[]) => operations.map((op) => `--allow-read ${op}`).join(" ");
 
 /** The hint for requests --block aborted; also in the error of a failed --script, which --block may have caused. */
 export const BLOCKED_HINT =
@@ -74,17 +156,27 @@ export function captureHints(c: CaptureFacts): string[] {
         ". Check the aborted writes below and capture again (with --write-op <operation> to name the Task's write).",
     );
   }
-  if (c.operations.some((op) => op.effectUnknown && !op.serverAction)) {
-    hints.push("effectUnknown: a persisted GraphQL query (hash only) was treated as a write and aborted. If it only reads, capture again with --allow-read <operationName>.");
+  const persisted = persistedAborted(c.operations);
+  if (persisted.length > 0) hints.push(persistedHint(persisted, c.write ? "" : " (next is that command)"));
+  const client = c.origin ? clientHeaders(c.operations, c.origin, c.siteHeaders) : [];
+  if (client.length > 0) {
+    hints.push(
+      `The frontend sent client-identification headers (${client.join(", ")}). An API that wants them often answers a request without them 403 with an empty body, which looks like a bot wall: put them in site.ts headers with the values the shape files' request.headers hold (they name the app, not the user; one that is null matched a value the Capture saw elsewhere or looked like an id: read it in DevTools, Network, the same request) before climbing the bot-block ladder (reference/fix.md#2c-a-bot-block).`,
+    );
   }
   if (c.operations.some((op) => op.serverAction || op.rsc)) {
     hints.push(
       "Next.js: serverAction (a POST with a next-action header) and rsc (a text/x-component stream) are never Operations. If an aborted server action broke the page, capture again with --allow-read <its path>. Look for the JSON /api route the page also calls (reference/add-task.md, Next.js sites).",
     );
   }
+  // Aborted calls whose effect is unknown (persisted queries, server actions) may have been where the page's JSON comes from.
+  const heldBack = c.operations.filter((op) => op.effectUnknown && op.aborted > 0).map((op) => op.operation);
   if (!c.denied && !plainJson && data.some((op) => op.html)) {
+    const one = heldBack.length === 1;
     hints.push(
-      "No call answered plain JSON, and some answered HTML (html: true): the data is in the HTML. Keep the page load or fragment that holds it as an HTML Operation, whose Contract picks values with CSS selectors from the shape file's outline (reference/contracts.md, HTML Operations).",
+      heldBack.length
+        ? `No call answered plain JSON, but this Capture aborted ${heldBack.join(", ")} (effectUnknown), which may be where the page's JSON comes from: the data may not be in the HTML. If ${one ? "it only reads" : "they only read"}, capture again with --allow-read for ${one ? "it" : "each"} (above) before you take the page's HTML as the data.`
+        : "No call answered plain JSON, and some answered HTML (html: true): the data is in the HTML. Keep the page load or fragment that holds it as an HTML Operation, whose Contract picks values with CSS selectors from the shape file's outline (reference/contracts.md, HTML Operations).",
     );
   }
   // A site whose data arrives over a WebSocket (#90): no Operation, so no Contract or Drift check, can cover it.

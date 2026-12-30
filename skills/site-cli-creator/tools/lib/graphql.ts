@@ -8,6 +8,12 @@ export type GraphqlCall = {
   query: string | null;
   /** Persisted queries send a hash instead of the text. */
   persisted: boolean;
+  /**
+   * `extensions.persistedQuery` as sent, when its `sha256Hash` is a SHA-256 in hex: the hash of the frontend's query
+   * text, a build artefact of its JavaScript and never the user's data, so it is kept (a Contract sends it to a
+   * server that refuses query text, reference/contracts.md, Persisted queries).
+   */
+  persistedQuery?: { version?: number; sha256Hash: string };
   variables?: Shape;
 };
 
@@ -67,8 +73,10 @@ function fromObject(body: Record<string, unknown>, ctx: GraphqlContext = {}): Gr
   const text = typeof body.query === "string" ? body.query : null;
   const query = text !== null && (ctx.graphqlPath || isGraphqlDocument(text)) ? text : null;
   const extensions = body.extensions as { persistedQuery?: unknown } | undefined;
-  const persisted =
-    !query && typeof extensions === "object" && extensions !== null && typeof extensions.persistedQuery === "object" && extensions.persistedQuery !== null;
+  const sent = typeof extensions === "object" && extensions !== null && typeof extensions.persistedQuery === "object" ? extensions.persistedQuery : null;
+  const persisted = !query && sent !== null;
+  const { version, sha256Hash } = (sent ?? {}) as { version?: unknown; sha256Hash?: unknown };
+  const hash = typeof sha256Hash === "string" && /^[0-9a-f]{64}$/i.test(sha256Hash) ? sha256Hash : undefined;
   if (!query && !persisted) return null;
   const requested = typeof body.operationName === "string" ? body.operationName : null;
   const described = query ? describeQuery(query, requested) : { type: "query" as const, name: null };
@@ -82,6 +90,7 @@ function fromObject(body: Record<string, unknown>, ctx: GraphqlContext = {}): Gr
     operationType: described.type,
     query: query ? redactQuery(query) : null,
     persisted,
+    ...(hash ? { persistedQuery: { ...(typeof version === "number" ? { version } : {}), sha256Hash: hash } } : {}),
     ...(variables !== undefined && variables !== null ? { variables: shapeOf(variables) } : {}),
   };
 }

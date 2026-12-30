@@ -2,7 +2,7 @@ import { mergeBodies, type BodyShape } from "./body-shape";
 import { draftHtml, fromSource } from "./draft-html";
 import { sizeOf } from "./html-outline";
 import type { OperationShape } from "./operation-shape";
-import type { Shape } from "./shape";
+import { mergeShapes, type Shape } from "./shape";
 import { camelCase, IDENT, propertyKey, zodSource } from "./zod-source";
 
 const REST_NAME = /^(GET|HEAD|POST|PUT|PATCH|DELETE)\s+(\/\S*)$/;
@@ -83,27 +83,89 @@ export function namePathParams(path: string): { path: string; params: string[] }
     .split("/")
     .map((seg) => {
       if (!seg.startsWith(":")) return seg;
-      const base = seg.slice(1) || "id";
+      // What follows the name stays after it: a Next.js data path's `:id.json` (#251).
+      const [, base = "id", rest = ""] = /^:([A-Za-z_$][\w$]*)?(.*)$/.exec(seg)!;
       let name = base;
       for (let i = 2; params.includes(name); i++) name = `${base}${i}`;
       params.push(name);
-      return `:${name}`;
+      return `:${name}${rest}`;
     })
     .join("/");
   return { path: named, params };
+}
+
+/** The Contract's name: a GraphQL operationName, or a REST `METHOD /path` with the same renamed params as `rest.path`. */
+export function contractName(op: OperationShape): string {
+  return op.kind === "rest" ? `${op.method} ${namePathParams(op.path).path}` : op.operation;
 }
 
 function objectFields(shape: Shape | undefined): string[] {
   return shape?.type === "object" ? Object.keys(shape.fields) : [];
 }
 
-function graphqlLines(op: OperationShape): string[] {
+const GRAPHQL_NAME = /^[_A-Za-z][_0-9A-Za-z]*$/;
+
+type ObjectShape = Extract<Shape, { type: "object" }>;
+
+/** Every object a shape holds at its own level: a list's items and a union's members, at any depth. */
+function objectsIn(shape: Shape | undefined): ObjectShape[] {
+  if (shape?.type === "object") return [shape];
+  if (shape?.type === "array") return objectsIn(shape.items);
+  if (shape?.type === "union") return shape.anyOf.flatMap(objectsIn);
+  return [];
+}
+
+/** Seen only as null or as an empty list: it may still be an object field whose subfields no answer showed. */
+function onlyEmpty(shape: Shape | undefined): boolean {
+  if (shape === undefined || shape.type === "null") return true;
+  if (shape.type === "array") return onlyEmpty(shape.items);
+  return shape.type === "union" && shape.anyOf.every(onlyEmpty);
+}
+
+/** The selection set of a response shape, one field per line: objects nest, lists select their items, a union's objects merge. */
+function selectionLines(shape: Shape | undefined, depth: number): string[] {
+  const objects = objectsIn(shape);
+  if (!objects.length) return [];
+  const merged = objects.reduce((a, b) => mergeShapes(a, b) as ObjectShape);
+  const pad = "  ".repeat(depth);
+  // Objects with a __typename and fields only some have may be of different types: a GraphQL union selects each one's own in a fragment.
+  const mixed = "__typename" in merged.fields && (merged.optional ?? []).length > 0;
+  const fields = Object.entries(merged.fields)
+    .filter(([key]) => GRAPHQL_NAME.test(key))
+    .flatMap(([key, value]) => {
+      const inner = selectionLines(value, depth + 1);
+      if (inner.length) return [`${pad}${key} {`, ...inner, `${pad}}`];
+      return [`${pad}${key}${onlyEmpty(value) ? " # TODO: seen only as null or []: an object field needs its subfields" : ""}`];
+    });
+  return mixed && fields.length
+    ? [`${pad}# TODO: only some of these objects have some fields: if their __typename differs, select those in inline fragments (... on <Type> { <field> })`, ...fields]
+    : fields;
+}
+
+/** A persisted query's text rebuilt from its answer's field paths (#250), or undefined when no answer had `data` fields. */
+function rebuiltQuery(op: OperationShape, name: string): string | undefined {
+  const body = successBody(op);
+  const data = body?.kind === "json" && body.shape.type === "object" ? body.shape.fields.data : undefined;
+  const fields = selectionLines(data, 1);
+  if (!fields.length) return undefined;
+  return [`${op.graphql?.operationType ?? "query"} ${GRAPHQL_NAME.test(name) ? `${name} ` : ""}{`, ...fields, "}"].join("\n");
+}
+
+function graphqlLines(op: OperationShape, name: string): string[] {
   const lines: string[] = [];
+  const rebuilt = op.graphql?.query ? undefined : rebuiltQuery(op, name);
   if (op.graphql?.query) {
     lines.push("  // The frontend's query text: trim it to the fields the command reads.");
     lines.push(`  graphql: ${templateLiteral(op.graphql.query)},`);
+  } else if (rebuilt) {
+    const vars = objectFields(op.request.variables).map((v) => `$${v}`);
+    lines.push("  // The Capture saw a persisted query (hash only): this query was rebuilt from the response shape's field");
+    lines.push(`  // paths. Add the root field's arguments${vars.length ? ` and the variable definitions (${vars.join(", ")}: their types)` : ""},`);
+    lines.push("  // trim it, then check once that the server takes query text (reference/contracts.md, Persisted queries).");
+    lines.push(`  graphql: ${templateLiteral(rebuilt)},`);
   } else {
-    lines.push("  // The Capture saw a persisted query (hash only): write the query text here.");
+    lines.push("  // The Capture saw a persisted query (hash only) and no answer: write the query text here");
+    lines.push("  // (reference/contracts.md, Persisted queries).");
     lines.push('  graphql: "",');
   }
   const variables = op.request.variables;
@@ -190,6 +252,11 @@ function noteLines(op: OperationShape): string[] {
     lines.push("  // Next.js: a server action or an RSC stream is never an Operation. Use the JSON route the page also");
     lines.push("  // calls (often /api/...) instead; see reference/add-task.md, Next.js sites.");
   }
+  if (op.kind === "rest" && op.path.startsWith("/_next/data/")) {
+    lines.push("  // Next.js: the segment after /_next/data/ is the build id, which changes with every deploy, so never hardcode");
+    lines.push("  // it. Prefer the page's own __NEXT_DATA__ (an HTML Operation), or take buildId from it through needs; see");
+    lines.push("  // reference/add-task.md, Next.js sites.");
+  }
   if (op.navigation) {
     lines.push("  // A page load (a document request), not an API call: an HTML Operation only when the page itself carries");
     lines.push("  // the data (a site with no JSON calls). Drop it when a JSON call carries the same data.");
@@ -212,7 +279,7 @@ export function draftOperation(
   op: OperationShape,
   opts: { name?: string; from?: string } = {},
 ): { name: string; source: string } {
-  const name = opts.name ?? op.operation;
+  const name = opts.name ?? contractName(op);
   const what = op.kind === "graphql" ? `GraphQL ${op.graphql?.operationType ?? "query"}` : `${op.method} ${op.path}`;
   const lines: string[] = [];
   lines.push(opts.from ? `// From ${opts.from} (${what}).` : `// From a Capture of ${what}.`);
@@ -225,10 +292,11 @@ export function draftOperation(
   lines.push(`  name: ${JSON.stringify(name)},`);
   if (op.effectUnknown) {
     lines.push("  // A persisted query (hash only) sent by POST: nothing in the Capture says whether it writes, so it");
-    lines.push("  // was treated as a write. Declare its effect from what it does to the user's data.");
+    lines.push("  // was treated as a write. Declare its effect from what it does to the user's data; a write's rebuilt");
+    lines.push("  // graphql below starts with `mutation`, not `query`.");
   }
   lines.push(`  effect: ${JSON.stringify(op.effect)},`);
-  lines.push(...(op.kind === "graphql" ? graphqlLines(op) : restLines(op)), ...responseLines(op), ...noteLines(op));
+  lines.push(...(op.kind === "graphql" ? graphqlLines(op, name) : restLines(op)), ...responseLines(op), ...noteLines(op));
   lines.push("});");
   return { name, source: `${lines.join("\n")}\n` };
 }

@@ -81,13 +81,28 @@ export function safeDecode(segment: string): string {
   }
 }
 
+/** Every string value inside a JSON value (not its keys: those name fields), for recognising values in URL paths later. */
+export function collectStrings(value: unknown, into: (s: string) => void, depth = 0): void {
+  if (depth > 32 || value === null || value === undefined) return;
+  if (typeof value === "string") into(value);
+  else if (Array.isArray(value)) for (const v of value) collectStrings(v, into, depth + 1);
+  else if (typeof value === "object") for (const v of Object.values(value as Record<string, unknown>)) collectStrings(v, into, depth + 1);
+}
+
+/** Next.js's data path, `/_next/data/<build>/<locale>/<page>.json` (#251): a page's own data, so its path is judged as the page's. */
+export const isNextData = (path: string) => /(?:^|\/)_next\/data\//.test(path);
+
+/** Each segment of `path` through `map`; a Next.js data path's last one without its `.json`, which stays after it (`/:id.json`). */
+export function mapSegments(path: string, map: (segment: string) => string): string {
+  const segments = path.split("/");
+  const last = isNextData(path) ? segments.length - 1 : -1;
+  return segments.map((s, i) => (i === last && s.length > 5 && s.endsWith(".json") ? `${map(s.slice(0, -5))}.json` : map(s))).join("/");
+}
+
 /** `/customers/1234/orders/9f…` → `/customers/:id/orders/:id`. Query and fragment dropped. */
 export function redactPath(pathname: string): string {
   const path = pathname.split(/[?#]/, 1)[0] || "/";
-  return path
-    .split("/")
-    .map((seg) => (isIdLike(safeDecode(seg)) ? ":id" : seg))
-    .join("/");
+  return mapSegments(path, (seg) => (isIdLike(safeDecode(seg)) ? ":id" : seg));
 }
 
 export function shapeOf(value: unknown, depth = 0): Shape {

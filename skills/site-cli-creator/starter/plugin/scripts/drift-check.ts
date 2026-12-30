@@ -245,7 +245,7 @@ export function planIssues(s: Skill, o: Outcome, open: Issue[], runUrl: string |
   if (o.result === "error") {
     const title = errorTitle(s, o.kind ?? "bug");
     const blocked = o.kind === "blocked"
-      ? ` The site refuses requests from the CI runner (a bot wall or a blocked address), which no Contract change fixes: set \`dailyCheck: false\` in \`skills/${s.skill}/cli/src/site.ts\` to leave the skill out, or try \`transport: "browser"\` there if Chrome gets through.`
+      ? ` The site refuses requests from the CI runner (a bot wall or a blocked address), which no Contract change fixes: try \`transport: "browser"\` in \`skills/${s.skill}/cli/src/site.ts\` if Chrome gets through; when it is the runner's address, a proxy in the \`SITE_CLI_PROXY\` repository secret, which drift-check.yml passes to the check; else set \`dailyCheck: false\` there to leave the skill out.`
       : o.kind === "sign-in-wall"
         ? ` ${o.detail[0]!.toUpperCase()}${o.detail.slice(1)} (\`site.signInWall\`): a wall for a busy address would have let a run through by now, so the site may now want a sign-in for that content. Handle it as a \`blocked:sign-in-wall\` issue in site-cli-creator's \`fix\` mode.`
         : "";

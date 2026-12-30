@@ -54,6 +54,9 @@ jobs:
       - name: Check every CLI skill
         env:
           GH_TOKEN: ${{ github.token }}
+          # A site that blocks the runner's address: the proxy every CLI's requests go through (SITE_CLI_PROXY, a
+          # repository secret; "" when unset, which is no proxy). The CLI names only its host:port, never its sign-in.
+          SITE_CLI_PROXY: ${{ secrets.SITE_CLI_PROXY }}
           # Each login skill's secrets go in by name. Never all of them (toJSON of secrets): GitHub holds a run that
           # hands a job every secret until someone approves it, so the check never ran (site-cli-creator#184).
           # CI sessions: add-skill and upgrade write a login skill's two lines below this one.

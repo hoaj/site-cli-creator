@@ -1,17 +1,19 @@
 // The Capture's bookkeeping, separate from the browser so it can be tested
 // with plain objects. Input is one request (and maybe its response); output
 // is shapes only. Values never leave this module: bodies are reduced to
-// shapes, paths are redacted, header values survive only on the allowlist.
+// shapes, paths are redacted, header values survive only on the allowlist
+// and for the headers that name the frontend app (isClientHeader).
 // Values are held in memory only, to recognise them when they reappear in a
 // URL path (a username, a search term), and are never written anywhere.
 
 import { decodeJwt, onSiteDomain, siteDomain } from "../../starter/skill/cli/src/runtime/site";
 import { bodyShape, type BodyShape } from "./body-shape";
+import { isClientHeader } from "./capture-hints";
 import { graphqlFromBody, graphqlFromSearch, isGraphqlPath, type GraphqlCall } from "./graphql";
 import { embeddedHtml, looksLikeHtml, outlineHasData } from "./html-outline";
-import { LinkedSlugs } from "./linked-slugs";
+import { LinkedSlugs, PageData } from "./linked-slugs";
 import { mergeOperation, type Effect, type OperationShape, type SocketEntry } from "./operation-shape";
-import { claimsShape, mediaType, parseJson, queryShape, redactPath, safeDecode, shapeOf, type Shape } from "./shape";
+import { claimsShape, collectStrings, isIdLike, isNextData, mapSegments, mediaType, parseJson, queryShape, redactPath, safeDecode, shapeOf, type Shape } from "./shape";
 import { isLoginHostName, isSignInForm, isSignInProviderHost, isSignInRequest, isSignInStep, namesChange } from "./sign-in-steps";
 
 /** Header values kept verbatim: they describe the protocol, never the user. */
@@ -22,6 +24,9 @@ const HEADER_VALUE_ALLOWLIST = new Set([
   "apollo-require-preflight",
   "x-apollo-operation-name",
 ]);
+
+/** A version string, which names the app's build in a client-identification header: `4.2.0`, `2026.12.4`, `v1.2.3-beta`. */
+const VERSION = /^v?\d+(?:\.\d+)+(?:[-+][0-9A-Za-z.-]+)?$/i;
 
 const RECORDED_RESOURCE_TYPES = new Set(["fetch", "xhr", "document", "eventsource"]);
 const READ_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
@@ -83,13 +88,23 @@ type Sent = {
 
 const noOutcome = () => ({ responses: [], seen: 0, aborted: 0 });
 
-function headerShape(headers: Record<string, string>, skip: (name: string) => boolean = () => false): Record<string, string | null> {
+/** `host/path` with the path redacted and as sent: what --allow-read and --write-op match a part of. In memory only. */
+const whereOf = (url: URL) => [`${url.hostname}${redactPath(url.pathname)}`, `${url.hostname}${url.pathname}`];
+
+/**
+ * Header names, with values only for the allowlist and, in a request (`request`), for the client-identification
+ * headers (#250): they name the frontend app and its version, never the user, and a site that wants them needs their
+ * values in site.ts `headers`. One whose value the Capture saw elsewhere or that looks like an id is still redacted, in
+ * operations() (isClientValue).
+ */
+function headerShape(headers: Record<string, string>, skip: (name: string) => boolean = () => false, request = false): Record<string, string | null> {
   const lower = new Map(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v]));
   const out: Record<string, string | null> = {};
   for (const name of [...lower.keys()].sort()) {
     if (name.startsWith(":") || skip(name)) continue;
     const value = lower.get(name) as string;
-    if (!HEADER_VALUE_ALLOWLIST.has(name)) out[name] = null;
+    if (request && isClientHeader(name)) out[name] = value;
+    else if (!HEADER_VALUE_ALLOWLIST.has(name)) out[name] = null;
     else out[name] = name === "content-type" ? (mediaType(value) ?? null) : value;
   }
   return out;
@@ -121,14 +136,6 @@ export function bearerClaims(authorization: string | undefined): Shape | undefin
   } catch {
     return undefined;
   }
-}
-
-/** Every string value inside a JSON value (not its keys: those name fields), for recognising values in URL paths later. */
-function collectStrings(value: unknown, into: (s: string) => void, depth = 0): void {
-  if (depth > 32 || value === null || value === undefined) return;
-  if (typeof value === "string") into(value);
-  else if (Array.isArray(value)) for (const v of value) collectStrings(v, into, depth + 1);
-  else if (typeof value === "object") for (const v of Object.values(value as Record<string, unknown>)) collectStrings(v, into, depth + 1);
 }
 
 function httpHost(url: string): string | null {
@@ -166,6 +173,8 @@ type RecorderOptions = {
   allowRead?: string[];
   /** --block: parts of a URL the Capture never requests, on any host. */
   block?: string[];
+  /** --url: its path's segments are values when the site's data holds them (PageData, #251). */
+  startUrl?: string;
 };
 
 export class CaptureRecorder {
@@ -189,7 +198,12 @@ export class CaptureRecorder {
   /** Values seen in bodies, variables and query strings, as sent. Memory only. */
   private readonly values = new Set<string>();
   private readonly valueWords = new Set<string>();
+  /** Other headers' values and their parts (a cookie's, a token's), held only to redact a client header that repeats one. */
+  private readonly headerValues = new Set<string>();
+  /** Strings the site answered with (response bodies): the user's data lives there. */
+  private readonly receivedValues = new Set<string>();
   private readonly linked = new LinkedSlugs();
+  private readonly pageData: PageData;
   /** The calls of the write that went through with --write. */
   private written: OperationShape[] = [];
   /** Writes aborted on hosts outside the recorded scope: method, host and path, each path redacted so far. */
@@ -220,6 +234,8 @@ export class CaptureRecorder {
     this.writeOp = opts.writeOp?.trim() || undefined;
     this.allowRead = (opts.allowRead ?? []).map((p) => p.trim()).filter(Boolean);
     this.block = opts.block ?? [];
+    const start = opts.startUrl ? new URL(opts.startUrl).pathname.split("/").filter(Boolean).map(safeDecode) : [];
+    this.pageData = new PageData(new Set(start));
   }
 
   /** Named in site.ts or with --login-host, or a well-known sign-in provider's host. */
@@ -276,6 +292,15 @@ export class CaptureRecorder {
     this.gestures.delete(tab);
   }
 
+  /** Notes the values of headers headerShape() redacts (a cookie, a Set-Cookie, a token, an id), whole and in parts. */
+  private rememberHeaders(headers: Record<string, string> | undefined): void {
+    for (const [name, value] of Object.entries(headers ?? {})) {
+      const n = name.toLowerCase();
+      if (isClientHeader(n) || HEADER_VALUE_ALLOWLIST.has(n)) continue;
+      for (const part of [value, ...value.split(/[\s;,=]+/)]) if (part.trim().length >= 3) this.headerValues.add(part.trim());
+    }
+  }
+
   private remember(text: string): void {
     const s = text.trim();
     if (s.length < 3 || s.length > 200) return;
@@ -288,6 +313,17 @@ export class CaptureRecorder {
     return this.allowRead.some((p) => where.some((w) => w.includes(p)));
   }
 
+  /**
+   * Whether `--allow-read <flag>` lets an Operation operations() returned through, as plan() matches it: a GraphQL one by
+   * its operationName, a REST one by a part of `host/path` of the URL it was first sent to (sentUrl), whose path may hold
+   * a value the Operation's path redacted (allowReadLost, #249).
+   */
+  allowReadMatches(op: OperationShape, flag: string): boolean {
+    if (op.kind === "graphql") return op.operation === flag;
+    const sent = this.sentUrl(op);
+    return (sent ? whereOf(new URL(sent)) : [`${op.host}${op.path}`]).some((w) => w.includes(flag));
+  }
+
   /** Splits a request into the Operations it carries, or null when it is out of scope. */
   plan(req: RequestInfo): Planned | null {
     if (!this.inScope(req.url) || blockedBy(req.url, this.block)) return null;
@@ -297,7 +333,8 @@ export class CaptureRecorder {
     const host = url.hostname;
     const path = redactPath(url.pathname);
     const contentType = header(req.headers, "content-type");
-    const headers = headerShape(req.headers);
+    const headers = headerShape(req.headers, undefined, true);
+    this.rememberHeaders(req.headers);
     const claims = bearerClaims(header(req.headers, "authorization"));
     for (const v of url.searchParams.values()) this.remember(v);
 
@@ -326,7 +363,7 @@ export class CaptureRecorder {
       url,
       host,
       path,
-      where: [`${host}${path}`, `${host}${url.pathname}`],
+      where: whereOf(url),
       base: { resourceType: req.resourceType, host, method, path, ...(pages.length ? { pages } : {}) },
       request: (extra) => ({ headers, ...extra, ...(claims ? { bearerClaims: claims } : {}) }),
       declaredLoginHost,
@@ -425,9 +462,9 @@ export class CaptureRecorder {
       if (req.resourceType === "document" && isLoginHostName(host)) this.noteSignInHost(host);
       return true;
     }
-    const raw = new URL(req.url).pathname;
-    const path = redactPath(raw);
-    if (this.matchesAllowRead([`${host}${path}`, `${host}${raw}`])) return true;
+    const url = new URL(req.url);
+    const path = redactPath(url.pathname);
+    if (this.matchesAllowRead(whereOf(url))) return true;
     const contentType = header(req.headers ?? {}, "content-type");
     if (isSignInRequest({ method, host, path, resourceType: req.resourceType, postData: req.postData, contentType })) {
       this.noteSignInHost(host);
@@ -535,23 +572,30 @@ export class CaptureRecorder {
       if (parsed.ok) {
         collectStrings(parsed.value, (s) => {
           this.remember(s);
+          this.receivedValues.add(s.trim());
           if (looksLikeHtml(s)) this.addLinks(s, planned.url);
         });
         if (Array.isArray(parsed.value) && planned.calls.some((c) => c.responseIndex !== undefined)) splitBodies = parsed.value;
       }
     }
     const claims = outcome.headers ? bearerClaims(header(outcome.headers, "authorization")) : undefined;
+    this.rememberHeaders(outcome.headers);
+    this.rememberHeaders(response?.headers);
     // Computed once for a body every call shares (a split batch has a value per call): outlining HTML in JSON is not cheap.
     const ok = response !== undefined && response.status >= 200 && response.status < 300;
     const shared = response && !splitBodies ? embeddedHtml(parsed?.ok ? parsed.value : undefined) : undefined;
     // Shapes are never changed once built, so every call of the request shares this one. A page's texts are never
     // values to redact paths by: a link's label is often a route's name ("Mine regninger" for /mine-regninger).
     const whole = response ? bodyShape(response.body, contentType, parsed) : undefined;
-    if (ok && whole?.kind === "html") this.addLinks(response!.body!.toString("utf8"), planned.url);
+    if (ok && whole?.kind === "html") {
+      const html = response!.body!.toString("utf8");
+      this.addLinks(html, planned.url);
+      this.pageData.addPage(html, planned.url);
+    }
     for (const call of planned.calls) {
       const shape: OperationShape = structuredClone(call.shape);
       if (outcome.headers) {
-        shape.request.headers = headerShape(outcome.headers);
+        shape.request.headers = headerShape(outcome.headers, undefined, true);
         if (claims) shape.request.bearerClaims = claims;
       }
       shape.seen = 1;
@@ -606,23 +650,34 @@ export class CaptureRecorder {
 
   /**
    * A redacted path with every segment that matches a value seen in this Capture replaced by
-   * `:id`: a username or a search term the page also sent or received (`/users/jens.hansen`). In a
-   * page's path also the slug of a page in a list the Capture saw (linked-slugs.ts).
+   * `:id`: a username or a search term the page also sent or received (`/users/jens.hansen`), a
+   * Next.js route's value (PageData). In a page's path, a Next.js data path's included, also a segment of the start
+   * URL that the site's data names (PageData) and the slug of a page in a list the Capture saw (linked-slugs.ts).
    */
   redactValues(path: string, page = false): string {
-    return path
-      .split("/")
-      .map((seg) => {
-        if (!seg || seg.startsWith(":")) return seg;
-        const decoded = safeDecode(seg);
-        if (decoded.length < 3) return seg;
-        if (page && this.linked.has(decoded)) return ":id";
-        // A whole value (`jens.hansen`), or a capitalised word inside one (`Vesterbrogade` from "Vesterbrogade 1").
-        if (this.values.has(decoded)) return ":id";
-        if (/[A-Z]/.test(decoded) && this.valueWords.has(decoded)) return ":id";
-        return seg;
-      })
-      .join("/");
+    const asPage = page || isNextData(path);
+    return mapSegments(path, (seg) => {
+      if (!seg || seg.startsWith(":")) return seg;
+      const decoded = safeDecode(seg);
+      if (decoded.length < 3) return seg;
+      if (asPage && this.linked.has(decoded)) return ":id";
+      if (this.pageData.has(decoded, asPage)) return ":id";
+      // A whole value (`jens.hansen`), or a capitalised word inside one (`Vesterbrogade` from "Vesterbrogade 1").
+      if (this.values.has(decoded)) return ":id";
+      if (/[A-Z]/.test(decoded) && this.valueWords.has(decoded)) return ":id";
+      return seg;
+    });
+  }
+
+  /**
+   * Whether a client-identification header's value is a value rather than the app's name or build: one the site answered
+   * with, or another header or a cookie carried, or one that looks like an id (a per-device or install id sent nowhere
+   * else), unless it is a version string (`2026.12.4`, `v1.2.3-beta`). An app name a request also sent (an OAuth
+   * client_id) stays (#250).
+   */
+  private isClientValue(text: string): boolean {
+    const v = text.trim();
+    return this.receivedValues.has(v) || this.headerValues.has(v) || (isIdLike(v) && !VERSION.test(v));
   }
 
   /** Whether a path segment (decoded) is the slug of a page in a list the Capture saw. */
@@ -705,6 +760,9 @@ export class CaptureRecorder {
       let k = key;
       let s = shape;
       if (shape.pages) s = { ...s, pages: [...new Set(shape.pages.map((p) => this.redactValues(p, true)))] };
+      // A client-identification header whose value is a value, not the app's name (isClientValue), is redacted.
+      const seen = Object.entries(s.request.headers).filter(([name, value]) => value !== null && isClientHeader(name) && this.isClientValue(value));
+      if (seen.length) s = { ...s, request: { ...s.request, headers: { ...s.request.headers, ...Object.fromEntries(seen.map(([name]) => [name, null])) } } };
       if (shape.kind === "rest") {
         const path = this.restPath(shape);
         if (path !== shape.path) {

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { bodyShape } from "../tools/lib/body-shape";
-import { captureHints } from "../tools/lib/capture-hints";
+import { allowReadLost, captureHints, persistedHint } from "../tools/lib/capture-hints";
 import { describeQuery, graphqlFromBody, graphqlFromSearch, isGraphqlPath, NUMBERS_REDACTED, redactQuery } from "../tools/lib/graphql";
 import { shapeFileNames, type OperationShape } from "../tools/lib/operation-shape";
 import { bearerClaims, blockedBy, CaptureRecorder, setCookieNames, type RequestInfo } from "../tools/lib/recorder";
@@ -1168,6 +1168,39 @@ describe("WebSockets (#90)", () => {
   });
 });
 
+describe("client-identification headers (#250)", () => {
+  test("#250: client-identification headers the frontend sent (apollographql-*, x-*client*) get a hint naming them for site.ts headers, before the bot-block ladder; none once site.ts sends them", () => {
+    const origin = "https://www.shop.example";
+    const r = new CaptureRecorder({ origin });
+    const sent = (headers: Record<string, string>, operationName: string) =>
+      r.record(r.plan(req({ url: `${origin}/graphql`, method: "POST", headers: { "content-type": "application/json", ...headers }, postData: json({ operationName, query: `query ${operationName} { x }` }) }))!, {
+        response: { status: 200, headers: { "content-type": "application/json" }, body: json({ data: { x: 1 } }) },
+      });
+    sent({ "apollographql-client-name": "shop-web", "apollographql-client-version": "4.2.0", "X-Shop-Client": "web" }, "listEvents");
+    // Headers that carry a value per request or per device, not the app's name: never pinned in site.ts.
+    sent({ "x-request-id": SECRETS.uuid, "x-client-data": "abc", "x-client-transaction-id": "t", "x-client-uuid": SECRETS.uuid, "x-client-ip": "1", "x-client-sku": "s", "x-client-current-telemetry": "c", "x-ms-client-request-id": "r" }, "listCategories");
+    // site.headers reaches only the origin: a call to another host of the site does not count.
+    r.record(r.plan(req({ url: "https://api.shop.example/graphql", method: "POST", headers: { "content-type": "application/json", "x-other-client": "web" }, postData: json({ operationName: "elsewhere", query: "query elsewhere { x }" }) }))!, {
+      response: { status: 200, headers: { "content-type": "application/json" }, body: json({ data: { x: 1 } }) },
+    });
+    const facts = { origin, write: false, operations: r.operations(), loginHosts: [], signInHosts: [], suspects: [], blockedElsewhere: [], blockedRequests: [], blockedRedirects: [], sockets: [], explore: false };
+    const hint = captureHints(facts).filter((h) => h.includes("client-identification"));
+    expect(hint).toHaveLength(1);
+    expect(hint[0]).toContain("(apollographql-client-name, apollographql-client-version, x-shop-client)");
+    for (const name of ["x-request-id", "x-client-data", "x-client-transaction-id", "x-client-uuid", "x-client-ip", "x-client-sku", "x-client-current-telemetry", "x-ms-client-request-id", "x-other-client"]) {
+      expect(hint[0]).not.toContain(name);
+    }
+    expect(hint[0]).toContain("site.ts headers");
+    expect(hint[0]).toContain("403 with an empty body");
+    expect(hint[0]).toContain("fix.md#2c-a-bot-block");
+    assertNoSecrets(hint[0]!);
+    expect(hint[0]).not.toContain("shop-web");
+    // Already in site.ts headers (any case): no hint for those.
+    const declared = captureHints({ ...facts, siteHeaders: ["Apollographql-Client-Name", "apollographql-client-version", "x-shop-client"] });
+    expect(declared.join("\n")).not.toContain("client-identification");
+  });
+});
+
 describe("login.tokenRequest (#215)", () => {
   const origin = "https://www.shop.example";
   const facts = { write: false, loginHosts: [], signInHosts: ["login.idp.example"], suspects: [], blockedElsewhere: [], blockedRequests: [], blockedRedirects: [], sockets: [], explore: false };
@@ -1299,5 +1332,301 @@ describe("the data-is-in-the-HTML hint (#102, #221)", () => {
       response: { status: 200, headers: { "content-type": "text/html" }, body: Buffer.from("<html><body><h1>Your account</h1><p>Text</p></body></html>") },
     });
     expect(captureHints({ ...facts, operations: r.operations() }).join("\n")).toContain(HTML_HINT);
+  });
+});
+
+describe("a value in the start URL or in a Next.js route (#251)", () => {
+  const origin = "https://www.shop.example";
+  // Planted values: a one-word name and a place slug of two parts, as a site's urlnames are.
+  const GROUP = "kaffeklubben";
+  const PLACE = "dk--aarhus";
+  const BUILD = "b1d2Xy9QwErTy5UiOp3As";
+  const html = (head: string) => `<!doctype html><html><head>${head}</head><body><main><h1>x</h1></main></body></html>`;
+  /** A Next.js page's `__NEXT_DATA__`: its route, the route's values in `query`, and the site's locales. */
+  const nextData = (page: string, query: Record<string, unknown>, pageProps: unknown = {}, more: Record<string, unknown> = {}) =>
+    `<script id="__NEXT_DATA__" type="application/json">${JSON.stringify({ props: { pageProps }, page, query, buildId: BUILD, locale: "en-US", locales: ["en-US", "da-DK"], defaultLocale: "en-US", ...more })}</script>`;
+  /** A Capture started at `start`, of `calls` ([path, body]: HTML for a page load, JSON for a call), all sent from the start page. */
+  const captured = (start: string, calls: [string, string][]) => {
+    const r = new CaptureRecorder({ origin, startUrl: `${origin}${start}` });
+    for (const [path, body] of calls) {
+      const isJson = /^[{[]/.test(body);
+      const p = r.plan(req({ url: `${origin}${path}`, resourceType: isJson ? "fetch" : "document", page: `${origin}${start}` }))!;
+      r.record(p, { response: { status: 200, headers: { "content-type": isJson ? "application/json" : "text/html" }, body: Buffer.from(body) } });
+    }
+    const ops = r.operations();
+    const files = shapeFileNames(ops, "www.shop.example");
+    // Everything capture.ts writes a path into: the shapes (operation, path, pages), the file names, startPath.
+    const all = [JSON.stringify(ops), ...files, r.redactValues(redactPath(start), true)].join("\n");
+    return { r, ops: ops.map((o) => o.operation), all, hint: slugHint(ops, files, (s) => r.isListedSlug(s)) };
+  };
+
+  test("Next.js: a dynamic segment's value is :id in the page load, its _next/data paths, an API call, pages, startPath and file names; the route's words stay", () => {
+    const { ops, all } = captured(`/${GROUP}/events/`, [
+      // An i18n namespace named like the route's word: a route's word is never a value.
+      [`/${GROUP}/events/`, html(nextData("/[urlname]/events", { urlname: GROUP }, { i18n: { ns: ["common", "events"] } }))],
+      [`/_next/data/${BUILD}/en-US/${GROUP}/events.json`, "{}"],
+      [`/_next/data/${BUILD}/en-US/${GROUP}.json`, "{}"],
+      [`/api/groups/${GROUP}/members`, "{}"],
+    ]);
+    expect(ops).toEqual(["GET /:id/events/", "GET /_next/data/:id/en-US/:id/events.json", "GET /_next/data/:id/en-US/:id.json", "GET /api/groups/:id/members"]);
+    expect(all).not.toContain(GROUP);
+    expect(all).toContain("GET-_next-data-id-en-US-id-events.json.shape.json");
+  });
+
+  test("Next.js: a catch-all's values and a route's value on a page other than the start page are :id too; a locale in the start URL stays", () => {
+    const { ops, all } = captured("/en-US/", [
+      ["/en-US/", html(nextData("/", {}))],
+      [`/en-US/find/${PLACE}/`, html(nextData("/find/[...place]", { place: [PLACE], sort: "newest" }))],
+      [`/_next/data/${BUILD}/en-US/find/${PLACE}.json`, "{}"],
+      ["/api/newest", "{}"],
+    ]);
+    expect(ops).toEqual(["GET /en-US/", "GET /en-US/find/:id/", "GET /_next/data/:id/en-US/find/:id.json", "GET /api/newest"]);
+    expect(all).not.toContain(PLACE);
+  });
+
+  test("Next.js: a page without getServerSideProps (query empty, autoExport) gives its route's values from its own path, locale prefix and trailing slash aside", () => {
+    const OTHER = "strikkecafeen";
+    const { ops, all } = captured(`/${GROUP}/events/`, [
+      [`/${GROUP}/events/`, html(nextData("/[urlname]/events", {}, {}, { autoExport: true }))],
+      [`/api/groups/${GROUP}/members`, "{}"],
+      [`/da-DK/${OTHER}/events`, html(nextData("/[urlname]/events", {}, {}, { autoExport: true, locale: "da-DK" }))],
+      [`/api/groups/${OTHER}/members`, "{}"],
+      [`/find/${PLACE}/`, html(nextData("/find/[...place]", {}, {}, { autoExport: true }))],
+      [`/api/places/${PLACE}`, "{}"],
+    ]);
+    expect(ops).toEqual(["GET /:id/events/", "GET /api/groups/:id/members", "GET /da-DK/:id/events", "GET /find/:id/", "GET /api/places/:id"]);
+    expect(all).not.toContain(GROUP);
+    expect(all).not.toContain(OTHER);
+    expect(all).not.toContain(PLACE);
+  });
+
+  test("Next.js: a root catch-all (a headless CMS's /[[...slug]]) holds the site's routes: the start segment, its data path and an API segment stay", () => {
+    const { ops } = captured("/kalender", [
+      ["/kalender", html(nextData("/[[...slug]]", { slug: ["kalender"] }, { page: { slug: "kalender", tabs: ["events"] } }))],
+      [`/_next/data/${BUILD}/kalender.json`, "{}"],
+      ["/api/kalender/events", "{}"],
+      ["/kalender/events", html(nextData("/[[...slug]]", {}, {}, { autoExport: true }))],
+      ["/api/events/upcoming", "{}"],
+    ]);
+    expect(ops).toEqual(["GET /kalender", "GET /_next/data/:id/kalender.json", "GET /api/kalender/events", "GET /kalender/events", "GET /api/events/upcoming"]);
+  });
+
+  test("#251: not Next.js: a segment of the start URL that a page's inline JSON holds is :id in page loads, their _next/data paths, pages and startPath, never in an API call's path; one it does not hold stays, and the JSON redacts no other path", () => {
+    const state = `<script type="application/json">${JSON.stringify({ group: { urlname: GROUP, place: PLACE }, tabs: ["members"] })}</script>`;
+    const { r, ops, all } = captured(`/${PLACE}/${GROUP}/events`, [
+      [`/${PLACE}/${GROUP}/events`, html(state)],
+      [`/_next/data/${BUILD}/${PLACE}/${GROUP}/events.json`, "{}"],
+      [`/api/groups/${GROUP}/events?near=x`, "{}"],
+      [`/api/places/${PLACE}`, "{}"],
+      ["/api/members", "{}"],
+    ]);
+    expect(ops).toEqual(["GET /:id/:id/events", "GET /_next/data/:id/:id/:id/events.json", `GET /api/groups/${GROUP}/events`, `GET /api/places/${PLACE}`, "GET /api/members"]);
+    expect(r.redactValues(redactPath(`/${PLACE}/${GROUP}/events`), true)).toBe("/:id/:id/events");
+    expect(r.operations().map((o) => o.pages)).toEqual(ops.map(() => ["/:id/:id/events"]));
+    // An API path is no page: add-task.md's review step reads it.
+    expect(all).toContain(GROUP);
+  });
+
+  test("#251: not Next.js: a fixed route word in the start URL that the page's state holds (a section) stays in an API call's path", () => {
+    const state = `<script type="application/json">${JSON.stringify({ section: "events" })}</script>`;
+    const { ops } = captured("/events/today", [
+      ["/events/today", html(state)],
+      ["/api/events", "{}"],
+      ["/api/events/today", "{}"],
+    ]);
+    expect(ops).toEqual(["GET /:id/today", "GET /api/events", "GET /api/events/today"]);
+  });
+
+  test("a _next/data path is judged as the page it mirrors: its last segment without .json, a listed slug included, and the hint", () => {
+    expect(redactPath(`/_next/data/${BUILD}/en-US/events/12345.json`)).toBe("/_next/data/:id/en-US/events/:id.json");
+    expect(redactPath("/api/events/12345.json")).toBe("/api/events/:id");
+    const slugs = ["koncert-i-parken", "jazz-i-den-gamle-have", "marked-paa-torvet"];
+    const list = html("").replace("<h1>x</h1>", `<ul>${slugs.map((s) => `<li><a href="/kalender/${s}">x</a></li>`).join("")}</ul>`);
+    const { ops, all } = captured("/kalender", [
+      ["/kalender", list],
+      [`/_next/data/${BUILD}/kalender/${slugs[0]}.json`, "{}"],
+    ]);
+    expect(ops).toEqual(["GET /kalender", "GET /_next/data/:id/kalender/:id.json"]);
+    expect(all).not.toContain(slugs[0]);
+    // A title's slug no list named: the hint, as for its page load.
+    expect(captured("/", [[`/_next/data/${BUILD}/kalender/bogaften-i-kaelderen.json`, "{}"]]).hint).toContain("bogaften-i-kaelderen");
+  });
+});
+
+describe("persisted queries and client headers, cold read 1 (#249, #250)", () => {
+  const origin = "https://www.shop.example";
+  const facts = { origin, write: false, loginHosts: [], signInHosts: [], suspects: [], blockedElsewhere: [], blockedRequests: [], blockedRedirects: [], sockets: [], explore: false };
+  // A planted SHA-256 (hex) of a made-up query: the frontend's build artefact, not the user's data.
+  const HASH = "9f2c4e1a7b3d5f60817a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f70";
+  const persisted = (operationName: string, variables: unknown = {}) =>
+    req({ url: `${origin}/graphql`, method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${SECRETS.token}` }, postData: json({ operationName, variables, extensions: { persistedQuery: { version: 1, sha256Hash: HASH } } }) });
+
+  test("(b) a page load with text and an aborted persisted query: no data-is-in-the-HTML hint, a hint that the aborted query may have held back the JSON instead", () => {
+    const r = new CaptureRecorder({ origin });
+    r.record(r.plan(req({ url: `${origin}/account`, resourceType: "document" }))!, {
+      response: { status: 200, headers: { "content-type": "text/html" }, body: Buffer.from("<html><body><h1>Your account</h1><p>Loading</p></body></html>") },
+    });
+    const plan = r.plan(persisted("getAccount"))!;
+    expect(r.shouldAbort(plan)).toBe(true);
+    r.record(plan, { aborted: true });
+    const hints = captureHints({ ...facts, operations: r.operations() });
+    expect(hints.join("\n")).not.toContain("the data is in the HTML");
+    expect(hints.filter((h) => h.startsWith("No call answered plain JSON"))).toEqual([expect.stringContaining("--allow-read")]);
+  });
+
+  test("(c) the first request carrying authorization is a persisted query let through by --allow-read: the tokenRequest hint names it", () => {
+    const r = new CaptureRecorder({ origin, allowRead: ["getAccount"] });
+    const send = (info: RequestInfo, body: unknown) => {
+      const plan = r.plan(info)!;
+      expect(r.shouldAbort(plan)).toBe(false);
+      r.record(plan, { headers: info.headers, response: { status: 200, headers: { "content-type": "application/json" }, body: json(body) } });
+    };
+    send(persisted("getAccount"), { data: { getAccount: { id: SECRETS.customerId } } });
+    send(req({ url: `${origin}/api/me`, headers: { authorization: `Bearer ${SECRETS.token}` } }), { id: SECRETS.customerId });
+    const operations = r.operations();
+    const hints = captureHints({ ...facts, operations, sentUrl: (op) => r.sentUrl(op), tokenRequest: "/api/" }).filter((h) => h.includes("tokenRequest"));
+    expect(hints).toHaveLength(1);
+    expect(hints[0]).toContain("www.shop.example/graphql (GraphQL getAccount)");
+  });
+
+  test("(d) a persisted query's shape records its hash and version; client-identification header values are recorded unless the Capture saw the value elsewhere or it looks like an id", () => {
+    const r = new CaptureRecorder({ origin, allowRead: ["getAccount"] });
+    const headers = {
+      "content-type": "application/json",
+      authorization: `Bearer ${SECRETS.token}`,
+      "apollographql-client-name": "shop-web",
+      "apollographql-client-version": "4.2.0",
+      // A value the user sent elsewhere (here: in the variables) is never written, whatever the header's name.
+      "x-shop-client": SECRETS.customerId,
+      "x-request-id": SECRETS.uuid,
+    };
+    const info = { ...persisted("getAccount", { customerId: SECRETS.customerId }), headers };
+    r.record(r.plan(info)!, { headers, response: { status: 200, headers: { "content-type": "application/json" }, body: json({ data: { getAccount: { name: SECRETS.name } } }) } });
+    const [op] = r.operations();
+    expect(op!.graphql).toMatchObject({ operationName: "getAccount", query: null, persisted: true, persistedQuery: { version: 1, sha256Hash: HASH } });
+    expect(op!.request.headers).toMatchObject({ "apollographql-client-name": "shop-web", "apollographql-client-version": "4.2.0", "x-shop-client": null, "x-request-id": null, authorization: null });
+    assertNoSecrets(JSON.stringify(op));
+    // Something that is no SHA-256 in hex is no hash to record.
+    expect(graphqlFromBody({ operationName: "p", extensions: { persistedQuery: { version: 1, sha256Hash: SECRETS.email } } })?.[0]).not.toHaveProperty("persistedQuery");
+    const hint = captureHints({ ...facts, operations: r.operations() }).filter((h) => h.includes("client-identification"));
+    expect(hint).toHaveLength(1);
+    expect(hint[0]).toContain("request.headers");
+    expect(hint[0]).not.toContain("shop-web");
+  });
+
+  test("(d) a client-identification header whose value the Capture saw in another header, a cookie or a Set-Cookie is redacted", () => {
+    const r = new CaptureRecorder({ origin });
+    const device = "d3v1c3-7f2a9c41b8e0";
+    const headers = {
+      cookie: `device_id=${device}; theme=dark`,
+      "x-device-client": device,
+      "x-shop-client": SECRETS.uuid,
+      "x-session-id": SECRETS.uuid,
+      "x-app-client": "s3cr3tc00kievalue",
+      "apollographql-client-name": "shop-web",
+    };
+    const info = req({ url: `${origin}/api/me`, headers });
+    r.record(r.plan(info)!, { headers, response: { status: 200, headers: { "content-type": "application/json", "set-cookie": SECRETS.cookie }, body: json({ ok: true }) } });
+    const [op] = r.operations();
+    expect(op!.request.headers).toMatchObject({ "x-device-client": null, "x-shop-client": null, "x-app-client": null, "apollographql-client-name": "shop-web" });
+    expect(JSON.stringify(op)).not.toContain(device);
+    assertNoSecrets(JSON.stringify(op));
+  });
+
+  test("(d) an app name a request also sent (an OAuth client_id) stays in a client-identification header; a word the site answered with does not", () => {
+    const r = new CaptureRecorder({ origin });
+    // The sign-in sends the app's OAuth client_id, which is the same word as the GraphQL client name.
+    const login = req({ url: `${origin}/oauth/token`, method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, postData: Buffer.from("grant_type=password&client_id=shop-web") });
+    r.record(r.plan(login)!, { response: { status: 200, headers: { "content-type": "application/json" }, body: json({ nickname: "plantedword" }) } });
+    const headers = { "content-type": "application/json", "apollographql-client-name": "shop-web", "x-shop-client": "plantedword" };
+    const info = req({ url: `${origin}/api/me`, headers });
+    r.record(r.plan(info)!, { headers, response: { status: 200, headers: { "content-type": "application/json" }, body: json({ ok: true }) } });
+    const op = r.operations().find((o) => o.operation.includes("/api/me"))!;
+    expect(op.request.headers).toMatchObject({ "apollographql-client-name": "shop-web", "x-shop-client": null });
+  });
+
+  test("#250: a per-device or install id sent only in a client-identification header is never written; a version string and an app name stay", () => {
+    const r = new CaptureRecorder({ origin });
+    // Planted: a device UUID and an install token that appear nowhere else in the traffic.
+    const device = "5b0e7c2d-4a19-4f3e-8c6d-2e9f1a7b3c40";
+    const install = "Zk8pQ2rT7vXw3yLm9nB4cD6fGh1jK5s";
+    const headers = {
+      "content-type": "application/json",
+      "x-device-client": device,
+      "x-shop-client": install,
+      "apollographql-client-name": "shop-web",
+      "apollographql-client-version": "2026.12.4",
+      "x-app-client-version": "v1.2.3-beta",
+      "x-web-client-version": "4.2.0",
+    };
+    r.record(r.plan(req({ url: `${origin}/api/me`, headers }))!, { headers, response: { status: 200, headers: { "content-type": "application/json" }, body: json({ ok: true }) } });
+    const [op] = r.operations();
+    const shape = JSON.stringify(op);
+    expect(shape).not.toContain(device);
+    expect(shape).not.toContain(install);
+    expect(op!.request.headers).toMatchObject({
+      "x-device-client": null,
+      "x-shop-client": null,
+      "apollographql-client-name": "shop-web",
+      "apollographql-client-version": "2026.12.4",
+      "x-app-client-version": "v1.2.3-beta",
+      "x-web-client-version": "4.2.0",
+    });
+  });
+
+  test("(e) the persisted-query hint says a page may send more of them once these answer", () => {
+    expect(persistedHint(["getAccount"], "")).toContain("a page may send more persisted queries once these answer");
+  });
+
+  test("(a) the Operations an earlier Capture let through with --allow-read (or got an answer from) that this one aborted, and the --allow-read flags to pass again", () => {
+    const r = new CaptureRecorder({ origin });
+    const plan = r.plan(persisted("getAccount"))!;
+    expect(r.shouldAbort(plan)).toBe(true);
+    r.record(plan, { aborted: true });
+    const now = r.operations();
+    const m = (op: OperationShape, flag: string) => r.allowReadMatches(op, flag);
+    const ok = [{ status: 200 }];
+    const earlier = [
+      { operation: "getAccount", kind: "graphql" as const, path: "/graphql", effectUnknown: true as const, allowedRead: true as const, responses: ok },
+      { operation: "listSubscriptions", kind: "graphql" as const, path: "/graphql", effectUnknown: true as const, allowedRead: true as const, responses: ok },
+      { operation: "POST /api/search", kind: "rest" as const, path: "/api/search", allowedRead: true as const, responses: ok },
+    ];
+    expect(allowReadLost(now, earlier, m)).toEqual({ lost: ["getAccount"], flags: ["getAccount", "listSubscriptions", "/api/search"] });
+    // An answer shape without the marker (an older Capture) counts for a persisted query, but not when it was that Capture's write.
+    const answered = [{ operation: "getAccount", kind: "graphql" as const, path: "/graphql", effectUnknown: true as const, responses: ok }];
+    expect(allowReadLost(now, answered, m)).toEqual({ lost: ["getAccount"], flags: ["getAccount"] });
+    expect(allowReadLost(now, answered, m, { wrote: ["getAccount"] }).lost).toEqual([]);
+    // Nothing earlier, an earlier denial, or this run let it through: nothing lost.
+    expect(allowReadLost(now, [], m).lost).toEqual([]);
+    expect(allowReadLost(now, [{ ...answered[0]!, responses: [{ status: 401 }] }], m).lost).toEqual([]);
+    const through = new CaptureRecorder({ origin, allowRead: ["getAccount"] });
+    const passed = through.plan(persisted("getAccount"))!;
+    through.record(passed, { response: { status: 200, headers: { "content-type": "application/json" }, body: json({ data: {} }) } });
+    expect(allowReadLost(through.operations(), earlier, (op, flag) => through.allowReadMatches(op, flag)).lost).toEqual([]);
+  });
+
+  test("#249: a re-capture names the --allow-read the earlier Capture was given (index.json allowRead), so following it lets a REST read through even when the shape's path redacted a value", () => {
+    // The page first gets its sections, then POSTs a search to one: the shape's path has :id where the request has the section's word.
+    const run = (allowRead: string[]) => {
+      const r = new CaptureRecorder({ origin, allowRead });
+      r.record(r.plan(req({ url: `${origin}/api/sections` }))!, { response: { status: 200, headers: { "content-type": "application/json" }, body: json({ sections: ["events"] }) } });
+      const plan = r.plan(req({ url: `${origin}/api/search/events`, method: "POST", headers: { "content-type": "application/json" }, postData: json({ page: 1 }) }))!;
+      const aborted = r.shouldAbort(plan);
+      r.record(plan, aborted ? { aborted: true } : { response: { status: 200, headers: { "content-type": "application/json" }, body: json({ hits: [] }) } });
+      return { r, aborted, ops: r.operations() };
+    };
+    const earlier = run(["/api/search"]);
+    expect(earlier.aborted).toBe(false);
+    expect(earlier.ops[1]).toMatchObject({ path: "/api/search/:id", allowedRead: true });
+    const now = run([]);
+    expect(now.aborted).toBe(true);
+    const matches = (op: OperationShape, flag: string) => now.r.allowReadMatches(op, flag);
+    const dropped = allowReadLost(now.ops, earlier.ops, matches, { allowRead: ["/api/search"] });
+    expect(dropped).toEqual({ lost: ["POST /api/search/:id"], flags: ["/api/search"] });
+    // Following the flags lets the read through: no Capture kept for the same reason again.
+    expect(run(dropped.flags).aborted).toBe(false);
+    // An older index.json records no flags: the shape's path is named only where it would match. Here it cannot, so the
+    // read does not keep the earlier Capture (a flag that never matches would keep it on every run).
+    expect(allowReadLost(now.ops, earlier.ops, matches)).toEqual({ lost: [], flags: [] });
   });
 });

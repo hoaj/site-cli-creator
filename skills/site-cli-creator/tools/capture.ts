@@ -15,7 +15,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { BrowserContext, Page, Request, WebSocketRoute } from "playwright-core";
 import { parseFlags, requireKebab } from "./lib/args";
-import { BLOCKED_HINT, captureHints } from "./lib/capture-hints";
+import { allowReadFlags, allowReadLost, BLOCKED_HINT, captureHints, persistedAborted, persistedHint, type EarlierOperation } from "./lib/capture-hints";
 import { writeJson } from "./lib/manifests";
 import { slugHint } from "./lib/linked-slugs";
 import { EXPLORE, markers, shapeFileNames, type CaptureEntry } from "./lib/operation-shape";
@@ -69,9 +69,9 @@ function pageSummary(entries: CaptureEntry[]): PageSummary[] {
   return [...pages.values()].map(({ path, document, operations }) => ({ path, ...(document ? { document } : {}), operations }));
 }
 
-type SiteHints = { origin?: string; loginHosts: string[]; tokenRequest?: string | RegExp };
+type SiteHints = { origin?: string; loginHosts: string[]; tokenRequest?: string | RegExp; headers?: string[] };
 
-/** Origin, login hosts and a login skill's tokenRequest from the skill's site.ts, when it can be loaded. */
+/** Origin, login hosts, a login skill's tokenRequest and the names of its `headers` from the skill's site.ts, when it can be loaded. */
 async function siteHints(skillDir: string): Promise<SiteHints> {
   const file = join(skillDir, "cli", "src", "site.ts");
   if (!existsSync(file)) return { loginHosts: [] };
@@ -80,12 +80,14 @@ async function siteHints(skillDir: string): Promise<SiteHints> {
       origin?: unknown;
       auth?: unknown;
       login?: { hosts?: unknown; tokenRequest?: unknown };
+      headers?: unknown;
     };
     const hosts = Array.isArray(site?.login?.hosts) ? site.login.hosts.filter((h): h is string => typeof h === "string") : [];
     const origin = typeof site?.origin === "string" && /^https?:\/\//.test(site.origin) ? site.origin : undefined;
     const token = site?.login?.tokenRequest;
     const tokenRequest = site?.auth === "login" && (typeof token === "string" || token instanceof RegExp) ? token : undefined;
-    return { origin, loginHosts: hosts, ...(tokenRequest !== undefined ? { tokenRequest } : {}) };
+    const headers = site?.headers && typeof site.headers === "object" ? Object.keys(site.headers) : [];
+    return { origin, loginHosts: hosts, headers, ...(tokenRequest !== undefined ? { tokenRequest } : {}) };
   } catch (error) {
     progress(`site.ts not loaded (${(error as Error).message}); using --url's origin`);
     return { loginHosts: [] };
@@ -242,17 +244,33 @@ function captureFiles(dir: string): string[] {
 }
 
 /** The earlier Capture's Operations as its shape files hold them; a file that does not parse counts for nothing. */
-function earlierOperations(dir: string): Answered[] {
+function earlierOperations(dir: string): (Answered & EarlierOperation)[] {
   return captureFiles(dir)
     .filter((f) => f.endsWith(".shape.json"))
     .flatMap((f) => {
       try {
         const op = JSON.parse(readFileSync(join(dir, f), "utf8"));
-        return typeof op?.operation === "string" && Array.isArray(op.responses) ? [op as Answered] : [];
+        return typeof op?.operation === "string" && Array.isArray(op.responses) ? [op as Answered & EarlierOperation] : [];
       } catch {
         return [];
       }
     });
+}
+
+/**
+ * What the earlier Capture's index.json says for allowReadLost: the write it let through (`wrote`), by name, and the
+ * --allow-read flags it was given (`allowRead`, undefined for an older Capture); nothing when it does not parse.
+ */
+function earlierIndex(dir: string): { wrote: string[]; allowRead?: string[] } {
+  try {
+    const { wrote, allowRead } = JSON.parse(readFileSync(join(dir, "index.json"), "utf8")) ?? {};
+    return {
+      wrote: typeof wrote === "string" ? wrote.split(", ") : [],
+      ...(Array.isArray(allowRead) && allowRead.every((a) => typeof a === "string") ? { allowRead } : {}),
+    };
+  } catch {
+    return { wrote: [] };
+  }
 }
 
 function clearPreviousCapture(dir: string): void {
@@ -268,12 +286,16 @@ type Options = {
   origin: string;
   loginHosts: string[];
   tokenRequest?: string | RegExp;
+  /** The header names site.ts `headers` sends. */
+  siteHeaders: string[];
   write: boolean;
   writeOp?: string;
   allowRead: string[];
   block: string[];
   profile: string;
   headless: boolean;
+  /** This Capture's flags again, its paths absolute so they run from any folder, without --write (#249 `next`). */
+  rerun: string[];
 };
 
 async function parseOptions(argv: string[]): Promise<Options> {
@@ -336,6 +358,19 @@ async function parseOptions(argv: string[]): Promise<Options> {
   const origin = values.origin ? parseOrigin(values.origin) : (site.origin ?? new URL(startUrl).origin);
   const loginHosts = [...site.loginHosts, ...values["login-host"]].map(loginHostName);
   if (values["write-op"] && !values.write) fail("--write-op needs --write");
+  const profile = resolve(values.profile ?? join(homedir(), ".site-cli-creator", "profile"));
+  const rerun = [
+    ...["--skill-dir", skillDir],
+    ...(explore ? ["--explore"] : ["--task", task]),
+    ...["--url", startUrl],
+    ...values["allow-read"].flatMap((a) => ["--allow-read", a]),
+    ...block.flatMap((b) => ["--block", b]),
+    ...(values.script ? ["--script", resolve(values.script)] : []),
+    ...(values.profile ? ["--profile", profile] : []),
+    ...(values.headless ? ["--headless"] : []),
+    ...(values.origin ? ["--origin", values.origin] : []),
+    ...values["login-host"].flatMap((h) => ["--login-host", h]),
+  ];
   return {
     skillDir,
     explore,
@@ -345,12 +380,14 @@ async function parseOptions(argv: string[]): Promise<Options> {
     origin,
     loginHosts,
     tokenRequest: site.tokenRequest,
+    siteHeaders: site.headers ?? [],
     write: values.write,
     writeOp: values["write-op"],
     allowRead: values["allow-read"],
     block,
-    profile: resolve(values.profile ?? join(homedir(), ".site-cli-creator", "profile")),
+    profile,
     headless: values.headless,
+    rerun,
   };
 }
 
@@ -498,7 +535,13 @@ async function attachRecorder(context: BrowserContext, recorder: CaptureRecorder
     } else if (plan && recorder.shouldAbort(plan)) {
       aborted.add(req);
       const names = plan.calls.map((c) => c.shape.operation).join(", ");
-      once(`aborted write: ${names}`);
+      // A persisted query may be the read the page needs (#249): name the way out at once, as for a server action.
+      const persisted = plan.calls.filter((c) => c.shape.kind === "graphql" && c.shape.effectUnknown).map((c) => c.shape.operation);
+      const one = persisted.length === 1;
+      once(
+        `aborted write: ${names}` +
+          (persisted.length ? ` (${one ? "a persisted query" : "persisted queries"}: if ${one ? "it only reads" : "they only read"}, capture again with ${allowReadFlags(persisted)})` : ""),
+      );
       // A read Task aborts Next.js server actions too, and the page may show an error: say why at once.
       const path = plan.calls[0]?.shape.path;
       if (plan.serverAction && path && !hintedActions.has(path)) {
@@ -643,7 +686,7 @@ async function drive(page: Page, stop: Stop, { startUrl, script, explore }: Opti
 await runTool(async () => {
   const options = await parseOptions(process.argv.slice(2));
   const { skillDir, explore, task, startUrl, origin, loginHosts } = options;
-  const recorder = new CaptureRecorder({ origin, loginHosts, allowWrite: options.write, writeOp: options.writeOp, allowRead: options.allowRead, block: options.block });
+  const recorder = new CaptureRecorder({ origin, loginHosts, allowWrite: options.write, writeOp: options.writeOp, allowRead: options.allowRead, block: options.block, startUrl });
   const context = await launch(options.profile, options.headless);
   const recording = await attachRecorder(context, recorder);
   const page = context.pages()[0] ?? (await context.newPage());
@@ -661,6 +704,19 @@ await runTool(async () => {
 
   const operations = recorder.operations();
   const dir = join(skillDir, "captures", task);
+  // Reads the earlier Capture of the Task let through with --allow-read that this one aborted without it: it would
+  // replace that Capture with one that lacks them and every call they lead to, so it is kept (cold read 1, #249).
+  const dropped =
+    captureFiles(dir).length > 0 ? allowReadLost(operations, earlierOperations(dir), (op, flag) => recorder.allowReadMatches(op, flag), earlierIndex(dir)) : { lost: [], flags: [] };
+  // A read Capture that aborted persisted queries (#249), or reads the earlier one let through: this same Capture
+  // again, with one --allow-read for each. Never for --write: running it again would send the Task's write again.
+  const persisted = options.write ? [] : persistedAborted(operations);
+  const allow = [...new Set([...(options.write ? [] : dropped.flags), ...persisted])].filter((a) => !options.allowRead.includes(a));
+  const word = (arg: string) => (/^[\w@%+=:,./-]+$/.test(arg) ? arg : `'${arg.replace(/'/g, `'\\''`)}'`);
+  const again = allow.length ? `${toolCommand("capture")} ${options.rerun.map(word).join(" ")} ${allowReadFlags(allow.map(word))}` : undefined;
+  // A --script that failed may have waited for data such a query held back: its error says how to let them through.
+  // Only for an aborted persisted query: `again` may hold only the earlier Capture's REST --allow-read (a refused re-capture).
+  const persistedNote = scriptError && persisted.length && again ? ` The --script may have waited for data an aborted persisted query held back. ${persistedHint(persisted, `: ${again}`)}` : "";
   // A sign-in stalled on an aborted write often ends in a failed --script: say which flag to try in the error too.
   const suspects = [...recording.suspects].sort();
   const suspectNote = suspects.length
@@ -682,7 +738,8 @@ await runTool(async () => {
   // data calls hold only the site's errors (the page's HTML may have changed all the same: an accepted limit). Failed
   // (#214): a --script that failed stopped partway, so its shapes may lack the Task's other Operations. Without an earlier
   // Capture, it is written as usual (refused with earlier data: the refusal as a note; denied: a hint; failed: then exit 1).
-  const keptFor = refusal ? "refused" : lost.length ? "lost" : scriptError ? "script" : undefined;
+  // Reads lost for want of --allow-read (dropped) come before a failed --script, which they may have caused.
+  const keptFor = refusal ? "refused" : lost.length ? "lost" : dropped.lost.length ? "allow-read" : scriptError ? "script" : undefined;
   const kept = keptFor !== undefined && captureFiles(dir).length > 0;
   const refused = refusal ? refusedPage(refusal, options.headless, kept) : undefined;
   const refusedNote = refused ? ` ${refused}` : "";
@@ -696,8 +753,11 @@ await runTool(async () => {
       ? "this Capture's page load was refused (below), and a refused Capture never replaces an earlier one"
       : keptFor === "lost"
         ? `${lost.map((l) => l.operation).join(", ")} answered with data in it and now ${lost.length === 1 ? "answers" : "answer"} ${[...new Set(lost.map((l) => l.status))].sort().join(" or ")}, and this Capture's data calls answered only ${denials!.join(" or ")} (sign-in steps aside), so it never replaces an earlier one. If the Task's data is in the page's HTML and you are signed out, sign in and capture again`
-        : "its --script failed, and a failed Capture never replaces an earlier one: it may have stopped before some of the Task's calls";
-  if (kept) fail(`${why}the earlier Capture in ${dir} was kept as it was: ${because}.${suspectNote}${refusedNote}${deniedNote}${blockNote}`, blocked);
+        : keptFor === "allow-read"
+          ? `${dropped.lost.join(", ")} went through with --allow-read in it and this Capture aborted ${dropped.lost.length === 1 ? "it" : "them"} without that flag, so it never replaces an earlier one: it would lack ${dropped.lost.length === 1 ? "it" : "them"} and every call the page sends once ${dropped.lost.length === 1 ? "it answers" : "they answer"}. Capture again with ${allowReadFlags(dropped.flags)}, which let the earlier Capture's reads through${again ? " (next is that command)" : ""}`
+          : "its --script failed, and a failed Capture never replaces an earlier one: it may have stopped before some of the Task's calls";
+  const keptNext = keptFor === "allow-read" && again ? { next: again } : undefined;
+  if (kept) fail(`${why}the earlier Capture in ${dir} was kept as it was: ${because}.${suspectNote}${refusedNote}${deniedNote}${blockNote}${keptNext ? "" : persistedNote}`, { ...blocked, ...keptNext });
   const files = shapeFileNames(operations, new URL(origin).hostname);
   mkdirSync(dir, { recursive: true });
   clearPreviousCapture(dir);
@@ -726,6 +786,8 @@ await runTool(async () => {
     startPath: recorder.redactValues(redactPath(new URL(startUrl).pathname), true),
     write: options.write,
     ...(recorder.wrote ? { wrote: recorder.wrote } : {}),
+    // The flags as given, so a re-capture names the ones that let these reads through (allowReadLost, #249).
+    ...(options.allowRead.length ? { allowRead: options.allowRead } : {}),
     ...(signInHosts.length ? { loginHosts: signInHosts } : {}),
     ...(pages ? { pages } : {}),
     ...(sockets.length ? { sockets } : {}),
@@ -733,8 +795,9 @@ await runTool(async () => {
   };
   writeJson(join(dir, "index.json"), index);
 
-  if (scriptError) fail(`--script failed: ${firstLine(scriptError.message)} (shapes so far written to ${dir}).${suspectNote}${refusedNote}${deniedNote}${blockNote}`, blocked);
+  if (scriptError) fail(`--script failed: ${firstLine(scriptError.message)} (shapes so far written to ${dir}).${suspectNote}${refusedNote}${deniedNote}${blockNote}${persistedNote}`, blocked);
   const hints = captureHints({
+    origin,
     refused,
     denied,
     write: options.write,
@@ -752,6 +815,7 @@ await runTool(async () => {
     explore,
     tokenRequest: options.tokenRequest,
     sentUrl: (op) => recorder.sentUrl(op),
+    siteHeaders: options.siteHeaders,
   });
   return {
     task,
@@ -767,6 +831,6 @@ await runTool(async () => {
     ...(blockedRequests.length ? { blockedRequests } : {}),
     ...(blockedElsewhere.length ? { blockedElsewhere } : {}),
     ...(hints.length ? { hints } : {}),
-    ...(explore ? { next: `${toolCommand("split-capture")} --skill-dir ${skillDir} --task <slug> --op <operation>` } : {}),
+    ...(again ? { next: again } : explore ? { next: `${toolCommand("split-capture")} --skill-dir ${skillDir} --task <slug> --op <operation>` } : {}),
   };
 });

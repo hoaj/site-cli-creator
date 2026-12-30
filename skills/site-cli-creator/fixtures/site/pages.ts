@@ -3,12 +3,16 @@
 // (wider than what the CLI needs), REST calls and, for auth login, the token
 // and post-login steps. The login page is served on the separate login host.
 
-import type { CalendarEvent, Notice } from "./data";
+import { createHash } from "node:crypto";
+import type { CalendarEvent, Group, Notice, Place } from "./data";
 
 export type Auth = "login" | "none";
 
 /** The frontend's OAuth client id: it sends it to /oauth/token, which requires it to renew a token. */
 export const OAUTH_CLIENT_ID = "shop-web";
+
+/** The client-identification headers the frontend sends with its GraphQL calls (server.ts --client-header wants the name, #250). */
+export const GRAPHQL_CLIENT = { "apollographql-client-name": "shop-web", "apollographql-client-version": "2026.12.4" };
 
 const STYLE = `
   body { font-family: system-ui, sans-serif; margin: 2rem auto; max-width: 52rem; padding: 0 1rem; color: #1b1f24; }
@@ -54,11 +58,52 @@ const addNoteQuery = (arg: NoteForm["arg"]) => `mutation addNote($accountId: ID!
   addNote(accountId: $accountId, ${arg}: $${arg}) { __typename id text createdAt }
 }`;
 
-const SCRIPT = (auth: Auth, form: NoteForm) => `
+/**
+ * How the account page's frontend sends GraphQL; the default is full query text (server.ts flags, #249, #250):
+ * - `persisted`: every operation by its SHA-256 hash alone, in extensions.persistedQuery. `apq` ships the query text
+ *   and hashes it in the browser, as Apollo's automatic persisted queries do; `safelist` ships only the hashes.
+ * - `clientHeader`: GRAPHQL_CLIENT's headers on every GraphQL call.
+ * - `rebuilt` (the persisted-hash drift): a newer build whose queries no longer ask for __typename, so every hash differs.
+ */
+export type Frontend = { persisted?: "apq" | "safelist"; clientHeader?: boolean; rebuilt?: boolean };
+
+/** The frontend's GraphQL documents by operation name: its queries and the note mutation. */
+export function frontendQueries(form: NoteForm, rebuilt = false): Record<string, string> {
+  const all: Record<string, string> = { ...QUERIES, addNote: addNoteQuery(form.arg) };
+  return rebuilt ? Object.fromEntries(Object.entries(all).map(([op, query]) => [op, query.replace(/__typename\s*/g, "")])) : all;
+}
+
+export const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
+
+/** The frontend's documents by their SHA-256 hash: the persisted queries the server knows. */
+export function persistedQueries(form: NoteForm, rebuilt = false): Map<string, string> {
+  return new Map(Object.values(frontendQueries(form, rebuilt)).map((query) => [sha256(query), query]));
+}
+
+const SCRIPT = (auth: Auth, form: NoteForm, frontend: Frontend = {}) => {
+  const queries = frontendQueries(form, frontend.rebuilt);
+  const shipped =
+    frontend.persisted === "safelist"
+      ? `const HASHES = ${JSON.stringify(Object.fromEntries(Object.entries(queries).map(([op, query]) => [op, sha256(query)])))};`
+      : `const QUERIES = ${JSON.stringify(queries)};`;
+  const client = frontend.clientHeader ? `\nconst GRAPHQL_CLIENT = ${JSON.stringify(GRAPHQL_CLIENT)};` : "";
+  const headers = frontend.clientHeader ? `path === "/graphql" ? { ...apiHeaders(), ...GRAPHQL_CLIENT } : apiHeaders()` : "apiHeaders()";
+  const hash = frontend.persisted === "safelist" ? "HASHES[operationName]" : "await sha256(QUERIES[operationName])";
+  const send = frontend.persisted
+    ? `{ operationName, variables, extensions: { persistedQuery: { version: 1, sha256Hash: ${hash} } } }`
+    : "{ operationName, query: QUERIES[operationName], variables }";
+  const hasher =
+    frontend.persisted === "apq"
+      ? `
+const sha256 = async (text) =>
+  [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)))].map((b) => b.toString(16).padStart(2, "0")).join("");
+`
+      : "";
+  return `
 const AUTH = ${JSON.stringify(auth)};
 const CLIENT_ID = ${JSON.stringify(OAUTH_CLIENT_ID)};
 const NOTE_ARG = ${JSON.stringify(form.arg)};
-const QUERIES = ${JSON.stringify({ ...QUERIES, addNote: addNoteQuery(form.arg) })};
+${shipped}${client}
 const $ = (id) => document.getElementById(id);
 let bearer = null;
 let accountId = null;
@@ -76,14 +121,14 @@ function apiHeaders() {
 }
 
 async function api(path, init) {
-  const res = await fetch(path, { credentials: "same-origin", ...init, headers: apiHeaders() });
+  const res = await fetch(path, { credentials: "same-origin", ...init, headers: ${headers} });
   const body = await res.json().catch(() => null);
   if (!res.ok || (body && body.errors)) throw Object.assign(new Error(path + " failed with " + res.status), { status: res.status });
   return body;
 }
-
+${hasher}
 const gql = async (operationName, variables) =>
-  (await api("/graphql", { method: "POST", body: JSON.stringify({ operationName, query: QUERIES[operationName], variables }) })).data;
+  (await api("/graphql", { method: "POST", body: JSON.stringify(${send}) })).data;
 
 function decodeClaims(token) {
   const part = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
@@ -202,8 +247,9 @@ start().catch((e) => {
   document.body.dataset.state = "error";
 });
 `;
+};
 
-export function accountPage(auth: Auth, form: NoteForm = NOTE_FORM): string {
+export function accountPage(auth: Auth, form: NoteForm = NOTE_FORM, frontend: Frontend = {}): string {
   return `<!doctype html>
 <html lang="da">
 <head><meta charset="utf-8"><title>Min konto</title><style>${STYLE}</style></head>
@@ -226,7 +272,7 @@ export function accountPage(auth: Auth, form: NoteForm = NOTE_FORM): string {
     <textarea id="note-text" name="text" rows="2" required></textarea>
     <button id="add-note" type="submit" disabled>${form.button}</button>
   </form>
-  <script>${SCRIPT(auth, form)}</script>
+  <script>${SCRIPT(auth, form, frontend)}</script>
 </body>
 </html>`;
 }
@@ -318,6 +364,68 @@ export function calendarPage(events: CalendarEvent[], variable = "calendarEvents
   <p><a href="/">Til min konto</a></p>
 </body>
 </html>`;
+}
+
+/** A Next.js page's data as `__NEXT_DATA__` and its data route (`/_next/data/<build>/<locale>/<path>.json`) carry it (#251). */
+export type NextData = { page: string; query: Record<string, string>; pageProps: Record<string, unknown>; buildId: string };
+
+/**
+ * A page of the Next.js-style area (server.ts --next): server-rendered links, an inline `__NEXT_DATA__` with the page's
+ * route and query, and a script that fetches the page's own data route for its events and lists them with `render`
+ * (the source of a function of pageProps that returns list items' HTML).
+ */
+function nextPage(title: string, data: NextData, links: string, render: string): string {
+  const nextData = { props: { pageProps: data.pageProps, __N_SSP: true }, page: data.page, query: data.query, buildId: data.buildId, isFallback: false, gssp: true, locale: "en-US", locales: ["en-US", "da-DK"], defaultLocale: "en-US", scriptLoader: [] };
+  return `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>${escapeHtml(title)}</title><style>${STYLE}</style></head>
+<body data-state="loading">
+  <div id="__next">
+    <h1>${escapeHtml(title)}</h1>
+    <ul id="events"></ul>
+    <nav>${links}</nav>
+  </div>
+  <script id="__NEXT_DATA__" type="application/json">${JSON.stringify(nextData).replace(/</g, "\\u003c")}</script>
+  <script>
+    const next = JSON.parse(document.getElementById("__NEXT_DATA__").textContent);
+    const render = ${render};
+    // Like a Next.js page that refreshes its props on the client: the events come from the page's own data route.
+    fetch("/_next/data/" + next.buildId + "/" + next.locale + location.pathname.replace(/\\/$/, "") + ".json", { headers: { "x-nextjs-data": "1" } })
+      .then((r) => {
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        return r.json();
+      })
+      .then(({ pageProps }) => {
+        document.getElementById("events").innerHTML = render(pageProps);
+        document.body.dataset.state = "loaded";
+      })
+      .catch(() => {
+        document.body.dataset.state = "error";
+      });
+  </script>
+</body>
+</html>`;
+}
+
+const EVENT_TEXT = `(e) => e.title + " · " + e.startsAt.replace("T", " ") + " · " + (e.venue ?? "Online") + " · " + e.going + " going"`;
+const PLACE_LINKS = (places: Place[]) => places.map((p) => `<a href="/find/${p.slug}">${escapeHtml(p.city)}</a>`).join(" ");
+
+/** A group's events, at /<urlname>/events: route `/[urlname]/events`. `pageProps` holds the group; its data route adds the events. */
+export function nextGroupPage(group: Group, place: Place, buildId: string): string {
+  const data = { page: "/[urlname]/events", query: { urlname: group.urlname }, pageProps: { group }, buildId };
+  const links = `<a href="/find/${place.slug}">More events near ${escapeHtml(place.city)}</a>`;
+  return nextPage(group.name, data, links, `(p) => p.events.map((e) => "<li>" + (${EVENT_TEXT})(e) + "</li>").join("")`);
+}
+
+/** Events near a place, at /find/<country>--<city>: route `/find/[location]`. Each links to its group's page. */
+export function nextPlacePage(place: Place, places: Place[], buildId: string): string {
+  const data = { page: "/find/[location]", query: { location: place.slug }, pageProps: { place }, buildId };
+  return nextPage(
+    `Events near ${place.city}`,
+    data,
+    `Other places: ${PLACE_LINKS(places.filter((p) => p !== place))}`,
+    `(p) => p.events.map((e) => "<li>" + (${EVENT_TEXT})(e) + " · <a href=\\"/" + e.group.urlname + "/events\\">" + e.group.name + "</a></li>").join("")`,
+  );
 }
 
 export function loginPage(error?: string): string {

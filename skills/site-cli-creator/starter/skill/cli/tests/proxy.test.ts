@@ -110,6 +110,40 @@ describe("SITE_CLI_PROXY on plain fetch", () => {
     }
   });
 
+  test("a proxy that fails (refused, unknown host, a refused sign-in, a refused tunnel) ends as network and shows none of its sign-in (#245)", async () => {
+    // Refuses every request with 407, a CONNECT tunnel included.
+    const refusing = net.createServer((c) => c.once("data", () => c.end("HTTP/1.1 407 Proxy Authentication Required\r\ncontent-length: 0\r\n\r\n"))).listen(0, "127.0.0.1");
+    await once(refusing, "listening");
+    closers.push(() => refusing.close());
+    const closed = net.createServer().listen(0, "127.0.0.1");
+    await once(closed, "listening");
+    const closedPort = (closed.address() as net.AddressInfo).port;
+    closed.close();
+    const site = Bun.serve({ port: 0, fetch: () => Response.json(ORDER) });
+    closers.push(() => site.stop(true));
+    const socks = await testSocks("other-user", "other-pass", site.port!);
+    closers.push(socks.close);
+    const port = (refusing.address() as net.AddressInfo).port;
+    const cases: [string, string][] = [
+      [`http://planted-user:planted-pass@127.0.0.1:${closedPort}`, "http://site.test"],
+      [`http://planted-user:planted-pass@proxy.invalid:3128`, "http://site.test"],
+      [`http://planted-user:planted-pass@127.0.0.1:${port}`, "https://site.test"],
+      [`socks5://planted-user:planted-pass@127.0.0.1:${socks.port}`, "http://site.test"],
+      [`socks5://planted-user:planted-pass@127.0.0.1:${socks.port}`, "https://site.test"],
+    ];
+    const stderr = spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      for (const [entry, origin] of cases) {
+        const out = await orderShowRun(entry, origin);
+        const shown = JSON.stringify(out.output) + out.notes.join("\n") + stderr.mock.calls.map((c) => String(c[0])).join("");
+        expect({ entry, origin, kind: errorOf(out.output).kind }).toEqual({ entry, origin, kind: "network" });
+        expect(shown).not.toContain("planted");
+      }
+    } finally {
+      stderr.mockRestore();
+    }
+  }, 30_000);
+
   test("a proxy that accepts the connection and never answers: each request is still bounded by the timeout, then network (#242)", async () => {
     const sockets = new Set<net.Socket>();
     const server = net.createServer((socket) => void sockets.add(socket)).listen(0, "127.0.0.1");

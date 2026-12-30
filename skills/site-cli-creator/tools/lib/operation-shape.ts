@@ -124,12 +124,15 @@ export function mergeOperation(a: OperationShape, b: OperationShape): OperationS
   const bearer = mergeOptional(a.request.bearerClaims, b.request.bearerClaims);
   const body = a.request.body && b.request.body ? mergeBodies(a.request.body, b.request.body) : (a.request.body ?? b.request.body);
   const pages = [...new Set([...(a.pages ?? []), ...(b.pages ?? [])])];
+  // The query text when one observation had it; the persisted query's hash when either had it (Apollo's retry with text sends it too).
+  const graphql = a.graphql && !a.graphql.query && b.graphql?.query ? b.graphql : a.graphql;
+  const persistedQuery = graphql?.persistedQuery ?? a.graphql?.persistedQuery ?? b.graphql?.persistedQuery;
   return {
     ...a,
     ...(pages.length ? { pages } : {}),
     effect: a.effect === "write" || b.effect === "write" ? "write" : "read",
     ...markers(b), // a's are already in ...a
-    graphql: a.graphql && !a.graphql.query && b.graphql?.query ? b.graphql : a.graphql,
+    graphql: graphql && persistedQuery ? { ...graphql, persistedQuery } : graphql,
     request: {
       headers: mergeHeaders(a.request.headers, b.request.headers),
       ...(query ? { query } : {}),

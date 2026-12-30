@@ -1,9 +1,12 @@
 // transport "browser" (#93): Operations sent from a tab of real Chrome on the site, through main's run().
 // Skipped where Google Chrome is not installed (or SITE_CLI_SKIP_BROWSER=1).
 import { afterAll, describe, expect, test } from "bun:test";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { z } from "zod";
 import { run, type App } from "../src/main";
 import { findChrome } from "../src/runtime/chrome";
+import { browserTransport } from "../src/runtime/transport";
 import { defineCommand } from "../src/runtime/command";
 import { defineOperation } from "../src/runtime/operation";
 import { saveSession, stateDir } from "../src/runtime/session";
@@ -311,6 +314,72 @@ describe.skipIf(skip)("transport browser", () => {
     });
     minis.push(slow);
     expect(await run(["ok", "show"], app({ origin: slow.url.origin, transport: "browser" }))).toEqual({ output: { id: "ok", total: 0 }, code: 0 });
+  }, 60_000);
+
+  /** A browser transport of its own on the shared server, with localhost as a site.redirectHosts host, and what it noted. */
+  const sisterTransport = () => {
+    const notes: string[] = [];
+    const site = makeSite({ skill: `shop${++n}`, origin: server.url.origin, needsChrome: true, transport: "browser", redirectHosts: /localhost/ });
+    return { notes, t: browserTransport(site, { env: { SITE_CLI_HOME: `${home.dir}/${site.skill}`, SITE_CLI_TEST: "1" }, note: (m) => notes.push(m) }) };
+  };
+  /** An https origin on localhost that nothing listens on. */
+  const closedSister = () => {
+    const s = Bun.serve({ port: 0, fetch: () => new Response("") });
+    const { port } = s; // read before stop(), which sets it to 0
+    s.stop(true);
+    return `https://localhost:${port}`;
+  };
+
+  test("a write to a site.redirectHosts host goes from the site's tab, as the site's pages send it: only a read gets that host's tab (review)", async () => {
+    const { notes, t } = sisterTransport();
+    const sister = closedSister();
+    try {
+      await expect(t.fetch(`${sister}/api/x`, { method: "POST", body: "a=1" })).rejects.toMatchObject({ code: "browser-TypeError" });
+      expect(notes.filter((m) => m.startsWith(`opening ${sister}`))).toEqual([]);
+    } finally {
+      await t.close();
+    }
+  }, 60_000);
+
+  test("a site.redirectHosts host whose front page does not load fails that request only: the site's tab stays open (review)", async () => {
+    const { notes, t } = sisterTransport();
+    try {
+      expect((await t.fetch(`${server.url.origin}/api/orders/7`)).status).toBe(200);
+      await expect(t.fetch(`${closedSister()}/api/x`)).rejects.toMatchObject({ code: "browser-page" });
+      expect((await t.fetch(`${server.url.origin}/api/orders/7`)).status).toBe(200);
+      expect(notes.filter((m) => m.startsWith(`opening ${server.url.origin} `))).toHaveLength(1);
+    } finally {
+      await t.close();
+    }
+  }, 60_000);
+
+  // openssl and a #!/bin/sh wrapper: not on every machine a plugin's tests run on.
+  test.skipIf(process.platform === "win32" || !Bun.which("openssl"))("a read the site redirects to a site.redirectHosts host is sent from a tab on that host, so it needs no CORS and passes its own wall (#246)", async () => {
+    // site.redirectHosts is https only: two https servers with a certificate of the test's own, and a Chrome that takes it.
+    const dir = join(home.dir, "tls");
+    mkdirSync(dir, { recursive: true });
+    const made = Bun.spawnSync(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", join(dir, "key.pem"), "-out", join(dir, "cert.pem"), "-days", "1", "-subj", "/CN=localhost"]);
+    expect(made.exitCode).toBe(0);
+    const tls = { cert: readFileSync(join(dir, "cert.pem"), "utf8"), key: readFileSync(join(dir, "key.pem"), "utf8") };
+    const chrome = join(dir, "chrome");
+    writeFileSync(chrome, `#!/bin/sh\nexec "${findChrome().path}" --ignore-certificate-errors "$@"\n`);
+    chmodSync(chrome, 0o755);
+    // Each host's front page sets its own cookie in JavaScript, and its API refuses a request without it; the sister
+    // host sends no CORS headers, as a site's country domain does not.
+    const walled = (api: (req: Request, url: URL) => Response) => (req: Request) => {
+      const url = new URL(req.url);
+      if (url.pathname === "/") return new Response(`<!doctype html><script>document.cookie = "ok=1; path=/";</script>`, { headers: { "content-type": "text/html" } });
+      return cookieOf(req, "ok") === "1" ? api(req, url) : new Response("blocked", { status: 403 });
+    };
+    const sisterGot: string[] = [];
+    const sister = Bun.serve({ port: 0, tls, fetch: walled((req, url) => (sisterGot.push(`${req.method} ${url.pathname}`), Response.json({ id: "on-sister", total: 2 }))) });
+    minis.push(sister);
+    const site = Bun.serve({ port: 0, tls, fetch: walled((_req, url) => Response.redirect(`https://localhost:${sister.port}${url.pathname}`, 301)) });
+    minis.push(site);
+    const a = app({ origin: `https://127.0.0.1:${site.port}`, transport: "browser", redirectHosts: /localhost/ });
+    a.deps = { ...a.deps, env: { ...a.deps!.env, SITE_CLI_CHROME: chrome } };
+    expect(await run(["ok", "show"], a)).toEqual({ output: { id: "on-sister", total: 2 }, code: 0 });
+    expect(sisterGot.filter((r) => r.includes("/api/"))).toEqual(["GET /api/ok"]); // once: no CORS failure, no retry
   }, 60_000);
 
   test("a front page that reloads itself once its script has run is waited for (review)", async () => {
