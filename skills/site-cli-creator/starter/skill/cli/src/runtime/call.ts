@@ -7,11 +7,12 @@
 // | GraphQL data null + server error code (after retries)  | network (INTERNAL*, SERVICE_UNAVAILABLE) |
 // | a write: any of the two above but 429 and a connection that never opened | network, writeNotResent, not sent again |
 // | login: 401/403, or a read's redirect to a login host   | renew (login.refresh), else sign in again; retry; still → drift auth |
+// |   (a 401/403 whose GraphQL errors are one of the two persisted-query rows below is that row: no renew, no sign-in) |
 // | login: a read's redirect to a login.paths entry, or its 2xx HTML answer showing login.signedOutSelector | as a login-host redirect; still after the sign-in → session |
 // | login: a write answered with any of the redirects or pages above                | session, not sent again; renew, else headless sign-in (never headed) |
 // | login: sessionProbe not 2xx (5xx/429 aside), once a run before the first call | sign in again before sending |
 // | login: sign-in doesn't complete                        | session                              |
-// | none: 401/403                                          | rerun bootstrap, retry; still → drift auth |
+// | none: 401/403 (a persisted-query row below aside)      | rerun bootstrap, retry; still → drift auth |
 // | none, a read: a redirect to a signInWall path, or a 2xx HTML answer showing signInWall.selector | network, blocked "sign-in-wall", not retried |
 // | a GraphQL write that ran (root data) with UNAUTHENTICATED | drift auth, not sent again, no renew (no login step) |
 // | 404/405                                                | drift http (code = status)           |
@@ -153,6 +154,14 @@ function unsafeToResend(op: Operation, res: Answer): "ran" | "signed-out" | unde
   if (op.effect === "read") return undefined;
   if (op.graphql !== undefined && hasRootData(res.body) && unauthenticated(res.body)) return "ran";
   return res.end?.kind === "signed-out" ? "signed-out" : undefined;
+}
+
+/**
+ * A GraphQL answer that refuses the document sent, as classify reads it: query text a server that runs only persisted
+ * queries refuses (no persistedQuery), or a hash it no longer knows (with persistedQuery). Never an auth failure (#250).
+ */
+function refusesDocument(op: Operation, body: unknown): boolean {
+  return op.graphql !== undefined && gqlErrors(body).some(op.persistedQuery ? isPersistedMiss : wantsPersisted);
 }
 
 /**
@@ -1029,7 +1038,10 @@ export class Client {
   }
 
   private isAuthFailure(op: Operation, res: Answer): boolean {
-    if (res.status === 401 || res.status === 403 || res.end?.kind === "signed-out") return true;
+    if (res.end?.kind === "signed-out") return true;
+    // A refusal of the document itself, at any status: no sign-in changes it, so classify reports it (#250).
+    if (refusesDocument(op, res.body)) return false;
+    if (res.status === 401 || res.status === 403) return true;
     return op.graphql !== undefined && unauthenticated(res.body);
   }
 

@@ -1172,7 +1172,7 @@ describe("drift", () => {
       { message: "S-PLANTED-1: only persisted queries are accepted here" },
       { message: "Send a trusted document (S-PLANTED-1)", extensions: { code: "S_PLANTED_CODE" } },
     ];
-    for (const status of [200, 400]) {
+    for (const status of [200, 400, 401, 403]) {
       for (const error of refusals) {
         const { fetch } = fakeFetch(() => json({ errors: [error] }, status));
         const f = await failure(client(makeSite(), makeDeps(fetch, home.dir).deps).call(listProducts, { customerId: "C" }));
@@ -1182,6 +1182,54 @@ describe("drift", () => {
         expect(f.message).toContain("persisted quer");
         expect(f.message).toContain("hash");
         expect(JSON.stringify({ m: f.message, d: f.details, fp: f.fingerprint })).not.toContain("PLANTED");
+      }
+    }
+  });
+
+  test("a persisted-query refusal answered 401 or 403 (#250) is that Drift, not auth: nothing renewed, no sign-in, no bootstrap rerun, sent once", async () => {
+    const persisted = defineOperation({ ...listProducts, persistedQuery: { sha256Hash: "b".repeat(64) } });
+    const cases: [typeof listProducts, unknown, string][] = [
+      [listProducts, { message: "Only persisted queries are allowed" }, "PERSISTED_QUERY_REQUIRED"],
+      [listProducts, { message: "S-PLANTED-1", extensions: { code: "PERSISTED_QUERY_ID_REQUIRED" } }, "PERSISTED_QUERY_REQUIRED"],
+      [persisted, { message: "PersistedQueryNotFound", extensions: { code: "PERSISTED_QUERY_NOT_FOUND" } }, "PERSISTED_QUERY_NOT_FOUND"],
+    ];
+    for (const status of [401, 403]) {
+      for (const [op, error, code] of cases) {
+        saveSession(home.dir, { headers: { authorization: "Bearer old" }, ids: { customerId: "C-1" }, refresh: { token: "r1" } });
+        let renews = 0;
+        const login = loginSite({ login: { ...loginSite().login!, refresh: { renew: async (ctx: any) => (renews++, { headers: { ...ctx.headers, authorization: "Bearer new" }, refresh: { token: "r2" } }) } } });
+        const signedIn = fakeFetch(() => json({ errors: [error] }, status));
+        const { deps, loginCalls } = makeDeps(signedIn.fetch, home.dir, [{ authorization: "Bearer chrome" }]);
+        const f = await failure(client(login, deps).call(op, { customerId: "C" }));
+        expect(f.fingerprint).toBe(`acme:shop:listProducts:graphql::${code}`);
+        expect({ renews, loginCalls, sent: signedIn.calls.length }).toEqual({ renews: 0, loginCalls: [], sent: 1 });
+        expect(loadSession(home.dir)!.refresh).toEqual({ token: "r1" });
+
+        let boots = 0;
+        const none = makeSite({ bootstrap: async () => (boots++, { headers: {} }) });
+        const anonymous = fakeFetch(() => json({ errors: [error] }, status));
+        const g = await failure(client(none, makeDeps(anonymous.fetch, home.dir).deps).call(op, { customerId: "C" }));
+        expect(g.fingerprint).toBe(`acme:shop:listProducts:graphql::${code}`);
+        expect({ boots, sent: anonymous.calls.length }).toEqual({ boots: 1, sent: 1 });
+      }
+    }
+  });
+
+  test("a 401 or 403 whose errors are no persisted-query refusal still goes the auth way (#250)", async () => {
+    const persisted = defineOperation({ ...listProducts, persistedQuery: { sha256Hash: "b".repeat(64) } });
+    const cases: [typeof listProducts, unknown][] = [
+      [listProducts, { errors: [{ message: "Forbidden", extensions: { code: "FORBIDDEN" } }] }],
+      [listProducts, {}],
+      [persisted, { errors: [{ message: "Only persisted queries are allowed" }] }], // a hash sent: no refusal of text
+    ];
+    for (const status of [401, 403]) {
+      for (const [op, body] of cases) {
+        saved();
+        const { fetch, calls } = fakeFetch((r) => (r.headers.authorization === "Bearer new" ? json({ data: { listProducts: [{ id: "P1", status: "active" }] } }) : json(body, status)));
+        const { deps, loginCalls } = makeDeps(fetch, home.dir, [{ authorization: "Bearer new" }]);
+        expect(await client(loginSite(), deps).call(op, { customerId: "C" })).toMatchObject({ data: { listProducts: [{ id: "P1" }] } });
+        expect(loginCalls).toEqual([true]);
+        expect(calls).toHaveLength(2);
       }
     }
   });
