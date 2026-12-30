@@ -394,29 +394,32 @@ describe.skipIf(skip)("transport browser", () => {
     expect(await run(["ok", "show"], app({ origin: mini.url.origin, transport: "browser" }))).toEqual({ output: { id: "ok", total: 0 }, code: 0 });
   }, 60_000);
 
-  test("the tab's own page sends nothing site.never forbids: its scripts' calls and their redirect hops are aborted and noted once, and the Operation's redirect still comes through (#276)", async () => {
+  test("the tab's own page sends nothing site.never forbids: its scripts' calls and their redirect hops are aborted and noted once, it opens no popup, and the Operation's redirect still comes through (#276)", async () => {
     const got: string[] = [];
     const mini = miniSite(
       () =>
-        new Response(`<!doctype html><script>document.cookie = "ok=1; path=/"; fetch("/log", { method: "POST", body: "x" }); fetch("/log", { method: "POST", body: "y" }); fetch("/hop");</script>`, {
+        new Response(`<!doctype html><script>document.cookie = "ok=1; path=/"; fetch("/log", { method: "POST", body: "x" }); fetch("/log", { method: "POST", body: "y" }); fetch("/hop"); window.open("/pop");</script>`, {
           headers: { "content-type": "text/html" },
         }),
       (req) => {
         const { pathname } = new URL(req.url);
         got.push(`${req.method} ${pathname}`);
         if (pathname === "/hop") return Response.redirect(`${mini.url.origin}/track`, 302);
+        if (pathname === "/pop") return new Response(`<!doctype html><script>fetch("/hop-pop");</script>`, { headers: { "content-type": "text/html" } });
+        if (pathname === "/hop-pop") return Response.redirect(`${mini.url.origin}/track-pop`, 302);
         if (pathname === "/api/old-orders/7") return Response.redirect(`${mini.url.origin}/api/orders/7`, 302);
         if (pathname === "/api/orders/7") return Response.json({ id: "7", total: 5 });
         return new Response(null, { status: 204 });
       },
     );
     const notes: string[] = [];
-    const a = app({ origin: mini.url.origin, transport: "browser", never: [{ method: "POST", path: "/log", why: "planted" }, { path: "/track", why: "planted" }] });
+    const a = app({ origin: mini.url.origin, transport: "browser", never: [{ method: "POST", path: "/log", why: "planted" }, { path: "/track*", why: "planted" }] });
     a.deps = { ...a.deps, note: (m) => notes.push(m) };
     expect(await run(["old", "show"], a)).toEqual({ output: { id: "7", total: 5 }, code: 0 });
     expect(got.filter((r) => r.startsWith("GET /api/"))).toEqual(["GET /api/old-orders/7", "GET /api/orders/7"]); // each once: Chrome followed no hop itself
     expect(got).toContain("GET /hop");
-    expect(got.filter((r) => r === "POST /log" || r === "GET /track")).toEqual([]);
+    expect(got.filter((r) => r.includes("pop"))).toEqual([]);
+    expect(got.filter((r) => r === "POST /log" || r.startsWith("GET /track"))).toEqual([]);
     const refused = notes.filter((m) => m.includes("site.never"));
     expect(refused.filter((m) => m.includes(`POST ${mini.url.host}/log`))).toHaveLength(1);
     expect(refused.filter((m) => m.includes(`GET ${mini.url.host}/track`))).toHaveLength(1);

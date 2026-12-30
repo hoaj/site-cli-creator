@@ -71,7 +71,7 @@ export function browserTransport(site: Site, options: { env: Env; note(message: 
    * Each guarded tab's manual redirects as Chrome's network reported them, by URL. Under site.never's route Playwright
    * sends no response event for a manual redirect, so its Location comes from here (#276).
    */
-  const redirects = new WeakMap<Page, Map<string, Hop>>();
+  const redirects = new WeakMap<Page, Hops>();
 
   async function close(): Promise<void> {
     const c = context;
@@ -84,8 +84,15 @@ export function browserTransport(site: Site, options: { env: Env; note(message: 
   async function open(at: string, cookieHeader: string | undefined): Promise<Page> {
     const headless = runsHeadless(site, env);
     if (at === origin) {
-      context = await launchInMemory(site, headless, env, undefined, { blockServiceWorkers: true });
-      if (guarded) await routeRefusals(context, refuse);
+      const launched = (context = await launchInMemory(site, headless, env, undefined, { blockServiceWorkers: true }));
+      if (guarded) {
+        await routeRefusals(launched, refuse);
+        // No popups: a tab sends requests and needs none, and a popup's redirect hops would go unchecked until a guard
+        // reached it, after its first requests (review).
+        await launched.addInitScript(() => {
+          window.open = () => null;
+        });
+      }
     } else await tab(origin, undefined);
     const browser = context!;
     await setCookies(browser, at, cookieHeader);
@@ -156,7 +163,7 @@ export function browserTransport(site: Site, options: { env: Env; note(message: 
       // Chrome's view of every response: the page cannot read Set-Cookie or a manual redirect's Location.
       const seen = new Map<string, PlaywrightResponse>();
       const hops = redirects.get(page);
-      hops?.delete(url);
+      const since = hops?.count() ?? 0;
       const onResponse = (r: PlaywrightResponse) => {
         if (r.request().resourceType() === "fetch") seen.set(r.url(), r);
       };
@@ -181,7 +188,7 @@ export function browserTransport(site: Site, options: { env: Env; note(message: 
           { url, method, headers, body, redirect, timeout: REQUEST_TIMEOUT_MS },
         );
         const finalUrl = "redirect" in answer ? url : "url" in answer ? answer.url : undefined;
-        if (finalUrl && !seen.has(finalUrl) && !("redirect" in answer && hops?.has(url))) {
+        if (finalUrl && !seen.has(finalUrl) && !(hops && "redirect" in answer)) {
           await page.waitForEvent("response", { predicate: (r) => r.url() === finalUrl, timeout: EVENT_MS }).then(onResponse, () => {});
         }
       } catch {
@@ -201,7 +208,7 @@ export function browserTransport(site: Site, options: { env: Env; note(message: 
       if ("error" in answer) throw transportError(answer.error);
       if ("redirect" in answer) {
         const r = seen.get(url);
-        const hop = r ? { status: r.status(), location: r.headers().location } : hops?.get(url);
+        const hop = r ? { status: r.status(), location: r.headers().location } : await hops?.after(url, since, EVENT_MS);
         if (!hop?.location) throw transportError("redirect");
         return new Response(null, { status: hop.status, headers: { location: hop.location } });
       }
@@ -236,18 +243,47 @@ export function browserTransport(site: Site, options: { env: Env; note(message: 
 }
 
 type Hop = { status: number; location: string | undefined };
+/**
+ * A tab's manual redirects: `count()` of those seen so far, and `after(url, since, ms)` the latest redirect of `url` seen
+ * after `count()` was `since`, waiting up to `ms` for it, since Chrome's event may come after the page's answer.
+ */
+type Hops = { count(): number; after(url: string, since: number, ms: number): Promise<Hop | undefined> };
 
-/** The manual redirects `page`'s fetches get, by URL, read from Chrome's network events (a request sent on to the Location). */
-async function chromeRedirects(context: BrowserContext, page: Page): Promise<Map<string, Hop>> {
-  const hops = new Map<string, Hop>();
+/** The manual redirects `page`'s fetches get, read from Chrome's network events (a request sent on to the Location). */
+async function chromeRedirects(context: BrowserContext, page: Page): Promise<Hops> {
+  const hops = new Map<string, Hop & { n: number }>();
+  const waiting = new Set<() => void>();
+  let n = 0;
   const cdp = await context.newCDPSession(page);
   cdp.on("Network.requestWillBeSent", ({ type, redirectResponse: r }) => {
     if (!r || type !== "Fetch") return;
     const location = Object.entries(r.headers).find(([k]) => k.toLowerCase() === "location")?.[1];
-    hops.set(r.url, { status: r.status, location });
+    hops.set(r.url, { status: r.status, location, n: ++n });
+    for (const wake of waiting) wake();
   });
   await cdp.send("Network.enable");
-  return hops;
+  const fresh = (url: string, since: number) => {
+    const hop = hops.get(url);
+    return hop && hop.n > since ? { status: hop.status, location: hop.location } : undefined;
+  };
+  return {
+    count: () => n,
+    after: (url, since, ms) =>
+      new Promise((resolve) => {
+        const done = (hop: Hop | undefined) => {
+          waiting.delete(check);
+          clearTimeout(timer);
+          resolve(hop);
+        };
+        const check = () => {
+          const hop = fresh(url, since);
+          if (hop) done(hop);
+        };
+        const timer = setTimeout(() => done(undefined), ms);
+        waiting.add(check);
+        check();
+      }),
+  };
 }
 
 /** A body the page can send: text, or a form (URLSearchParams, typed as fetch would). */
