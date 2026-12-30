@@ -651,6 +651,38 @@ describe.skipIf(!realStarterReady)("against the real Starter code", () => {
     expect(own.out.error.message).toContain("this plugin");
   }, 60_000);
 
+  /** A CLI skill in a plugin of its own, ready to change and then move with add-skill --from. */
+  const movable = (name: string) => {
+    const env = { STARTER_DIR: REAL_STARTER };
+    const old = join(work, `${name}-from`);
+    const to = join(work, `${name}-to`);
+    expect(run(NEW, ["--dir", old, "--plugin", "oldshop", "--repo", "acme/oldshop-plugin", "--description", "Old shop", "--maintainer", "octo", "--skip-checks", "--no-labels"], env).code).toBe(0);
+    expect(run(ADD_SKILL, ["--dir", old, "--skill", "shop", "--origin", "https://www.shop.example", "--auth", "login", "--daily-check", "on"], env).code).toBe(0);
+    expect(run(NEW, newArgs(to, ["--no-labels"]), env).code).toBe(0);
+    const src = join(old, "skills/shop");
+    const move = () => {
+      const r = run(ADD_SKILL, ["--dir", to, "--skill", "shop", "--from", src, "--daily-check", "off"], env);
+      expect(r.code, JSON.stringify(r.out)).toBe(0);
+      return (r.out.warnings ?? []) as string[];
+    };
+    return { src, move };
+  };
+
+  test("--from warns of every file under cli/ that it replaced or dropped, not of build output (#282)", () => {
+    const { src, move } = movable("move-files");
+    write(join(src, "cli/src/types.ts"), "// the site's own types\n");
+    const transport = join(src, "cli/src/runtime/transport.ts");
+    writeFileSync(transport, `${readFileSync(transport, "utf8")}// a local fix\n`);
+    for (const rel of ["cli/node_modules/dep/index.js", "cli/dist/main.js", "cli/bun.lock", "cli/run.log"]) write(join(src, rel), "built\n");
+    const warnings = move();
+    expect(warnings.filter((w) => w.startsWith("not carried: "))).toEqual(["not carried: cli/src/types.ts: copy it by hand if the skill needs it"]);
+    const differ = warnings.filter((w) => w.includes("differ from this generator's Starter code"));
+    expect(differ.length).toBe(1);
+    expect(differ[0]).toContain("cli/src/runtime/transport.ts");
+    // site.ts is carried, and package.json differs only in the plugin's name.
+    for (const rel of ["cli/src/site.ts", "cli/package.json"]) expect(differ[0]).not.toContain(rel);
+  }, 60_000);
+
   test("the generated skill's runtime tests pass once the placeholders are filled", () => {
     const cli = join(work, "real", "skills", "shop", "cli");
     symlinkSync(join(SKILL_ROOT, "..", "..", "node_modules"), join(cli, "node_modules"));

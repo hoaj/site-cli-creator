@@ -40,6 +40,33 @@ function filesUnder(dir: string): string[] {
     .sort();
 }
 
+/** What installing, building and running leave under cli/: not the old skill's to carry. */
+const BUILD_OUTPUT = /^(dist|bin)\/|(^|\/)(bun\.lock|\.DS_Store|[^/]*\.log)$/;
+
+/** A file's content as far as a move compares it: package.json without the name and version add-skill sets. */
+function compared(path: string): string {
+  if (basename(path) !== "package.json") return readText(path);
+  return JSON.stringify({ ...readJson<object>(path), name: undefined, version: undefined });
+}
+
+/** The old skill's files under cli/ that the move replaced with this generator's Starter code, or dropped. */
+function uncarried(moved: MovedSkill, skillDir: string): string[] {
+  // The site's folders are copied whole, and site.ts is carried over line by line.
+  const carried = (rel: string) => rel === "cli/src/site.ts" || SITE_DIRS.some((dir) => rel.startsWith(`${dir}/`));
+  const missing: string[] = [];
+  const differ: string[] = [];
+  for (const file of filesUnder(join(moved.dir, "cli")).filter((f) => !BUILD_OUTPUT.test(f))) {
+    const rel = `cli/${file}`;
+    if (!existsSync(join(skillDir, rel))) missing.push(`not carried: ${rel}: copy it by hand if the skill needs it`);
+    else if (!carried(rel) && compared(join(moved.dir, rel)) !== compared(join(skillDir, rel))) differ.push(rel);
+  }
+  if (!differ.length) return missing;
+  return [
+    ...missing,
+    `these files of the moved skill differ from this generator's Starter code, which may be only the Starter version or may be a local fix: compare them with git diff --no-index ${moved.dir}/<file> ${skillDir}/<file>: ${differ.join(", ")}`,
+  ];
+}
+
 /** What add-skill needs of the CLI skill at `from`, refusing everything it cannot move before anything is written. */
 export function readMovedSkill(from: string, targetPluginDir: string, skill: string): MovedSkill {
   requireDir(from, "--from");
@@ -90,11 +117,7 @@ export function carrySkill(moved: MovedSkill, skillDir: string, target: { plugin
     if (found.length) warnings.push(`skills/${moved.skill}/${rel} still names the old plugin (${found.join(", ")}): change it to this plugin's (${target.repo}, ${target.plugin}-feedback) or remove it`);
   }
 
-  const starterTests = new Set(filesUnder(join(skillDir, "cli/tests")));
-  const tests = filesUnder(join(moved.dir, "cli/tests"))
-    .filter((f) => !starterTests.has(f))
-    .map((f) => `cli/tests/${f}`);
-  if (tests.length) warnings.push(`the moved skill's cli/tests has files this Starter code lacks, not copied: ${tests.join(", ")}. Copy the skill's own tests by hand`);
+  warnings.push(...uncarried(moved, skillDir));
 
   const dependencies = (dir: string): string[] => {
     const path = join(dir, "cli/package.json");
