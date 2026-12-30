@@ -361,6 +361,31 @@ describe("add-skill.ts", () => {
     expect(run(ADD_SKILL, ["--dir", plugin, "--skill", "x", "--origin", "not a url", "--auth", "none", "--daily-check", "on"]).out.error.message).toContain("--origin");
     expect(run(ADD_SKILL, ["--dir", join(work, "nowhere"), "--skill", "x", "--origin", "https://a.example", "--auth", "none", "--daily-check", "on"]).code).toBe(1);
   }, 30_000);
+
+  test("add-skill waits for another run's lock on the plugin's shared files, and names a lock that stays (#257)", async () => {
+    const dir = join(work, "locked");
+    expect(run(NEW, newArgs(dir, ["--no-labels"])).code).toBe(0);
+    const lock = join(dir, ".site-cli-creator.lock");
+    writeFileSync(lock, "");
+    const args = (skill: string) => ["--dir", dir, "--skill", skill, "--origin", "https://www.shop.example", "--auth", "none", "--daily-check", "on"];
+    const proc = Bun.spawn([process.execPath, ADD_SKILL, ...args("shop-a")], { env: { ...process.env, STARTER_DIR: fakeStarter }, stdout: "pipe", stderr: "pipe" });
+    await Bun.sleep(1500);
+    expect(readJson(join(dir, ".claude-plugin/plugin.json")).skills).not.toContain("./skills/shop-a");
+    expect(readJson(join(dir, "generated.json")).skills?.["shop-a"]).toBeUndefined();
+    rmSync(lock);
+    expect(await proc.exited).toBe(0);
+    expect(readJson(join(dir, ".claude-plugin/plugin.json")).skills).toContain("./skills/shop-a");
+    expect(readJson(join(dir, "generated.json")).skills["shop-a"]).toBe(generatorVersion());
+
+    // A lock nobody releases: the run fails and names it, and never removes another run's lock.
+    writeFileSync(lock, "");
+    const stuck = run(ADD_SKILL, args("shop-b"));
+    expect(stuck.code).toBe(1);
+    expect(stuck.out.error.message).toContain(lock);
+    expect(existsSync(lock)).toBe(true);
+    expect(readJson(join(dir, ".claude-plugin/plugin.json")).skills).not.toContain("./skills/shop-b");
+    rmSync(lock);
+  }, 30_000);
 });
 
 const realStarterReady = ["plugin/package.json", "feedback/SKILL.md", "deploy/SKILL.md", "skill/SKILL.md", "skill/cli/src/site.ts", "skill/cli/src/main.ts"].every(
@@ -494,6 +519,26 @@ describe.skipIf(!realStarterReady)("against the real Starter code", () => {
     // Cutting a block leaves valid TypeScript in either auth.
     for (const site of [none, login]) new Bun.Transpiler({ loader: "ts" }).transformSync(site);
   });
+
+  test("parallel add-skill runs on one plugin keep every skill in the manifests, generated.json and drift-check.yml (#257)", async () => {
+    const dir = join(work, "parallel");
+    expect(run(NEW, newArgs(dir, ["--no-labels"]), { STARTER_DIR: REAL_STARTER }).code).toBe(0);
+    const skills = ["p1", "p2", "p3", "p4", "p5", "p6"];
+    const procs = skills.map((skill) =>
+      Bun.spawn([process.execPath, ADD_SKILL, "--dir", dir, "--skill", skill, "--origin", "https://www.shop.example", "--auth", "login", "--daily-check", "on"], {
+        env: { ...process.env, STARTER_DIR: REAL_STARTER },
+        stdout: "pipe",
+        stderr: "pipe",
+      }),
+    );
+    expect(await Promise.all(procs.map((p) => p.exited))).toEqual(skills.map(() => 0));
+    for (const m of [".claude-plugin/plugin.json", ".cursor-plugin/plugin.json", ".github/plugin/plugin.json"]) {
+      expect(readJson(join(dir, m)).skills, m).toEqual(expect.arrayContaining(skills.map((s) => `./skills/${s}`)));
+    }
+    expect(Object.keys(readJson(join(dir, "generated.json")).skills)).toEqual(expect.arrayContaining(skills));
+    const names = skills.flatMap((s) => [`ACCOUNT_SHOP_${s.toUpperCase()}`, `SESSION_SHOP_${s.toUpperCase()}`]).sort();
+    expect(sessionLines(readFileSync(join(dir, ".github/workflows/drift-check.yml"), "utf8"))).toEqual(names.map((n) => `${n}: \${{ secrets.${n} }}`));
+  }, 60_000);
 
   test("the generated skill's runtime tests pass once the placeholders are filled", () => {
     const cli = join(work, "real", "skills", "shop", "cli");

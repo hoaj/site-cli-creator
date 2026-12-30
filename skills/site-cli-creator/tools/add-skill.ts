@@ -9,7 +9,7 @@ import { parseFlags, requireKebab } from "./lib/args";
 import { addSkillToManifests, readJson, writeJson } from "./lib/manifests";
 import { fail, runTool } from "./lib/output";
 import { generatorVersion, starterDir, toolCommand } from "./lib/paths";
-import { generatedPath, pluginTokens, readGenerated, readManifest, recordedLayout } from "./lib/plugin-files";
+import { generatedPath, pluginTokens, readGenerated, readManifest, recordedLayout, withPluginLock } from "./lib/plugin-files";
 import { copySkillStarter, sessionEnv, unwiredSessions, wireSessions } from "./lib/render";
 import { parseOrigin, repoFromManifest, requireDir } from "./lib/scaffold";
 import { assertNoTokens, type Tokens } from "./lib/template";
@@ -68,16 +68,18 @@ await runTool(async () => {
   if (!/^\s*dailyCheck: true,$/m.test(siteSource)) fail("starter/skill's site.ts has no `dailyCheck: true,` line");
   writeFileSync(sitePath, siteSource.replace(/^(\s*dailyCheck: )true,$/m, `$1${dailyCheck === "on"},`));
   assertNoTokens(skillDir);
-  const manifests = addSkillToManifests(pluginDir, skill);
-  // The Starter version this skill was copied from: upgrade merges from it (SPEC §5).
-  if (generated?.generatedWith !== undefined) {
-    const genPath = generatedPath(pluginDir);
-    const current = readJson<Record<string, unknown>>(genPath);
-    const skills = current.skills && typeof current.skills === "object" ? (current.skills as Record<string, unknown>) : {};
-    writeJson(genPath, { ...current, skills: { ...skills, [skill]: generatorVersion() } });
-  }
-
-  const wired = values.auth !== "login" || layout !== "standalone" || wireSessions(pluginDir, sessionEnv(plugin, skill));
+  const { manifests, wired } = withPluginLock(pluginDir, () => {
+    const manifests = addSkillToManifests(pluginDir, skill);
+    // The Starter version this skill was copied from: upgrade merges from it (SPEC §5).
+    if (generated?.generatedWith !== undefined) {
+      const genPath = generatedPath(pluginDir);
+      const current = readJson<Record<string, unknown>>(genPath);
+      const skills = current.skills && typeof current.skills === "object" ? (current.skills as Record<string, unknown>) : {};
+      writeJson(genPath, { ...current, skills: { ...skills, [skill]: generatorVersion() } });
+    }
+    const wired = values.auth !== "login" || layout !== "standalone" || wireSessions(pluginDir, sessionEnv(plugin, skill));
+    return { manifests, wired };
+  });
 
   return {
     skillDir,
