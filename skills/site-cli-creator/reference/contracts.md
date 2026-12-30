@@ -109,7 +109,7 @@ A variable whose type is no built-in scalar (`Int`, `Float`, `String`, `Boolean`
 1. **The frontend's JavaScript.** Its query documents and the code that builds their variables hold an enum's values as string literals and an input type's field names, near the type's name or the `operationName`: search the page's scripts for them (DevTools, Sources). Don't count on introspection (`__schema`, `__type`): production servers usually turn it off.
 2. **A probe, only when the JavaScript has nothing.** Only through a read Operation, by running the command you are writing: one guessed value or field per run, a handful of runs at most. A value or field the server refuses ends in Drift (exit 3, `input-rejected` or `graphql`); one it takes answers as usual. Never probe through a write.
 
-Keep the variable `z.string()` in the Contract (an input object's fields as drafted), and keep the values in a constant list in `cli/src/lib/`, as for [a list the frontend hardcodes](#an-operation-the-frontend-never-sends): the command refuses a value outside it with `inputFailure` (exit 2), and the flag's `.describe()` says the list is copied from the site and may fall behind.
+Keep the variable in the Contract as drafted (an enum's value is a string), and keep the allowed values in a constant list in `cli/src/lib/`, as for [a list the frontend hardcodes](#an-operation-the-frontend-never-sends): the command refuses a value outside it with `inputFailure` (exit 2), and the flag's `.describe()` says the list is copied from the site and may fall behind.
 
 ### An Operation the frontend never sends
 
