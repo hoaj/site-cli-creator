@@ -8,6 +8,8 @@ import { camelCase, IDENT, propertyKey, zodSource } from "./zod-source";
 const REST_NAME = /^(GET|HEAD|POST|PUT|PATCH|DELETE)\s+(\/\S*)$/;
 /** Path segments that never name the resource: `/api/v2/…`. */
 const NOISE_SEGMENT = /^(?:api|rest|v\d+|public|internal|external|gw|bff)$/i;
+/** A path segment or word in capitals (`SEARCH_KEY`, `ITEMS`): two or more capital letters, with only digits, `_` or `-` beside them. */
+const CAPITALS = /^(?=(?:[^A-Z]*[A-Z]){2})[A-Z0-9_-]+$/;
 
 function capitalise(word: string): string {
   return word ? word[0]!.toUpperCase() + word.slice(1) : word;
@@ -27,6 +29,8 @@ function singular(noun: string): string {
  * `POST /api/notes` → `createNote`, `PATCH /api/notes/:id` → `updateNote`. The Contract's
  * `name` stays `METHOD /path`; only the file is named this way.
  * With `effect` read (a call --allow-read let through), any method gets a read's verb: `POST /api/search` → `getSearch`.
+ * A segment in capitals is skipped when another comes before it (`GET /api/search/SEARCH_KEY` → `getSearch`), and a
+ * word in capitals is lower-cased (`GET /api/ITEMS` → `listItems`).
  */
 export function operationFileName(name: string, effect?: Effect): string {
   if (IDENT.test(name)) return name;
@@ -36,7 +40,12 @@ export function operationFileName(name: string, effect?: Effect): string {
     const segments = rest[2]!.split("/").filter(Boolean);
     const byId = segments.at(-1)?.startsWith(":") ?? false;
     const nouns = segments.filter((s) => !s.startsWith(":") && !NOISE_SEGMENT.test(s));
-    const noun = (nouns.at(-1) ?? "root").split(/[^A-Za-z0-9]+/).filter(Boolean).map((w, i) => (i === 0 ? w : capitalise(w))).join("");
+    // A segment in capitals may be one value of a set (#289): name the file after the resource before it.
+    const named = nouns.filter((s) => !CAPITALS.test(s));
+    const noun = ((named.length ? named : nouns).at(-1) ?? "root")
+      .split(/[^A-Za-z0-9]+/).filter(Boolean)
+      .map((w) => (CAPITALS.test(w) ? w.toLowerCase() : w))
+      .map((w, i) => (i === 0 ? w : capitalise(w))).join("");
     const plural = /[^s]s$/i.test(noun) || /ies$/i.test(noun);
     const reads = method === "GET" || method === "HEAD" || effect === "read";
     const verb =
@@ -258,6 +267,13 @@ function noteLines(op: OperationShape): string[] {
     lines.push("  // Next.js: the segment after /_next/data/ is the build id, which changes with every deploy, so never hardcode");
     lines.push("  // it. Prefer the page's own __NEXT_DATA__ (an HTML Operation), or take buildId from it through needs; see");
     lines.push("  // reference/add-task.md, Next.js sites.");
+  }
+  if (op.kind === "rest") {
+    const capitals = [...new Set(op.path.split("/").filter((s) => CAPITALS.test(s) && !NOISE_SEGMENT.test(s)))];
+    if (capitals.length) {
+      lines.push(`  // ${capitals.join(", ")} in the path looks like one value of a set (a search key, a type), and a Capture sees only one.`);
+      lines.push("  // If the Task needs the others, make it a :variable with a needs constant (reference/add-task.md, 5. Generate).");
+    }
   }
   if (op.navigation) {
     lines.push("  // A page load (a document request), not an API call: an HTML Operation only when the page itself carries");

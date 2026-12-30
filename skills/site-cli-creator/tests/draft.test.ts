@@ -258,6 +258,16 @@ describe("draftOperation", () => {
     expect((await importDraft("getPlanAllowed.ts", source)).effect).toBe("read");
   });
 
+  test("a path segment in capitals drafts a comment that it may be one value of a set (#289)", () => {
+    const [search] = capture([{ req: { url: `${ORIGIN}/api/search/LISTING_KIND_A` }, body: { total: 1, items: [] } }]) as [OperationShape];
+    expect(search.path).toBe("/api/search/LISTING_KIND_A");
+    const { source } = draftOperation(search);
+    expect(source).toContain("  // LISTING_KIND_A in the path looks like one value of a set (a search key, a type), and a Capture sees only one.");
+    expect(source).toContain("make it a :variable with a needs constant (reference/add-task.md, 5. Generate)");
+    expect(draftOperation(restOp).source).not.toContain("one value of a set");
+    expect(readFileSync(join(SKILL_ROOT, "reference", "add-task.md"), "utf8")).toContain("**A path segment that varies with the Task's input:**");
+  });
+
   // A server-rendered page (#102): no </li>, inline JSON, a link and a date per item, a data id.
   const EVENTS = `<!doctype html><html><head><script type="application/ld+json">{"name":"n","startDate":"2026-01-01"}</script></head><body>
 <main class="content"><ul><li class="event" data-id="e1"><h2 class="title">Koncert</h2><a href="/e/1">mere</a><time datetime="2026-12-01">1. dec</time>
@@ -637,6 +647,9 @@ describe("draftOperation", () => {
       ["DELETE /api/subscriptions/:id", "deleteSubscription"],
       ["GET /api/categories", "listCategories"],
       ["GET /", "getRoot"],
+      ["GET /api/search/LISTING_KIND_A", "getSearch"],
+      ["GET /api/ITEMS", "listItems"],
+      ["GET /api/LISTING_KIND_A", "getListingKindA"],
     ]) {
       expect(operationFileName(name!), name).toBe(file!);
     }
