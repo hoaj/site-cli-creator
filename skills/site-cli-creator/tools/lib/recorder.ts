@@ -13,7 +13,7 @@ import { graphqlFromBody, graphqlFromSearch, isGraphqlPath, type GraphqlCall } f
 import { embeddedHtml, looksLikeHtml, outlineHasData } from "./html-outline";
 import { LinkedSlugs, PageData } from "./linked-slugs";
 import { mergeOperation, type Effect, type OperationShape, type SocketEntry } from "./operation-shape";
-import { claimsShape, collectStrings, isNextData, mapSegments, mediaType, parseJson, queryShape, redactPath, safeDecode, shapeOf, type Shape } from "./shape";
+import { claimsShape, collectStrings, isIdLike, isNextData, mapSegments, mediaType, parseJson, queryShape, redactPath, safeDecode, shapeOf, type Shape } from "./shape";
 import { isLoginHostName, isSignInForm, isSignInProviderHost, isSignInRequest, isSignInStep, namesChange } from "./sign-in-steps";
 
 /** Header values kept verbatim: they describe the protocol, never the user. */
@@ -193,6 +193,8 @@ export class CaptureRecorder {
   private readonly valueWords = new Set<string>();
   /** Other headers' values and their parts (a cookie's, a token's), held only to redact a client header that repeats one. */
   private readonly headerValues = new Set<string>();
+  /** Strings the site answered with (response bodies): the user's data lives there. */
+  private readonly receivedValues = new Set<string>();
   private readonly linked = new LinkedSlugs();
   private readonly pageData: PageData;
   /** The calls of the write that went through with --write. */
@@ -552,6 +554,7 @@ export class CaptureRecorder {
       if (parsed.ok) {
         collectStrings(parsed.value, (s) => {
           this.remember(s);
+          this.receivedValues.add(s.trim());
           if (looksLikeHtml(s)) this.addLinks(s, planned.url);
         });
         if (Array.isArray(parsed.value) && planned.calls.some((c) => c.responseIndex !== undefined)) splitBodies = parsed.value;
@@ -649,6 +652,16 @@ export class CaptureRecorder {
   }
 
   /** Whether the Capture sent or received `text` as a value (a body's string, a query or form value, variables, another header's value or a cookie). */
+  /**
+   * Whether a client-identification header's value is a value rather than the app's name: one the site answered with,
+   * or another header or a cookie carried, or one a request sent that looks like an id. An app name a request also sent
+   * (an OAuth client_id) stays (#250).
+   */
+  private isClientValue(text: string): boolean {
+    const v = text.trim();
+    return this.receivedValues.has(v) || this.headerValues.has(v) || (this.values.has(v) && isIdLike(v));
+  }
+
   private isValue(text: string): boolean {
     return this.values.has(text.trim()) || this.headerValues.has(text.trim());
   }
@@ -733,8 +746,8 @@ export class CaptureRecorder {
       let k = key;
       let s = shape;
       if (shape.pages) s = { ...s, pages: [...new Set(shape.pages.map((p) => this.redactValues(p, true)))] };
-      // A client-identification header whose value the Capture also saw in a body, a query, variables, another header or a cookie is a value, not the app's name.
-      const seen = Object.entries(s.request.headers).filter(([name, value]) => value !== null && isClientHeader(name) && this.isValue(value));
+      // A client-identification header whose value is a value, not the app's name (isClientValue), is redacted.
+      const seen = Object.entries(s.request.headers).filter(([name, value]) => value !== null && isClientHeader(name) && this.isClientValue(value));
       if (seen.length) s = { ...s, request: { ...s.request, headers: { ...s.request.headers, ...Object.fromEntries(seen.map(([name]) => [name, null])) } } };
       if (shape.kind === "rest") {
         const path = this.restPath(shape);

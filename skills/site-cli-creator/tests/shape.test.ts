@@ -1520,6 +1520,18 @@ describe("persisted queries and client headers, cold read 1 (#249, #250)", () =>
     assertNoSecrets(JSON.stringify(op));
   });
 
+  test("(d) an app name a request also sent (an OAuth client_id) stays in a client-identification header; a word the site answered with does not", () => {
+    const r = new CaptureRecorder({ origin });
+    // The sign-in sends the app's OAuth client_id, which is the same word as the GraphQL client name.
+    const login = req({ url: `${origin}/oauth/token`, method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, postData: Buffer.from("grant_type=password&client_id=shop-web") });
+    r.record(r.plan(login)!, { response: { status: 200, headers: { "content-type": "application/json" }, body: json({ nickname: "plantedword" }) } });
+    const headers = { "content-type": "application/json", "apollographql-client-name": "shop-web", "x-shop-client": "plantedword" };
+    const info = req({ url: `${origin}/api/me`, headers });
+    r.record(r.plan(info)!, { headers, response: { status: 200, headers: { "content-type": "application/json" }, body: json({ ok: true }) } });
+    const op = r.operations().find((o) => o.operation.includes("/api/me"))!;
+    expect(op.request.headers).toMatchObject({ "apollographql-client-name": "shop-web", "x-shop-client": null });
+  });
+
   test("(e) the persisted-query hint says a page may send more of them once these answer", () => {
     expect(persistedHint(["getAccount"], "")).toContain("a page may send more persisted queries once these answer");
   });
