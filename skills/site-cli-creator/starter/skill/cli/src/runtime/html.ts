@@ -1,8 +1,8 @@
 // HTML Operations (SPEC §6): a page, an HTML fragment, or HTML inside a JSON answer, whose values the
 // Contract picks with CSS selectors (`html.fields`). The picked object is then parsed by `response`
 // like any JSON body, so a changed layout shows up as Drift: a list's container that is gone
-// (`no_match`), inline JSON, or a variable's JSON literal, that no longer parses (`invalid_json`), or,
-// through Zod, a field that is now missing or empty.
+// (`no_match`), inline JSON, or a variable's JSON literal or JSON.parse payload, that no longer parses
+// (`invalid_json`), or, through Zod, a field that is now missing or empty.
 import { selectAll, selectOne } from "css-select";
 import type { AnyNode, Document, Element } from "domhandler";
 import * as DomUtils from "domutils";
@@ -20,9 +20,11 @@ import { ContractError } from "./envelope";
  * - `{ css, lines: true }`: the first match's text split at `<br>` and block boundaries (a newline in the
  *   text, even in `<pre>`, is a space), each line collapsed and trimmed, empty lines left out, as a list;
  *   null when nothing matches (as for text), `[]` when the element is there with no lines;
- * - `{ css, jsVar }`: the JSON literal (`[…]` or `{…}`) that the first matching script assigns to that variable
- *   (`var|let|const <name> =`, `window.<name> =`), parsed, for data a CMS plugin writes into a script among other
- *   code (`let events = [{…}]`); null when no matching script assigns it one (`jsAssignments`);
+ * - `{ css, jsVar }`: the value the first matching script assigns to that variable (`var|let|const <name> =`,
+ *   `window.<name> =`), parsed: a JSON literal (`[…]`/`{…}`), a `JSON.parse('…')` payload, or a single JSON value
+ *   (number, string, true, false, null), for data a CMS plugin writes into a script among other code
+ *   (`let events = [{…}]`); a literal or payload in any matching script wins over a single value; null when none
+ *   (`jsAssignments`);
  * - `{ each, in?, empty?, fields }`: a list, one object per element matching `each`, its `fields` picked inside
  *   that element. `in` names the list's container, which must be on the page even when the list is
  *   empty: without it a changed layout would read as an empty list instead of Drift. `empty` names what the
@@ -351,28 +353,48 @@ function escapeControlsInStrings(text: string): string {
 
 const JS_NAME = /^[A-Za-z_$][\w$]*$/;
 
-/** The JSON literal the first script matching `css` assigns to `name` (`jsAssignments`), or null when none does. */
+/**
+ * The value the first script matching `css` assigns to `name` (`jsAssignments`), or null when none does: a literal or
+ * payload in any of them wins over a single value (a `var state = null;` placeholder before the data).
+ */
 function assigned(scope: Doc | Element, css: string, name: string, path: string): unknown {
   if (!JS_NAME.test(name)) throw new ContractError(`html.fields: jsVar ${JSON.stringify(name)} is not a JavaScript variable name`);
+  let single: { value: unknown } | undefined;
   for (const el of all(scope, css)) {
     const text = DomUtils.textContent(el);
     if (!text.includes(name)) continue; // no assignment to name: most of a page's scripts
-    const hit = jsAssignments(text).find((a) => a.name === name);
+    const hit = assignmentOf(text, name);
     if (!hit) continue;
     if (!hit.json) throw new Mismatch(path, "invalid_json");
-    return hit.value;
+    if (!hit.scalar) return hit.value;
+    single ??= { value: hit.value };
   }
-  return null;
+  return single ? single.value : null;
 }
 
-export type JsAssignment = { name: string; json: true; value: unknown } | { name: string; json: false };
+/** What one script assigns to `name`: its first literal or payload, else its first single value. */
+function assignmentOf(script: string, name: string): JsAssignment | undefined {
+  const hits = jsAssignments(script).filter((a) => a.name === name);
+  return hits.find((a) => !(a.json && a.scalar)) ?? hits[0];
+}
+
+export type JsAssignment = { name: string; json: true; value: unknown; scalar?: true } | { name: string; json: false };
+
+/** What may follow a single value or a `JSON.parse(…)` call: the statement ends here, so it is the whole value. */
+const END = String.raw`(?=[ \t]*(?:[;,\n\r}]|$))`;
+const JSON_PARSE = /JSON\s*\.\s*parse\s*\(\s*/y;
+const PAYLOAD_END = new RegExp(String.raw`\s*\)` + END, "y");
+const SCALAR = new RegExp(String.raw`(?:-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null|"(?:[^"\\\n\r]|\\.)*")` + END, "y");
 
 /**
- * Each `[…]` or `{…}` literal a script assigns with `var|let|const <name> =` or `window.<name> =`, in order, and
- * whether it is JSON (then its value). Comments and strings are skipped, between assignments and inside a literal,
- * so a commented-out or quoted assignment is never read. Not a JavaScript parser: an assignment of anything else
- * (`= load()`), a bare or member one (`x =`, `obj.x =`) and a regex literal are not recognised. After a literal that
- * is not JSON the scan goes on right after its `=`, so a literal cut wrong hides no later assignment.
+ * What a script assigns with `var|let|const <name> =` or `window.<name> =`, in order, and whether it is JSON (then its
+ * value). Three forms are read: a `[…]` or `{…}` literal; a `JSON.parse(…)` of one `'` or `"` string, unescaped as
+ * JavaScript and parsed by strict `JSON.parse`, as the page parses it; and a single JSON value (number, string, true,
+ * false, null: `scalar`), recorded only when it is JSON. A payload or single value must end the statement (END).
+ * Comments and strings are skipped, between assignments and inside a literal, so a commented-out or quoted assignment
+ * is never read. Not a JavaScript parser: an assignment of anything else (`= load()`), a bare or member one (`x =`,
+ * `obj.x =`) and a regex literal are not recognised. After a literal that is not JSON the scan goes on right after its
+ * `=`, so a literal cut wrong hides no later assignment.
  */
 export function jsAssignments(script: string): JsAssignment[] {
   const out: JsAssignment[] = [];
@@ -393,6 +415,31 @@ export function jsAssignments(script: string): JsAssignment[] {
     const at = assignment.lastIndex;
     const name = (m[1] ?? m[2])!;
     if (script[at] !== "[" && script[at] !== "{") {
+      JSON_PARSE.lastIndex = at;
+      if (JSON_PARSE.test(script)) {
+        const q = JSON_PARSE.lastIndex;
+        const payload = parsePayload(script, q);
+        if (payload) {
+          const { text } = payload;
+          try {
+            if (text === undefined) throw new Error("not a JavaScript string");
+            out.push({ name, json: true, value: JSON.parse(text) });
+          } catch {
+            out.push({ name, json: false });
+          }
+        }
+        i = q; // the main loop's `skipped` steps over the string
+        continue;
+      }
+      SCALAR.lastIndex = at;
+      const single = SCALAR.exec(script);
+      if (single) {
+        try {
+          out.push({ name, json: true, value: JSON.parse(single[0]), scalar: true });
+        } catch {
+          // a string that is JavaScript but no JSON ("\x41"): not recorded
+        }
+      }
       i = at;
       continue;
     }
@@ -404,6 +451,53 @@ export function jsAssignments(script: string): JsAssignment[] {
       out.push({ name, json: false });
       i = at + 1;
     }
+  }
+  return out;
+}
+
+/**
+ * The argument of a `JSON.parse(` whose string opens at `q`, when it is one quoted string and the call ends the
+ * statement; undefined for anything else. `text` is undefined when the string does not unescape.
+ */
+function parsePayload(script: string, q: number): { text: string | undefined } | undefined {
+  const quote = script[q];
+  if (quote !== "'" && quote !== '"') return undefined;
+  let close = q + 1;
+  while (close < script.length && script[close] !== quote) close += script[close] === "\\" ? 2 : 1;
+  if (close >= script.length) return undefined;
+  PAYLOAD_END.lastIndex = close + 1;
+  return PAYLOAD_END.test(script) ? { text: unescapeJs(script.slice(q + 1, close)) } : undefined;
+}
+
+const ESCAPES: Record<string, string> = { n: "\n", r: "\r", t: "\t", b: "\b", f: "\f", v: "\v" };
+
+/** A quoted string's body as JavaScript reads it; undefined when JavaScript would refuse it (in strict mode). */
+function unescapeJs(body: string): string | undefined {
+  let out = "";
+  for (let i = 0; i < body.length; i++) {
+    const c = body[i]!;
+    if (c === "\n" || c === "\r") return undefined;
+    if (c !== "\\") {
+      out += c;
+      continue;
+    }
+    const e = body[++i];
+    if (e === undefined) return undefined;
+    if (Object.hasOwn(ESCAPES, e)) out += ESCAPES[e];
+    else if (e === "0") {
+      if (/\d/.test(body[i + 1] ?? "")) return undefined;
+      out += "\0";
+    } else if (e >= "1" && e <= "9") return undefined;
+    else if (e === "x" || e === "u") {
+      const hex = (e === "x" ? /^[0-9A-Fa-f]{2}/ : /^(?:[0-9A-Fa-f]{4}|\{[0-9A-Fa-f]{1,6}\})/).exec(body.slice(i + 1, i + 9))?.[0];
+      if (!hex) return undefined;
+      const code = parseInt(hex.replace(/[{}]/g, ""), 16);
+      if (code > 0x10ffff) return undefined;
+      out += String.fromCodePoint(code);
+      i += hex.length;
+    } else if (e === "\r") {
+      if (body[i + 1] === "\n") i++; // a line continuation adds nothing
+    } else if (e !== "\n" && e !== "\u2028" && e !== "\u2029") out += e;
   }
   return out;
 }

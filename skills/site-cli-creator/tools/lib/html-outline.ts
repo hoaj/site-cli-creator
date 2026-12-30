@@ -5,7 +5,7 @@
 // marked `many`, so a page of 500 events is one item's outline.
 import type { AnyNode, Element } from "domhandler";
 import * as DomUtils from "domutils";
-import { jsAssignments, parseHtml, parseInlineJson } from "../../starter/skill/cli/src/runtime/html";
+import { jsAssignments, parseHtml, parseInlineJson, type JsAssignment } from "../../starter/skill/cli/src/runtime/html";
 import { isIdLike, isValueLikeKey, mergeOptional, shapeOf, type Shape } from "./shape";
 
 export type HtmlNode = {
@@ -25,11 +25,12 @@ export type HtmlNode = {
   /** Inline JSON (`<script type="application/ld+json">`, `application/json`): its Shape. */
   json?: Shape;
   /**
-   * Each JSON literal an inline script assigns to a variable (`let events = […]`, `window.state = {…}`): the
-   * variable's name (site code) and the literal's Shape. A `{ css: "script", jsVar: "<name>" }` field reads it.
+   * What an inline script assigns to each variable (`let events = […]`, `window.state = {…}`): the variable's name
+   * (site code) and the Shape of its literal or `JSON.parse` payload, else of a single value for a name the page
+   * assigns neither. A `{ css: "script", jsVar: "<name>" }` field reads it.
    */
   jsVars?: Record<string, Shape>;
-  /** Names in jsVars that the page assigns a literal (`[…]` or `{…}`, JSON or not) to more than once (two scripts, or two functions of one script): a jsVar field reads the first script's first. */
+  /** Names in jsVars that the page assigns a literal or `JSON.parse` payload (JSON or not) to more than once (two scripts, or two functions of one script): a jsVar field reads the first script's first. A single value never counts. */
   jsVarsRepeated?: string[];
   children?: HtmlNode[];
 };
@@ -76,8 +77,17 @@ export function looksLikeHtml(text: string): boolean {
 /** The outline of `html`. */
 export function htmlOutline(html: string): HtmlOutline {
   const doc = parseHtml(html);
-  // How often the page assigns each variable a literal (JSON or not), before scripts collapse into one node.
+  // What each inline script assigns, and how often the page assigns each variable a literal or payload (JSON or not),
+  // read before the walk: a name's single values are left out wherever any script assigns it one, and scripts collapse
+  // into one node.
   const assigned = new Map<string, number>();
+  const assignments = new Map<Element, JsAssignment[]>();
+  for (const el of DomUtils.findAll((e) => e.name === "script", doc.children)) {
+    if (el.attribs.src !== undefined || (el.attribs.type ?? "").toLowerCase().includes("json")) continue;
+    const found = jsAssignments(DomUtils.textContent(el)).filter((a) => a.name !== "__proto__" && !isValueLikeKey(a.name));
+    assignments.set(el, found);
+    for (const a of found) if (!(a.json && a.scalar)) assigned.set(a.name, (assigned.get(a.name) ?? 0) + 1);
+  }
   let count = 0;
   let truncated = false;
   // Siblings collapse as they are walked, and `count` holds the nodes left after it, so a list of 500 items costs
@@ -106,7 +116,7 @@ export function htmlOutline(html: string): HtmlOutline {
       const name = el.name.toLowerCase();
       if (DROPPED.has(name)) continue;
       if (name === "script") {
-        const script = scriptNode(el, assigned);
+        const script = scriptNode(el, assigned, assignments);
         if (script) add(script);
         continue;
       }
@@ -194,22 +204,25 @@ function describe(el: Element): Omit<HtmlNode, "tag"> {
 }
 
 /**
- * A script's node: inline JSON's Shape, or the Shapes of the JSON literals an inline script assigns to variables
- * (`jsAssignments`); null for any other script. As at runtime, a name's first assignment in the script decides: one
- * that is no JSON leaves the name out, since a jsVar field could never read a later one there. Every assignment
- * counts in `assigned`, JSON or not, so an earlier script's marks the name repeated. A name with data in it, and
- * `__proto__` (which a drafted object key would turn into a prototype), are left out.
+ * A script's node: inline JSON's Shape, or the Shapes of what an inline script assigns to variables (`jsAssignments`);
+ * null for any other script. As at runtime, a name's first literal or `JSON.parse` payload in the script decides: one
+ * that is no JSON leaves the name out, since a jsVar field could never read a later one there. Its first single value
+ * counts only when the page assigns the name no literal or payload (`assigned`, JSON or not). A name with data in it,
+ * and `__proto__` (which a drafted object key would turn into a prototype), are left out.
  */
-function scriptNode(el: Element, assigned: Map<string, number>): HtmlNode | null {
+function scriptNode(el: Element, assigned: Map<string, number>, assignments: Map<Element, JsAssignment[]>): HtmlNode | null {
   const type = (el.attribs?.type ?? "").toLowerCase();
   if (!type.includes("json")) {
-    if (el.attribs?.src !== undefined) return null;
+    const found = assignments.get(el);
+    if (!found) return null;
     const first = new Map<string, Shape | null>();
-    for (const a of jsAssignments(DomUtils.textContent(el))) {
-      if (a.name === "__proto__" || isValueLikeKey(a.name)) continue;
-      assigned.set(a.name, (assigned.get(a.name) ?? 0) + 1);
-      if (!first.has(a.name)) first.set(a.name, a.json ? shapeOf(a.value) : null);
+    const single = new Map<string, Shape>();
+    for (const a of found) {
+      if (a.json && a.scalar) {
+        if (!single.has(a.name)) single.set(a.name, shapeOf(a.value));
+      } else if (!first.has(a.name)) first.set(a.name, a.json ? shapeOf(a.value) : null);
     }
+    for (const [name, shape] of single) if (!assigned.has(name)) first.set(name, shape);
     const jsVars = [...first].filter((e): e is [string, Shape] => e[1] !== null);
     return jsVars.length ? { tag: "script", ...describe(el), jsVars: Object.fromEntries(jsVars) } : null;
   }

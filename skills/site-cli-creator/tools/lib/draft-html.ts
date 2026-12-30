@@ -233,11 +233,18 @@ function holdsList(shape: Shape): boolean {
   }
 }
 
+/** Whether a Shape is one value (a number, a string, true, false or null), not a list or an object. */
+function isSingle(shape: Shape): boolean {
+  if (shape.type === "union") return shape.anyOf.every(isSingle);
+  return shape.type === "string" || shape.type === "number" || shape.type === "boolean" || shape.type === "null";
+}
+
 /**
  * The outline's script variables (`jsVars`): each that holds a list is a top-level `{ css: "script", jsVar }` field
- * under its own name (never camel-cased, so the Fingerprint names the variable); the rest are only named (`others`).
+ * under its own name (never camel-cased, so the Fingerprint names the variable); the rest are only named, those of
+ * one value (`singles`) apart from the objects (`others`).
  */
-function jsVarFields(outline: HtmlNode[], used: Set<string>): { fields: Field[]; others: string[] } {
+function jsVarFields(outline: HtmlNode[], used: Set<string>): { fields: Field[]; others: string[]; singles: string[] } {
   const shapes = new Map<string, Shape>();
   const repeated = new Set<string>();
   for (const n of descendants(outline)) {
@@ -246,15 +253,16 @@ function jsVarFields(outline: HtmlNode[], used: Set<string>): { fields: Field[];
   }
   const fields: Field[] = [];
   const others: string[] = [];
+  const singles: string[] = [];
   for (const [name, shape] of shapes) {
     if (!holdsList(shape)) {
-      others.push(name);
+      (isSingle(shape) ? singles : others).push(name);
       continue;
     }
     const todo = repeated.has(name) ? ` /* TODO: more than one script assigns ${name}: make css match only the one that holds the data, and cut the Zod to its value */` : "";
     fields.push({ name: uniqueName(name, used), source: `{ css: "script"${todo}, jsVar: ${JSON.stringify(name)} }`, zod: zodSource(shape, 2) });
   }
-  return { fields, others };
+  return { fields, others, singles };
 }
 
 function objectLines(fields: Field[], level: number, key: "source" | "zod"): string {
@@ -320,6 +328,10 @@ export function draftHtml(outline: HtmlNode[], from?: string): string[] {
     lines.push("  // keep the one that holds the data. A variable that is gone reads null: keep its Zod non-nullable, so that is Drift.");
   }
   if (vars.others.length) lines.push(`  // Other script variables, readable with { css: "script", jsVar: "<name>" }: ${vars.others.join(", ")}.`);
+  if (vars.singles.length) {
+    const more = vars.singles.length > 20 ? `, and ${vars.singles.length - 20} more (jsVars in the shape file)` : "";
+    lines.push(`  // Script variables holding one value (a number, a string, true, false or null), readable with { css: "script", jsVar: "<name>" }: ${vars.singles.slice(0, 20).join(", ")}${more}.`);
+  }
   lines.push("  // Keep the fields the command reads and name them. A field it cannot do without is z.string().min(1),");
   lines.push("  // so an element that moved or emptied is Drift; one another page may lack stays .nullable(). A lines list");
   lines.push("  // is null when its element moved, as text is, and [] when it is empty: one the command cannot do without");

@@ -350,6 +350,63 @@ describe("jsVar: the JSON literal an inline script assigns to a variable (#112)"
     // @ts-expect-error
     extractHtml("", { v: { css: "script", jsVar: "x", lines: true } });
   });
+
+  const v = (name: string) => ({ css: "script", jsVar: name });
+  const value = (x: unknown) => ({ ok: true as const, value: { v: x } });
+  const notJson = { ok: false as const, path: "v", code: "invalid_json" as const };
+
+  test("reads a JSON.parse payload, single- or double-quoted, unescaped as JavaScript (#256)", () => {
+    expect(read(wrap(String.raw`window.__staticRouterHydrationData = JSON.parse("{\"loaderData\":{\"a\":[1]}}");`), v("__staticRouterHydrationData"))).toEqual(value({ loaderData: { a: [1] } }));
+    expect(read(wrap(String.raw`var d = JSON.parse('{"t":"it\'s \x41\u00e6 \u{1F600}","p":"a\\\\b","n":"x\\ny"}');`), v("d"))).toEqual(value({ t: "it's Aæ 😀", p: "a\\b", n: "x\ny" }));
+    expect(read(wrap('var d = JSON.parse("[1,\\\n2]");'), v("d"))).toEqual(value([1, 2]));
+    expect(read(wrap('var d = JSON.parse( "[1]" ) ;'), v("d"))).toEqual(value([1]));
+  });
+
+  test("a JSON.parse payload that does not unescape or is no JSON is Drift (invalid_json) (#256)", () => {
+    for (const script of [
+      String.raw`var d = JSON.parse("{bad}");`,
+      String.raw`var d = JSON.parse('\1');`,
+      'var d = JSON.parse("[\n1]");',
+      String.raw`var d = JSON.parse("{\"a\":\"x\ny\"}");`,
+    ]) {
+      expect(read(wrap(script), v("d")), script).toEqual(notJson);
+    }
+  });
+
+  test("a JSON.parse of anything but one quoted string is not read (#256)", () => {
+    for (const script of ["var v = JSON.parse(text);", 'var v = JSON.parse("[" + x + "]");', "var v = JSON.parse(`[1]`);", 'var v = JSON.parse("[1]").items;']) {
+      expect(read(wrap(script), v("v")), script).toEqual(value(null));
+    }
+    expect(read(wrap("var v = JSON.parse(x); window.v = [1]"), v("v"))).toEqual(value([1]));
+  });
+
+  test("reads a single value: a number, a JSON string, true, false or null (#256)", () => {
+    for (const [script, name, want] of [
+      ["window.objectsInList = 83;", "objectsInList", 83],
+      ["var n = -1.5e3, m = 2", "n", -1500],
+      [String.raw`const s = "a\"b"`, "s", 'a"b'],
+      ["{ let f = false }", "f", false],
+      ["var z = null\n", "z", null],
+    ] as const) {
+      expect(read(wrap(script), v(name)), script).toEqual(value(want));
+    }
+    for (const [script, name] of [
+      ["var x = 83 + y;", "x"],
+      ["var x = 0x1F;", "x"],
+      ["var s = 'single';", "s"],
+      ["var x = 1.;", "x"],
+      ["var t = trueish;", "t"],
+    ] as const) {
+      expect(read(wrap(script), v(name)), script).toEqual(value(null));
+    }
+  });
+
+  test("a literal or JSON.parse payload wins over a single value of the same name, in any script (#256)", () => {
+    expect(read(wrap("var state = null;", 'window.state = {"a":1}'), v("state"))).toEqual(value({ a: 1 }));
+    expect(read(wrap("var data = 0; window.data = [1]"), v("data"))).toEqual(value([1]));
+    expect(read(wrap("var n = 1", "var n = 2"), v("n"))).toEqual(value(1));
+    expect(read(wrap("var d = 1; window.d = {a: 1}"), v("d"))).toEqual(notJson);
+  });
 });
 
 const listEvents = defineOperation({

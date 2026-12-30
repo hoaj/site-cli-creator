@@ -510,6 +510,26 @@ describe("draftOperation", () => {
     expect(op.response.safeParse(picked.value).success).toBe(true);
   });
 
+  test("a JSON.parse payload that holds a list drafts as a jsVar field; single values are named in their own comment, never drafted (#256)", async () => {
+    const page = scriptsPage(LIST, `window.__data = JSON.parse(${JSON.stringify(JSON.stringify(EVENTS_JSON))}); window.objectsInList = 83; var label = "x";`);
+    const { source } = draftOperation(htmlCapture(`${ORIGIN}/payload`, page, "text/html"));
+    expect(source).toContain('__data: { css: "script", jsVar: "__data" },');
+    expect(source).not.toContain('jsVar: "objectsInList"');
+    expect(source).toMatch(/\/\/ Script variables holding one value.*objectsInList, label/);
+    const op = await importDraft("getPayload.ts", source);
+    const picked = extractHtml(page, op.html!.fields) as { ok: true; value: Record<string, unknown> };
+    expect(picked.ok).toBe(true);
+    expect(op.response.safeParse(picked.value).success).toBe(true);
+    expect(picked.value.__data).toEqual(EVENTS_JSON);
+  });
+
+  test("more than 20 single values: the comment names 20 and how many more (#256)", () => {
+    const vars = Array.from({ length: 25 }, (_, i) => `var v${i} = ${i};`).join(" ");
+    const { source } = draftOperation(htmlCapture(`${ORIGIN}/many`, scriptsPage(LIST, vars), "text/html"));
+    expect(source).toContain("v19, and 5 more (jsVars in the shape file).");
+    expect(source).not.toContain("v20,");
+  });
+
   test("a name more than one script assigns drafts a TODO to narrow css to the one that holds the data (#112)", async () => {
     const page = scriptsPage(LIST, 'var data = {"a":[1]};', 'var data = {"b":[2]};');
     const { source } = draftOperation(htmlCapture(`${ORIGIN}/twice`, page, "text/html"));
