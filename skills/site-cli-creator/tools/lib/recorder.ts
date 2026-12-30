@@ -176,7 +176,7 @@ type RecorderOptions = {
   block?: string[];
   /** --url: its path's segments are values when the site's data holds them (PageData, #251). */
   startUrl?: string;
-  /** false for a skill whose site.ts says auth: "none" (#272): it has no sign-in, so signInSuspect names no host. */
+  /** false for a skill whose site.ts says auth: "none" (#272): it has no sign-in, so signInSuspect names no host and signInHosts stays empty. */
   signIn?: boolean;
 };
 
@@ -268,9 +268,9 @@ export class CaptureRecorder {
     return this.pageHosts.has(host) && !onSiteDomain(this.domain, host) ? host : undefined;
   }
 
-  /** A sign-in step went to `host`: remember it unless it is the origin's own host. */
+  /** A sign-in step went to `host`: remember it unless it is the origin's own host, or the skill has no sign-in (`signIn: false`). */
   private noteSignInHost(host: string): void {
-    if (host !== this.originHost) this.signInHosts.add(host);
+    if (this.signIn && host !== this.originHost) this.signInHosts.add(host);
   }
 
   /** The site origin's host, its parent domain and its subdomains, plus the login hosts. */

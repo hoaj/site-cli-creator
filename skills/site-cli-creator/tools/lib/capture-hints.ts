@@ -251,7 +251,7 @@ export function captureHints(c: CaptureFacts): string[] {
     );
   }
   const declared = new Set(c.loginHosts);
-  const undeclared = c.signInHosts.filter((h) => !declared.has(h));
+  const undeclared = c.signIn === false ? [] : c.signInHosts.filter((h) => !declared.has(h));
   if (undeclared.length > 0) {
     hints.push(
       `Sign-in went through ${undeclared.join(", ")} (loginHosts): add ${undeclared.length === 1 ? "it" : "them"} to site.ts login.hosts (host names, no port), or pass ${undeclared.map((h) => `--login-host ${h}`).join(" ")} until then. Leave out a host that only served a token to the site's own pages.`,

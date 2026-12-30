@@ -677,6 +677,21 @@ describe("Capture safety", () => {
     expect(login.signInSuspect("https://www.shop.example/api/collect")).toBe("www.shop.example");
   });
 
+  test("an auth: \"none\" skill gets no --login-host hint for a page load on a sign-in-named host (#272)", () => {
+    const api = "https://api.search.example";
+    const hintsOf = (signIn: boolean) => {
+      const r = new CaptureRecorder({ origin: api, signIn });
+      r.allowElsewhere(req({ url: "https://login.shop.example/authorize", resourceType: "document" }));
+      const signInHosts = [...r.signInHosts];
+      const hints = captureHints({ write: false, operations: [], signIn, loginHosts: [], signInHosts, suspects: [], blockedElsewhere: [], blockedRequests: [], blockedRedirects: [], sockets: [], explore: false });
+      return { signInHosts, named: hints.some((h) => h.includes("--login-host")) };
+    };
+    expect(hintsOf(false)).toEqual({ signInHosts: [], named: false });
+    expect(hintsOf(true)).toEqual({ signInHosts: ["login.shop.example"], named: true });
+    // Nor when the hosts are handed in: the hint itself reads signIn.
+    expect(captureHints({ write: false, operations: [], signIn: false, loginHosts: [], signInHosts: ["login.shop.example"], suspects: [], blockedElsewhere: [], blockedRequests: [], blockedRedirects: [], sockets: [], explore: false })).toEqual([]);
+  });
+
   test("a path segment that is a value the page sent or received becomes :id", () => {
     const r = new CaptureRecorder({ origin });
     const get = (path: string, body: unknown) => {
