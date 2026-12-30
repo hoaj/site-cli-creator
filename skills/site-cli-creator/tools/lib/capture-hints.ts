@@ -1,6 +1,8 @@
 // What a finished Capture tells the agent to look at next (`hints` in its output).
 import { tokenMatches } from "../../starter/skill/cli/src/runtime/site";
 import type { OperationShape, SocketEntry } from "./operation-shape";
+import { firstLine } from "./output";
+import { isIdLike } from "./shape";
 
 export type CaptureFacts = {
   /** The origin the Capture recorded (site.ts origin or --origin): site.ts `headers` reach its host only. */
@@ -132,6 +134,28 @@ export const allowReadFlags = (operations: string[]) => operations.map((op) => `
 /** The hint for requests --block aborted; also in the error of a failed --script, which --block may have caused. */
 export const BLOCKED_HINT =
   "--block aborted requests (blockedRequests) the page's own scripts may have needed. If the Task's data never appeared, answer it inside the page: in --script, page.route('<its URL>', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: '<a made-up answer of its shape>' })), then page.reload(). A page.route cannot guard the first load, but after the reload the page gets the script's answer and the request never reaches the site (reference/add-task.md, --script).";
+
+/** ANSI escape codes, as Playwright's call log carries them. */
+const ANSI = /\x1b\[[0-9;]*m/g;
+
+/** An element as a failed --script's error names it (#291): tag, id and classes only, never its text or other attributes; an id or class that isIdLike or holds a run of 2+ digits is `:id`. */
+function elementOutline(startTag: string): string {
+  const tag = startTag.match(/^<([a-zA-Z][\w-]*)/)?.[1]?.toLowerCase() ?? "element";
+  const attr = (name: string) => startTag.match(new RegExp(`\\s${name}="([^"]*)"`))?.[1];
+  const value = (v: string) => (isIdLike(v) || /\d{2,}/.test(v) ? ":id" : v);
+  const id = attr("id");
+  const classes = [...new Set((attr("class") ?? "").split(/\s+/).filter(Boolean).map(value))];
+  return `<${tag}${id ? ` id="${value(id)}"` : ""}${classes.length ? ` class="${classes.join(" ")}"` : ""}>`;
+}
+
+/** A failed --script's error, for every message that describes it (capture.ts): the first line, ANSI codes stripped, then a note in parentheses for what Playwright's call log shows (#291). */
+export function scriptFailure(message: string): string {
+  const text = message.replace(ANSI, "");
+  const notes: string[] = [];
+  const tag = text.split("\n").find((l) => l.includes(" intercepts pointer events"))?.match(/<[a-zA-Z][^>]*>/)?.[0];
+  if (tag) notes.push(`${elementOutline(tag)} intercepts pointer events: something covers the target, such as a cookie banner; accept or close it in the script first (reference/add-task.md, --script)`);
+  return firstLine(text) + notes.map((n) => ` (${n})`).join("");
+}
 
 export function captureHints(c: CaptureFacts): string[] {
   const hints: string[] = [];

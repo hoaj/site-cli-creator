@@ -379,6 +379,9 @@ const API_ORIGIN_PAGE = `<!doctype html><html><body><script>
 fetch("http://localhost:PORT/data/profile").then((r) => r.json()).then(() => fetch("/api/collect", { method: "POST", body: "{}" }).catch(() => {})).then(() => (window.loaded = true));
 </script></body></html>`;
 
+// A cookie banner that covers the page (#291): a click under it times out. Its text is personal data.
+const COVERED_PAGE = `<!doctype html><html><body><label id="filter">Filter</label><div id="consent" class="cookie-banner" style="position:fixed;inset:0;background:#fff">${SECRETS[2]}</div><script>fetch("/data/profile").then((r) => r.json()).then(() => (window.loaded = true));</script></body></html>`;
+
 function json(body: unknown, init: ResponseInit = {}) {
   return new Response(JSON.stringify(body), {
     ...init,
@@ -447,6 +450,7 @@ beforeAll(() => {
   writeFileSync(join(work, "to-walled-on-its-own.ts"), "export default async (page) => {\n  await page.waitForURL(/\\/walled$/);\n  await page.waitForLoadState();\n};\n");
   writeFileSync(join(work, "loaded.ts"), "export default async (page) => {\n  await page.waitForFunction(() => window.loaded === true);\n};\n");
   writeFileSync(join(work, "broken-late.ts"), "export default async (page) => {\n  await page.waitForFunction(() => window.loaded === true);\n  throw new Error('nope after the calls');\n};\n");
+  writeFileSync(join(work, "covered-click.ts"), "export default async (page) => {\n  await page.waitForFunction(() => window.loaded === true);\n  await page.click(\"#filter\", { timeout: 1_500 });\n};\n");
   writeFileSync(join(work, "side-effect.ts"), "export default async (page) => {\n  await page.waitForFunction(() => window.loaded === true);\n  await page.click('#save');\n  await page.waitForFunction(() => !!window.saved);\n};\n");
   writeFileSync(join(work, "explore.ts"), "export default async (page) => {\n  await page.waitForFunction(() => window.loaded === true);\n  await page.click('#bills');\n  await page.waitForFunction(() => window.bills === true);\n  await page.click('#street');\n  await page.waitForFunction(() => window.street === true);\n};\n");
   writeFileSync(join(work, "events.ts"), "export default async (page) => {\n  await page.waitForFunction(() => window.loaded === true);\n  await page.click('#detail');\n  await page.waitForLoadState();\n};\n");
@@ -533,6 +537,7 @@ beforeAll(() => {
         return json({ ok: true });
       }
       if (url.pathname === "/shop") return new Response("<!doctype html><title>shop</title>", { headers: { "content-type": "text/html" } });
+      if (url.pathname === "/covered") return new Response(COVERED_PAGE, { headers: { "content-type": "text/html" } });
       if (url.pathname === "/api-origin") return new Response(API_ORIGIN_PAGE.replace("PORT", String(server.port)), { headers: { "content-type": "text/html" } });
       if (url.pathname === "/tab") return new Response(TAB_PAGE, { headers: { "content-type": "text/html" } });
       if (url.pathname === "/tab-two") return new Response(TAB_TWO_PAGE, { headers: { "content-type": "text/html" } });
@@ -1308,6 +1313,22 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
     expect(message).not.toContain("page.route(");
     expect(r.out.error.blockedRequests).toBeUndefined();
   }, 120_000);
+
+  test("#291: a click that a covering element intercepts fails with that element's tag, id and classes, never its text, with or without an earlier Capture", async () => {
+    const skill = join(work, "covered-skill");
+    for (const earlier of [false, true]) {
+      if (earlier) earlierCapture(skill, "profile-show");
+      const r = await capture(skill, ["--script", join(work, "covered-click.ts")], "/covered");
+      expect(r.code, r.stderr).toBe(1);
+      const message: string = r.out.error.message;
+      expect(message).toContain("--script failed: click: Timeout 1500ms exceeded.");
+      expect(message).toContain('(<div id="consent" class="cookie-banner"> intercepts pointer events: something covers the target, such as a cookie banner; accept or close it in the script first');
+      expect(message.split("intercepts pointer events").length).toBe(2);
+      expect(message).not.toContain("\u001b");
+      expect(message).toContain(earlier ? "was kept as it was" : "shapes so far written");
+      assertNoValues(r.everything);
+    }
+  }, 180_000);
 
   test("a refused --explore keeps the earlier explore Capture (#158)", async () => {
     const skill = join(work, "walled-explore-skill");

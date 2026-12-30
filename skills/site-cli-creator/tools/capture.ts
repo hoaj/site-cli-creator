@@ -15,7 +15,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { BrowserContext, Page, Request, WebSocketRoute } from "playwright-core";
 import { parseFlags, requireKebab } from "./lib/args";
-import { allowReadFlags, allowReadLost, BLOCKED_HINT, captureHints, persistedAborted, persistedHint, type EarlierOperation } from "./lib/capture-hints";
+import { allowReadFlags, allowReadLost, BLOCKED_HINT, captureHints, persistedAborted, persistedHint, scriptFailure, type EarlierOperation } from "./lib/capture-hints";
 import { writeJson } from "./lib/manifests";
 import { slugHint } from "./lib/linked-slugs";
 import { EXPLORE, markers, shapeFileNames, type CaptureEntry } from "./lib/operation-shape";
@@ -798,7 +798,7 @@ await runTool(async () => {
   const refusedNote = refused ? ` ${refused}` : "";
   const denied = denials ? deniedCalls(denials, options.headless, !kept ? "written" : keptFor === "lost" ? "named" : "kept") : undefined;
   const deniedNote = denied ? ` ${denied}` : "";
-  const why = scriptError ? `--script failed: ${firstLine(scriptError.message)}; ` : "";
+  const why = scriptError ? `--script failed: ${scriptFailure(scriptError.message)}; ` : "";
   // No refusedNote here: every page load the refusal rule reads is also recorded as an Operation (#163).
   if (operations.length === 0) fail(`${why}no calls to ${origin} were recorded, so ${dir} was left as it was.${suspectNote}${blockNote}`, blocked);
   const because =
@@ -850,7 +850,7 @@ await runTool(async () => {
   };
   writeJson(join(dir, "index.json"), index);
 
-  if (scriptError) fail(`--script failed: ${firstLine(scriptError.message)} (shapes so far written to ${dir}).${suspectNote}${refusedNote}${deniedNote}${blockNote}${persistedNote}`, blocked);
+  if (scriptError) fail(`--script failed: ${scriptFailure(scriptError.message)} (shapes so far written to ${dir}).${suspectNote}${refusedNote}${deniedNote}${blockNote}${persistedNote}`, blocked);
   const hints = captureHints({
     origin,
     refused,

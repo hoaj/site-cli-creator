@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { bodyShape } from "../tools/lib/body-shape";
-import { allowReadLost, captureHints, persistedHint } from "../tools/lib/capture-hints";
+import { allowReadLost, captureHints, persistedHint, scriptFailure } from "../tools/lib/capture-hints";
 import { describeQuery, graphqlFromBody, graphqlFromSearch, isGraphqlPath, NUMBERS_REDACTED, redactQuery } from "../tools/lib/graphql";
 import { shapeFileNames, type OperationShape } from "../tools/lib/operation-shape";
 import { bearerClaims, blockedBy, CaptureRecorder, setCookieNames, type RequestInfo } from "../tools/lib/recorder";
@@ -1354,6 +1354,21 @@ describe("--block hint (review, #126)", () => {
     expect(hints).toHaveLength(1);
     for (const part of ["page.route(", "fulfill", "page.reload()", "never reaches the site", "reference/add-task.md"]) expect(hints[0]).toContain(part);
     expect(captureHints({ ...facts, blockedRequests: [] }).join("\n")).not.toContain("blockedRequests");
+  });
+});
+
+describe("a failed --script's error and calls without an answer (#269, #291)", () => {
+  test("scriptFailure keeps the first line and names the element that intercepts a click by tag, id and classes, once, never its text (#291)", () => {
+    const dim = (s: string) => `\u001b[2m${s}\u001b[22m`;
+    const intercept = dim(`      - <div id="consent" class="cookie-banner c-1234567 open" data-user="${SECRETS.email}">${SECRETS.name}</div> intercepts pointer events`);
+    const out = scriptFailure(["click: Timeout 1500ms exceeded.", "Call log:", dim("  - waiting for getByText('Filter')"), intercept, intercept, dim("    - retrying click action")].join("\n"));
+    expect(out.startsWith("click: Timeout 1500ms exceeded.")).toBe(true);
+    expect(out).toContain('(<div id="consent" class="cookie-banner :id open"> intercepts pointer events: something covers the target, such as a cookie banner; accept or close it in the script first');
+    expect(out.split("intercepts pointer events").length).toBe(2);
+    expect(out).not.toContain("\u001b");
+    assertNoSecrets(out);
+    expect(scriptFailure(`click: Timeout\n  - <section id="${SECRETS.uuid}"> intercepts pointer events`)).toContain('<section id=":id"> intercepts');
+    expect(scriptFailure("nope\n  at x")).toBe("nope");
   });
 });
 
