@@ -4,11 +4,13 @@
 // exactly as with plain fetch, and site hooks get it as ctx.fetch. One Chrome per run, opened on the
 // first request, in memory: the session (session.json) is the sign-in, as with plain fetch, and
 // the CLI's profile/ stays the login's alone. close() ends it (main at the end of a run and after
-// each MCP tool call, the Client around a sign-in).
+// each MCP tool call, the Client around a sign-in). Every request of its tabs that site.never forbids is
+// aborted, from launch: the front page's own scripts and redirect hops too, not only the Client's (#276).
 import type { BrowserContext, Page, Response as PlaywrightResponse } from "playwright-core";
 import { Failure } from "./envelope";
-import { closeContext, launchInMemory, runsHeadless } from "./chrome-context";
+import { closeContext, launchInMemory, refuseRedirects, routeRefusals, runsHeadless, type Refuse } from "./chrome-context";
 import { onSiteDomain, siteDomain } from "./hosts";
+import { forbiddenRequest, neverList, neverRuleLabel, requestLabel } from "./never";
 import { effectiveOrigin, isRedirectHost, type Env, type Fetch, type Site } from "./site";
 
 /** `cookies()`: what Chrome holds for the origin, by name, the tab opened first (SiteCtx.cookies). */
@@ -49,6 +51,27 @@ export function browserTransport(site: Site, options: { env: Env; note(message: 
    * is same-origin there, as a fetch from the site's tab is not (a host that sends no CORS headers refuses it).
    */
   const tabs = new Map<string, Promise<Page>>();
+  /**
+   * site.never on the tabs (#276): a request a tab's page sends that it forbids is aborted and noted once. The
+   * Client's own requests never get here (guardFetch refuses them first); the page's scripts and redirect hops do.
+   */
+  const guarded = neverList(site).length > 0;
+  const noted = new Set<string>();
+  const refuse: Refuse = (req) => {
+    const rule = forbiddenRequest(site, req);
+    if (!rule) return false;
+    const request = requestLabel(req.method, req.url);
+    if (!noted.has(request)) {
+      noted.add(request);
+      options.note(`the site's page in Chrome sent a request site.never forbids (${request}, ${neverRuleLabel(rule)}: ${rule.why}); it was aborted`);
+    }
+    return true;
+  };
+  /**
+   * Each guarded tab's manual redirects as Chrome's network reported them, by URL. Under site.never's route Playwright
+   * sends no response event for a manual redirect, so its Location comes from here (#276).
+   */
+  const redirects = new WeakMap<Page, Hops>();
 
   async function close(): Promise<void> {
     const c = context;
@@ -60,12 +83,25 @@ export function browserTransport(site: Site, options: { env: Env; note(message: 
   /** A tab on `at` (an origin), its front page loaded and the cookies of `cookieHeader` set there. Chrome opens with the site's. */
   async function open(at: string, cookieHeader: string | undefined): Promise<Page> {
     const headless = runsHeadless(site, env);
-    if (at === origin) context = await launchInMemory(site, headless, env, undefined, { blockServiceWorkers: true });
-    else await tab(origin, undefined);
+    if (at === origin) {
+      const launched = (context = await launchInMemory(site, headless, env, undefined, { blockServiceWorkers: true }));
+      if (guarded) {
+        await routeRefusals(launched, refuse);
+        // No popups: a tab sends requests and needs none, and a popup's redirect hops would go unchecked until a guard
+        // reached it, after its first requests (review).
+        await launched.addInitScript(() => {
+          window.open = () => null;
+        });
+      }
+    } else await tab(origin, undefined);
     const browser = context!;
     await setCookies(browser, at, cookieHeader);
     const page = await browser.newPage();
     try {
+      if (guarded) {
+        await refuseRedirects(browser, page, refuse); // a redirect hop too, before the page loads anything
+        redirects.set(page, await chromeRedirects(browser, page));
+      }
       options.note(`opening ${at} in Chrome${headless ? " (headless)" : ""}; requests ${at === origin ? "go" : "to it go"} from that tab`);
       await page.goto(`${at}/`, { waitUntil: "commit", timeout: PAGE_TIMEOUT_MS });
       await loaded(page);
@@ -126,6 +162,8 @@ export function browserTransport(site: Site, options: { env: Env; note(message: 
     for (let attempt = 0; ; attempt++) {
       // Chrome's view of every response: the page cannot read Set-Cookie or a manual redirect's Location.
       const seen = new Map<string, PlaywrightResponse>();
+      const hops = redirects.get(page);
+      const since = hops?.count() ?? 0;
       const onResponse = (r: PlaywrightResponse) => {
         if (r.request().resourceType() === "fetch") seen.set(r.url(), r);
       };
@@ -150,7 +188,7 @@ export function browserTransport(site: Site, options: { env: Env; note(message: 
           { url, method, headers, body, redirect, timeout: REQUEST_TIMEOUT_MS },
         );
         const finalUrl = "redirect" in answer ? url : "url" in answer ? answer.url : undefined;
-        if (finalUrl && !seen.has(finalUrl)) {
+        if (finalUrl && !seen.has(finalUrl) && !(hops && "redirect" in answer)) {
           await page.waitForEvent("response", { predicate: (r) => r.url() === finalUrl, timeout: EVENT_MS }).then(onResponse, () => {});
         }
       } catch {
@@ -170,9 +208,9 @@ export function browserTransport(site: Site, options: { env: Env; note(message: 
       if ("error" in answer) throw transportError(answer.error);
       if ("redirect" in answer) {
         const r = seen.get(url);
-        const location = r?.headers().location;
-        if (!r || !location) throw transportError("redirect");
-        return new Response(null, { status: r.status(), headers: { location } });
+        const hop = r ? { status: r.status(), location: r.headers().location } : await hops?.after(url, since, EVENT_MS);
+        if (!hop?.location) throw transportError("redirect");
+        return new Response(null, { status: hop.status, headers: { location: hop.location } });
       }
       // Chrome's own headers when it reported them (Set-Cookie included), else what the page saw.
       const reported = seen.get(answer.url);
@@ -202,6 +240,50 @@ export function browserTransport(site: Site, options: { env: Env; note(message: 
   };
 
   return { fetch, cookies, close };
+}
+
+type Hop = { status: number; location: string | undefined };
+/**
+ * A tab's manual redirects: `count()` of those seen so far, and `after(url, since, ms)` the latest redirect of `url` seen
+ * after `count()` was `since`, waiting up to `ms` for it, since Chrome's event may come after the page's answer.
+ */
+type Hops = { count(): number; after(url: string, since: number, ms: number): Promise<Hop | undefined> };
+
+/** The manual redirects `page`'s fetches get, read from Chrome's network events (a request sent on to the Location). */
+async function chromeRedirects(context: BrowserContext, page: Page): Promise<Hops> {
+  const hops = new Map<string, Hop & { n: number }>();
+  const waiting = new Set<() => void>();
+  let n = 0;
+  const cdp = await context.newCDPSession(page);
+  cdp.on("Network.requestWillBeSent", ({ type, redirectResponse: r }) => {
+    if (!r || type !== "Fetch") return;
+    const location = Object.entries(r.headers).find(([k]) => k.toLowerCase() === "location")?.[1];
+    hops.set(r.url, { status: r.status, location, n: ++n });
+    for (const wake of waiting) wake();
+  });
+  await cdp.send("Network.enable");
+  const fresh = (url: string, since: number) => {
+    const hop = hops.get(url);
+    return hop && hop.n > since ? { status: hop.status, location: hop.location } : undefined;
+  };
+  return {
+    count: () => n,
+    after: (url, since, ms) =>
+      new Promise((resolve) => {
+        const done = (hop: Hop | undefined) => {
+          waiting.delete(check);
+          clearTimeout(timer);
+          resolve(hop);
+        };
+        const check = () => {
+          const hop = fresh(url, since);
+          if (hop) done(hop);
+        };
+        const timer = setTimeout(() => done(undefined), ms);
+        waiting.add(check);
+        check();
+      }),
+  };
 }
 
 /** A body the page can send: text, or a form (URLSearchParams, typed as fetch would). */
