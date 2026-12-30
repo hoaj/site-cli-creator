@@ -268,6 +268,15 @@ describe("draftOperation", () => {
     expect(readFileSync(join(SKILL_ROOT, "reference", "add-task.md"), "utf8")).toContain("**A path segment that varies with the Task's input:**");
   });
 
+  test("a GraphQL variable whose type is no built-in scalar gets a comment pointing to where its values come from (#278)", async () => {
+    const [search] = capture([{ req: { url: `${ORIGIN}/graphql`, method: "POST", postData: json({ operationName: "search", query: "query search($sort: SearchSorting, $filters: SearchFiltersInput!, $first: Int, $ids: [ID!]) {\n  search(sort: $sort, filters: $filters, first: $first, ids: $ids) { total }\n}", variables: { sort: "NEWEST", filters: { area: "x" }, first: 1, ids: ["1"] } }) }, body: { data: { search: { total: 1 } } } }]) as [OperationShape];
+    const { source } = draftOperation(search);
+    expect(source).toContain("  // $sort: SearchSorting, $filters: SearchFiltersInput: no built-in scalar, so an enum, an input type or a custom scalar. The Capture\n  // kept only the type of what the page sent: take the values or fields a flag needs from the frontend's\n  // JavaScript (reference/contracts.md, GraphQL enums and input types).\n  variables:");
+    expect(draftOperation(graphqlOp).source).not.toContain("GraphQL enums and input types");
+    expect(readFileSync(join(SKILL_ROOT, "reference", "contracts.md"), "utf8")).toContain("\n### GraphQL enums and input types\n");
+    expect((await importDraft("search.ts", source)).variables.safeParse({ sort: "A", filters: { area: "x" }, first: 1, ids: ["1"] }).success).toBe(true);
+  });
+
   // A server-rendered page (#102): no </li>, inline JSON, a link and a date per item, a data id.
   const EVENTS = `<!doctype html><html><head><script type="application/ld+json">{"name":"n","startDate":"2026-01-01"}</script></head><body>
 <main class="content"><ul><li class="event" data-id="e1"><h2 class="title">Koncert</h2><a href="/e/1">mere</a><time datetime="2026-12-01">1. dec</time>

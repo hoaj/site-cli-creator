@@ -1,3 +1,4 @@
+import { stripNoise } from "../../starter/skill/cli/src/runtime/graphql";
 import { mergeBodies, type BodyShape } from "./body-shape";
 import { draftHtml, fromSource } from "./draft-html";
 import { sizeOf } from "./html-outline";
@@ -162,12 +163,30 @@ function rebuiltQuery(op: OperationShape, name: string): string | undefined {
   return [`${op.graphql?.operationType ?? "query"} ${GRAPHQL_NAME.test(name) ? `${name} ` : ""}{`, ...fields, "}"].join("\n");
 }
 
+const BUILT_IN_SCALARS = new Set(["Int", "Float", "String", "Boolean", "ID"]);
+
+/** Each variable definition of a query document whose named type is no built-in scalar, as `$name: Type` (#278). */
+function customTypedVariables(query: string): string[] {
+  const found: string[] = [];
+  for (const m of stripNoise(query).matchAll(/\$([_A-Za-z][_0-9A-Za-z]*)\s*:\s*[[\s]*([_A-Za-z][_0-9A-Za-z]*)/g)) {
+    const entry = `$${m[1]}: ${m[2]}`;
+    if (!BUILT_IN_SCALARS.has(m[2]!) && !found.includes(entry)) found.push(entry);
+  }
+  return found;
+}
+
 function graphqlLines(op: OperationShape, name: string): string[] {
   const lines: string[] = [];
   const rebuilt = op.graphql?.query ? undefined : rebuiltQuery(op, name);
   if (op.graphql?.query) {
     lines.push("  // The frontend's query text: trim it to the fields the command reads.");
     lines.push(`  graphql: ${templateLiteral(op.graphql.query)},`);
+    const custom = customTypedVariables(op.graphql.query);
+    if (custom.length) {
+      lines.push(`  // ${custom.join(", ")}: no built-in scalar, so an enum, an input type or a custom scalar. The Capture`);
+      lines.push("  // kept only the type of what the page sent: take the values or fields a flag needs from the frontend's");
+      lines.push("  // JavaScript (reference/contracts.md, GraphQL enums and input types).");
+    }
   } else if (rebuilt) {
     const vars = objectFields(op.request.variables).map((v) => `$${v}`);
     lines.push("  // The Capture saw a persisted query (hash only): this query was rebuilt from the response shape's field");
