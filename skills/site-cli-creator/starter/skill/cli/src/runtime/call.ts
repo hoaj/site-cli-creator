@@ -34,7 +34,7 @@
 import { existsSync } from "node:fs";
 import type { Call } from "./command";
 import { ContractError, DryRun, Failure, NeverConflict, ProfileUnavailable, notResentNext, rateLimitFailure, signInStep, signInWallFailure, type Account, type DiffEntry, type Surface } from "./envelope";
-import { blockHost, blockSignal, retryAfterMs, RETRY_AFTER_CAP_MS } from "./bot-wall";
+import { blockHost, blockSignal, retryAfterMs, RETRY_AFTER_CAP_MS, RATE_LIMIT } from "./bot-wall";
 import { PAGE_REQUEST_TIMEOUT_MS, type PageSeen } from "./chrome-context";
 import { decodeBody, parsedBody, readBody } from "./decode-body";
 import { gqlCode, gqlErrors, gqlMessage, gqlPath, gqlServerError, hasRootData, INPUT_CODES, isPersistedMiss, isValidation, unauthenticated, wantsPersisted } from "./graphql-answer";
@@ -540,7 +540,8 @@ export class Client {
         // Chrome signs in instead (a real browser may pass where a plain request was refused).
         if (e instanceof Failure && e.details.blocked) {
           this.renewBlocked = e.details.blocked;
-          this.deps.note(`renewing the sign-in was refused as automated traffic (bot protection: ${e.details.blocked}); signing in with Chrome instead`);
+          const why = e.details.blocked === RATE_LIMIT ? "was rate limited by the site (HTTP 429)" : `was refused as automated traffic (bot protection: ${e.details.blocked})`;
+          this.deps.note(`renewing the sign-in ${why}; signing in with Chrome instead`);
           return false;
         }
         // The error's name only: its message may carry what the site sent.
@@ -767,6 +768,7 @@ export class Client {
     const how = fromChrome ? ", even from Chrome" : "";
     const name = typeof what === "string" ? what : what.name;
     if (blocked === SIGN_IN_WALL) return signInWallFailure(name, fromChrome);
+    if (blocked === RATE_LIMIT) return rateLimitFailure(this.origin);
     return new Failure("network", `${name}: the site refused the request as automated traffic${how} (bot protection: ${blocked}).`, { blocked });
   }
 

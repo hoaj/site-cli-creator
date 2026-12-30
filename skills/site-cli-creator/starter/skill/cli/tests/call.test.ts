@@ -1604,6 +1604,20 @@ describe("login.refresh: renew the session with plain fetch before Chrome (#94)"
     expect(notes.join("\n")).toContain("renewing the sign-in failed");
   });
 
+  test("renew's own ctx.call rate limited: a rate limit when Chrome cannot sign in either, never bot protection (#294)", async () => {
+    savedWithRefresh();
+    const { fetch } = fakeFetch((r) => (r.url.includes("/api/") ? json({}, 429) : json({}, 401)));
+    const { deps, notes } = makeDeps(fetch, home.dir);
+    const limited = refreshSite(async (ctx) => {
+      await ctx.call(getOrder, { orderId: "1" });
+      return null;
+    });
+    const e = await failure(client(limited, deps).call(getCustomer, { customerId: "C-1" }));
+    expect([e.kind, e.details.blocked]).toEqual(["network", RATE_LIMIT]);
+    expect(e.message).toContain("is limiting requests (HTTP 429)");
+    expect([e.message, ...notes].join("\n")).not.toContain("automated traffic");
+  });
+
   test("an MCP tool call renews too, where it would never open Chrome", async () => {
     savedWithRefresh();
     const { fetch } = site();
