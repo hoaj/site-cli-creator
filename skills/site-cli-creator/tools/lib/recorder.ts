@@ -680,11 +680,6 @@ export class CaptureRecorder {
     return this.receivedValues.has(v) || this.headerValues.has(v) || (isIdLike(v) && !VERSION.test(v));
   }
 
-  /** Whether the Capture sent or received `text` as a value (a body's string, a query or form value, variables, another header's value or a cookie). */
-  private isValue(text: string): boolean {
-    return this.values.has(text.trim()) || this.headerValues.has(text.trim());
-  }
-
   /** Whether a path segment (decoded) is the slug of a page in a list the Capture saw. */
   isListedSlug(segment: string): boolean {
     return this.linked.has(segment);
