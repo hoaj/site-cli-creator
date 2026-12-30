@@ -9,7 +9,7 @@ Done when the skill's Tasks pass `check --writes`, and (outside `new`) the PR, w
 | Value | Rule | Example |
 |---|---|---|
 | skill name | kebab-case; the plugin name for the plugin's first skill | `yousee` |
-| origin | scheme + host the frontend calls, no path (a hosted search or data service on another host: that host, [contracts.md](contracts.md#api-on-another-host)) | `https://www.yousee.dk` |
+| origin | scheme + host the frontend calls, no path (a hosted search or data service on another host: that host, [contracts.md](contracts.md#api-on-another-host), and `--site` names the site the user knows, which the skill's SKILL.md names instead) | `https://www.yousee.dk` |
 | auth | `login` when the Tasks need the user signed in, else `none` | `login` |
 | Tasks | plain words, one per line; or "explore first" when the user can't name them yet ([explore.md](explore.md)) | "see my subscription and price" |
 | never | what the skill must never do on this site, whatever a later Task needs; or "nothing" | "place an order or pay; delete the account" |
@@ -39,7 +39,7 @@ Ask for **never** every time, and propose the usual ones for the site: placing a
 Outside `new`, branch first: `git switch -c add-skill/<skill>`.
 
 ```sh
-bun <gen>/tools/add-skill.ts --dir <plugin> --skill <name> --origin <url> --auth login|none --daily-check on|off
+bun <gen>/tools/add-skill.ts --dir <plugin> --skill <name> --origin <url> [--site <url>] --auth login|none --daily-check on|off
 cd <plugin>/skills/<skill>/cli && bun install
 ```
 
@@ -62,7 +62,7 @@ When the Capture contradicts the answer from step 1, tell the user and scaffold 
 
 ```sh
 mv <plugin>/skills/<skill>/captures /tmp/<skill>-captures && rm -rf <plugin>/skills/<skill>
-bun <gen>/tools/add-skill.ts --dir <plugin> --skill <name> --origin <url> --auth <the other one> --daily-check <the same answer>
+bun <gen>/tools/add-skill.ts --dir <plugin> --skill <name> --origin <url> [--site <the same>] --auth <the other one> --daily-check <the same answer>
 mv /tmp/<skill>-captures <plugin>/skills/<skill>/captures && cd <plugin>/skills/<skill>/cli && bun install
 ```
 
@@ -92,7 +92,7 @@ Run [add-task.md](add-task.md) from step 3 for the first Task (its Capture exist
 
 ## 6. Description
 
-Rewrite the `description` in `<skill>/SKILL.md` to name the site and the Tasks, starting with "Use when" (one line in double quotes, with `\"` for a double quote inside it: without them YAML refuses a colon and a space, and the skill does not load), and the `## When NOT to use` list to name what the skill leaves out (writes it lacks, other people's accounts). Leave the lines between `<!-- never:start -->` and `<!-- never:end -->` alone: `regen` writes the `never` list there.
+Rewrite the `description` in `<skill>/SKILL.md` to name the site and the Tasks, starting with "Use when" (one line in double quotes, with `\"` for a double quote inside it: without them YAML refuses a colon and a space, and the skill does not load), and the `## When NOT to use` list to name what the skill leaves out (writes it lacks, other people's accounts). Leave the lines between `<!-- never:start -->` and `<!-- never:end -->` alone: `regen` writes the `never` list there. In a skill made before generator 0.42.0 whose `origin` is a service on another host, also rewrite the body line "is a CLI for <origin>" and, for `login`, "Anyone else's account on <origin>" to name the site the user knows; later skills get it from `--site`.
 
 ## 7. Bump and PR
 

@@ -1,16 +1,16 @@
 ---
 name: __SKILL__
 #@login
-description: Use when the user wants to read or change their own data on __ORIGIN__ through the __SKILL__ CLI. Use the Commands table to see which Tasks it covers.
+description: Use when the user wants to read or change their own data on __SITE__ through the __SKILL__ CLI. Use the Commands table to see which Tasks it covers.
 #@none
-description: Use when the user wants to read public pages of __ORIGIN__ through the __SKILL__ CLI. Use the Commands table to see which Tasks it covers.
+description: Use when the user wants to read public pages of __SITE__ through the __SKILL__ CLI. Use the Commands table to see which Tasks it covers.
 #@end
 ---
 <!-- version: 0.1.0 -->
 
 # __SKILL__
 
-- `bin/__SKILL__` (`bin/__SKILL__.exe` on Windows) in this skill's folder is a CLI for __ORIGIN__; below, `__SKILL__` means that path. Every command prints exactly one JSON document on stdout; progress goes to stderr.
+- `bin/__SKILL__` (`bin/__SKILL__.exe` on Windows) in this skill's folder is a CLI for __SITE__; below, `__SKILL__` means that path. Every command prints exactly one JSON document on stdout; progress goes to stderr.
 - Write commands (marked in the table) print a dry run without `--confirm`. Show the user the dry run and get an explicit yes before rerunning with `--confirm`.
 - A Task that spans several logins or sites is never one command: chain commands from each CLI skill.
 - Session, network and input failures are handled here. Only Drift, bugs (a bot block that keeps happening is one), and missing Tasks go to the `__PLUGIN__-feedback` skill.
@@ -57,7 +57,7 @@ On Drift the site has changed away from what the CLI understands. Stop the task 
 ## When NOT to use
 
 #@login
-- Anyone else's account on __ORIGIN__.
+- Anyone else's account on __SITE__.
 #@end
 - Anything the Commands table does not list: offer a feature request instead of improvising, except what the lines at the end of this list name, which the user always does on the site.
 - Bulk scraping or automated polling of the site.

@@ -134,7 +134,8 @@ export function renderStarter(starter: string, out: string, state: PluginState, 
   copyPluginStarter(starter, out, dir, tokens, state.layout, state.version);
   wireSessions(out, state.sessionLines); // add-skill's lines are no edit of the file
   for (const skill of state.skills) {
-    const skillTokens: Tokens = { ...tokens, SKILL: skill.name, ORIGIN: skill.origin, AUTH: skill.auth };
+    // add-skill's --site is not recorded: a SKILL.md line naming another site is the plugin's own edit, kept by the merge.
+    const skillTokens: Tokens = { ...tokens, SKILL: skill.name, ORIGIN: skill.origin, SITE: skill.origin, AUTH: skill.auth };
     copySkillStarter(join(starter, "skill"), join(dir, "skills", skill.name), skillTokens, state.layout, state.version);
   }
 }

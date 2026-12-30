@@ -345,7 +345,7 @@ describe("add-skill.ts", () => {
   });
 
   test("--help prints usage and every flag's meaning, exit 0", () => {
-    for (const [tool, flags] of [[NEW, ["--dir", "--into", "--plugin", "--repo", "--description", "--maintainer", "--no-labels", "--skip-checks"]], [ADD_SKILL, ["--dir", "--skill", "--origin", "--auth", "--daily-check"]]] as const) {
+    for (const [tool, flags] of [[NEW, ["--dir", "--into", "--plugin", "--repo", "--description", "--maintainer", "--no-labels", "--skip-checks"]], [ADD_SKILL, ["--dir", "--skill", "--origin", "--site", "--auth", "--daily-check"]]] as const) {
       const r = run(tool, ["--help"]);
       expect(r.code).toBe(0);
       expect(Object.keys(r.out.flags)).toEqual([...flags]);
@@ -552,6 +552,26 @@ describe.skipIf(!realStarterReady)("against the real Starter code", () => {
     const names = skills.flatMap((s) => [`ACCOUNT_SHOP_${s.toUpperCase()}`, `SESSION_SHOP_${s.toUpperCase()}`]).sort();
     expect(sessionLines(readFileSync(join(dir, ".github/workflows/drift-check.yml"), "utf8"))).toEqual(names.map((n) => `${n}: \${{ secrets.${n} }}`));
   }, 60_000);
+
+  test("--site names the site the user knows in SKILL.md, while site.ts keeps --origin, the service the CLI calls (#262)", () => {
+    const dir = join(work, "site-flag");
+    const env = { STARTER_DIR: REAL_STARTER };
+    expect(run(NEW, newArgs(dir, ["--no-labels"]), env).code).toBe(0);
+    const add = (skill: string, args: string[]) => run(ADD_SKILL, ["--dir", dir, "--skill", skill, "--daily-check", "off", ...args], env);
+    const read = (skill: string, rel: string) => readFileSync(join(dir, "skills", skill, rel), "utf8");
+    for (const auth of ["login", "none"]) {
+      const skill = `api-${auth}`;
+      expect(add(skill, ["--origin", "https://api.shop.example", "--site", "https://www.shop.example/some/page", "--auth", auth]).code).toBe(0);
+      expect(read(skill, "SKILL.md")).toContain("is a CLI for https://www.shop.example;");
+      expect(read(skill, "SKILL.md")).not.toContain("api.shop.example");
+      expect(read(skill, "cli/src/site.ts")).toContain('origin: "https://api.shop.example"');
+    }
+    expect(read("api-login", "SKILL.md")).toContain("Anyone else's account on https://www.shop.example.");
+    expect(add("plain", ["--origin", "https://www.shop.example", "--auth", "none"]).code).toBe(0);
+    expect(read("plain", "SKILL.md")).toContain("is a CLI for https://www.shop.example;");
+    expect(add("bad", ["--origin", "https://api.shop.example", "--site", "not a url", "--auth", "none"]).out.error.message).toContain("--site");
+    expect(findTokens(dir)).toEqual([]);
+  }, 30_000);
 
   test("the generated skill's runtime tests pass once the placeholders are filled", () => {
     const cli = join(work, "real", "skills", "shop", "cli");

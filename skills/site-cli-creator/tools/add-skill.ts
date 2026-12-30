@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// bun tools/add-skill.ts --dir <plugin> --skill <name> --origin <url> --auth login|none --daily-check on|off
+// bun tools/add-skill.ts --dir <plugin> --skill <name> --origin <url> [--site <url>] --auth login|none --daily-check on|off
 // Scaffolds skills/<skill>/ from starter/skill (SPEC §2 add-skill).
 // STARTER_DIR overrides the Starter code location (tests only).
 
@@ -11,11 +11,11 @@ import { fail, runTool } from "./lib/output";
 import { generatorVersion, starterDir, toolCommand } from "./lib/paths";
 import { generatedPath, pluginTokens, readGenerated, readManifest, recordedLayout, SEMVER, withPluginLock } from "./lib/plugin-files";
 import { copySkillStarter, sessionEnv, unwiredSessions, wireSessions } from "./lib/render";
-import { parseOrigin, repoFromManifest, requireDir } from "./lib/scaffold";
+import { parseHttpUrl, parseOrigin, repoFromManifest, requireDir } from "./lib/scaffold";
 import { assertNoTokens, type Tokens } from "./lib/template";
 import { compareVersions } from "./lib/upgrade";
 
-const USAGE = "bun tools/add-skill.ts --dir <plugin> --skill <name> --origin <url> --auth login|none --daily-check on|off";
+const USAGE = "bun tools/add-skill.ts --dir <plugin> --skill <name> --origin <url> [--site <url>] --auth login|none --daily-check on|off";
 
 await runTool(async () => {
   const { values } = parseFlags(
@@ -24,6 +24,7 @@ await runTool(async () => {
       dir: { type: "string", required: true, help: "the plugin's root folder" },
       skill: { type: "string", required: true, help: "CLI skill name, kebab-case" },
       origin: { type: "string", required: true, help: "scheme + host the frontend calls, no path (https://www.example.com)" },
+      site: { type: "string", help: "the site the user knows, which the skill's SKILL.md names, when --origin is a service on another host (default: --origin)" },
       auth: { type: "string", required: true, help: "login (the Tasks need the user signed in) or none" },
       "daily-check": {
         type: "string",
@@ -38,6 +39,7 @@ await runTool(async () => {
   const dailyCheck = values["daily-check"];
   if (dailyCheck !== "on" && dailyCheck !== "off") fail(`--daily-check must be on or off, got "${dailyCheck}"`);
   const origin = parseOrigin(values.origin);
+  const site = values.site !== undefined ? parseHttpUrl(values.site, "site").origin : origin;
   const pluginDir = requireDir(resolve(values.dir), "plugin dir");
 
   const manifest = readManifest(pluginDir);
@@ -58,6 +60,7 @@ await runTool(async () => {
     // The Starter version this skill is copied from, as its generated.json record says (SPEC §5).
     GENERATOR_VERSION: generatorVersion(),
     ORIGIN: origin,
+    SITE: site,
     AUTH: values.auth,
     PREFIX,
     PLUGIN_DIR,
