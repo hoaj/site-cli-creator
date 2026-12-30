@@ -2,6 +2,8 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { z } from "zod";
+import { assertOutputSchema } from "../starter/skill/cli/src/runtime/output";
 import { applyAuth } from "../tools/lib/template";
 
 // tests/ → skills/site-cli-creator → skills → the repo root, which is the plugin root
@@ -366,6 +368,18 @@ describe("SPEC behaviours in the skills", () => {
   test("contracts.md says a lines field does not split at newlines, even in <pre> (#167)", () => {
     const row = read(join(GEN, "reference/contracts.md")).split("\n").find((l) => l.startsWith("| `{ css, lines: true }`")) ?? "";
     expect(row).toContain("a newline in the text is a space, even in `<pre>`");
+  });
+
+  test("contracts.md's recursive schema reads every level of a tree and passes the output check (#288)", () => {
+    const cutting = read(join(GEN, "reference/contracts.md")).split("### Cutting `response` down")[1]!.split("### Persisted queries")[0]!;
+    const code = /```ts\n([\s\S]*?z\.lazy[\s\S]*?)```/.exec(cutting)?.[1];
+    expect(code).toBeDefined();
+    const js = new Bun.Transpiler({ loader: "ts" }).transformSync(code!);
+    const filter = new Function("z", `${js}\nreturn filter;`)(z) as z.ZodType;
+    const tree = (depth: number, leaf: unknown): unknown => (depth === 0 ? { name: leaf } : { name: "g", filterOptions: [tree(depth - 1, leaf)] });
+    expect(filter.safeParse(tree(6, "x")).success).toBe(true);
+    expect(filter.safeParse(tree(6, 1)).success).toBe(false); // a wrong type six levels down is read, not dropped
+    expect(() => assertOutputSchema({ name: "filter list", output: z.object({ filters: z.array(filter) }) })).not.toThrow();
   });
 
   test("contracts.md and call.ts say when a write that got a sign-in page is told to run again (#152)", () => {

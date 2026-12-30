@@ -277,6 +277,15 @@ describe("draftOperation", () => {
     expect((await importDraft("search.ts", source)).variables.safeParse({ sort: "A", filters: { area: "x" }, first: 1, ids: ["1"] }).success).toBe(true);
   });
 
+  test("a list whose objects hold the same list again drafts a z.lazy comment, REST only (#288)", () => {
+    const tree = { filters: [{ name: "a", filterOptions: [{ name: "b", filterOptions: [{ name: "c" }] }] }] };
+    const [rest] = capture([{ req: { url: `${ORIGIN}/api/filters` }, body: tree }]) as [OperationShape];
+    expect(draftOperation(rest).source).toContain("  // filterOptions: a list whose objects hold the same field again, a tree of unknown depth. Write it as one\n  // schema that refers to itself with z.lazy, never a fixed number of levels (reference/contracts.md, Cutting `response` down).");
+    const [gql] = capture([{ req: { url: `${ORIGIN}/graphql`, method: "POST", postData: json({ operationName: "getFilters", query: "query getFilters { filters { name filterOptions { name filterOptions { name } } } }" }) }, body: { data: tree } }]) as [OperationShape];
+    expect(draftOperation(gql).source).not.toContain("z.lazy");
+    expect(draftOperation(restOp).source).not.toContain("z.lazy");
+  });
+
   // A server-rendered page (#102): no </li>, inline JSON, a link and a date per item, a data id.
   const EVENTS = `<!doctype html><html><head><script type="application/ld+json">{"name":"n","startDate":"2026-01-01"}</script></head><body>
 <main class="content"><ul><li class="event" data-id="e1"><h2 class="title">Koncert</h2><a href="/e/1">mere</a><time datetime="2026-12-01">1. dec</time>

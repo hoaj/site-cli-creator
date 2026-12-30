@@ -127,6 +127,26 @@ function objectsIn(shape: Shape | undefined): ObjectShape[] {
   return [];
 }
 
+/** The objects a list holds, also when the list is nullable (a union with null). */
+function listedObjects(shape: Shape | undefined): ObjectShape[] {
+  if (shape?.type === "array") return objectsIn(shape.items);
+  if (shape?.type === "union") return shape.anyOf.flatMap(listedObjects);
+  return [];
+}
+
+/** Field names that hold a list whose objects hold the same field again (`filterOptions[].filterOptions`): a tree of unknown depth (#288). */
+function recursiveFields(shape: Shape | undefined, found: string[] = []): string[] {
+  if (shape?.type === "array") return recursiveFields(shape.items, found);
+  if (shape?.type === "record") return recursiveFields(shape.values, found);
+  if (shape?.type === "union") { for (const s of shape.anyOf) recursiveFields(s, found); return found; }
+  if (shape?.type !== "object") return found;
+  for (const [key, value] of Object.entries(shape.fields)) {
+    if (!found.includes(key) && listedObjects(value).some((o) => Object.keys(o.fields).includes(key))) found.push(key);
+    recursiveFields(value, found);
+  }
+  return found;
+}
+
 /** Seen only as null or as an empty list: it may still be an object field whose subfields no answer showed. */
 function onlyEmpty(shape: Shape | undefined): boolean {
   if (shape === undefined || shape.type === "null") return true;
@@ -297,6 +317,12 @@ function noteLines(op: OperationShape): string[] {
   if (op.navigation) {
     lines.push("  // A page load (a document request), not an API call: an HTML Operation only when the page itself carries");
     lines.push("  // the data (a site with no JSON calls). Drop it when a JSON call carries the same data.");
+  }
+  const body = successBody(op);
+  const trees = op.kind === "rest" && !op.html && body?.kind === "json" ? recursiveFields(body.shape) : [];
+  if (trees.length) {
+    lines.push(`  // ${trees.join(", ")}: a list whose objects hold the same field again, a tree of unknown depth. Write it as one`);
+    lines.push("  // schema that refers to itself with z.lazy, never a fixed number of levels (reference/contracts.md, Cutting `response` down).");
   }
   if (op.loginFlow) {
     lines.push("  // The Capture let this through as a sign-in step: it usually belongs in site.ts (login.tokenRequest,");

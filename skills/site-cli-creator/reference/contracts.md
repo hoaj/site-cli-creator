@@ -84,6 +84,13 @@ Every body field is a variable of its own, next to the path params and the query
 - The draft notes a string's format in a comment (`/* numeric string */`, `/* ISO date string */`): keep it in mind when the command converts the value.
 - Use `z.string()` over `z.enum([...])` unless the command branches on the value: a new status on the site should not break a command that only prints it.
 - An object keyed by data (ids, emails, phone numbers) is a `z.record(z.string(), …)`. Keep it a record: the runtime writes its keys as `{}` in a Fingerprint, so they never reach an issue.
+- **A tree of unknown depth** (groups inside groups, a category's children): one schema, defined once, that refers to itself through `z.lazy`, so every level the site sends is read and a change at any depth is Drift. Never a fixed number of levels (`nest(nest(leaf))`) nor a function that builds a new schema per level: a level deeper than you wrote is dropped without a word. The draft names such a field in a comment. The same `filter` works in a command's `output`.
+
+  ```ts
+  type Filter = { name: string; filterOptions?: Filter[] };
+  const filter: z.ZodType<Filter> = z.lazy(() => z.object({ name: z.string(), filterOptions: z.array(filter).optional() }));
+  // response: z.object({ filters: z.array(filter) })
+  ```
 - GraphQL: keep the `data` wrapper in `response`; the runtime parses the whole body. If the draft's query starts with `# number literals were redacted to 0`, put the real literals (or variables) back and delete that line.
 
 ### Persisted queries
