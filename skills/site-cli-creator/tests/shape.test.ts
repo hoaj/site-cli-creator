@@ -1501,6 +1501,25 @@ describe("persisted queries and client headers, cold read 1 (#249, #250)", () =>
     expect(hint[0]).not.toContain("shop-web");
   });
 
+  test("(d) a client-identification header whose value the Capture saw in another header, a cookie or a Set-Cookie is redacted", () => {
+    const r = new CaptureRecorder({ origin });
+    const device = "d3v1c3-7f2a9c41b8e0";
+    const headers = {
+      cookie: `device_id=${device}; theme=dark`,
+      "x-device-client": device,
+      "x-shop-client": SECRETS.uuid,
+      "x-session-id": SECRETS.uuid,
+      "x-app-client": "s3cr3tc00kievalue",
+      "apollographql-client-name": "shop-web",
+    };
+    const info = req({ url: `${origin}/api/me`, headers });
+    r.record(r.plan(info)!, { headers, response: { status: 200, headers: { "content-type": "application/json", "set-cookie": SECRETS.cookie }, body: json({ ok: true }) } });
+    const [op] = r.operations();
+    expect(op!.request.headers).toMatchObject({ "x-device-client": null, "x-shop-client": null, "x-app-client": null, "apollographql-client-name": "shop-web" });
+    expect(JSON.stringify(op)).not.toContain(device);
+    assertNoSecrets(JSON.stringify(op));
+  });
+
   test("(e) the persisted-query hint says a page may send more of them once these answer", () => {
     expect(persistedHint(["getAccount"], "")).toContain("a page may send more persisted queries once these answer");
   });

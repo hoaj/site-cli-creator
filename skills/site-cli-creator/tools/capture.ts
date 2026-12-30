@@ -708,7 +708,8 @@ await runTool(async () => {
   const word = (arg: string) => (/^[\w@%+=:,./-]+$/.test(arg) ? arg : `'${arg.replace(/'/g, `'\\''`)}'`);
   const again = allow.length ? `${toolCommand("capture")} ${options.rerun.map(word).join(" ")} ${allowReadFlags(allow.map(word))}` : undefined;
   // A --script that failed may have waited for data such a query held back: its error says how to let them through.
-  const persistedNote = scriptError && again ? ` The --script may have waited for data an aborted persisted query held back. ${persistedHint(persisted, `: ${again}`)}` : "";
+  // Only for an aborted persisted query: `again` may hold only the earlier Capture's REST --allow-read (a refused re-capture).
+  const persistedNote = scriptError && persisted.length && again ? ` The --script may have waited for data an aborted persisted query held back. ${persistedHint(persisted, `: ${again}`)}` : "";
   // A sign-in stalled on an aborted write often ends in a failed --script: say which flag to try in the error too.
   const suspects = [...recording.suspects].sort();
   const suspectNote = suspects.length

@@ -191,6 +191,8 @@ export class CaptureRecorder {
   /** Values seen in bodies, variables and query strings, as sent. Memory only. */
   private readonly values = new Set<string>();
   private readonly valueWords = new Set<string>();
+  /** Other headers' values and their parts (a cookie's, a token's), held only to redact a client header that repeats one. */
+  private readonly headerValues = new Set<string>();
   private readonly linked = new LinkedSlugs();
   private readonly pageData: PageData;
   /** The calls of the write that went through with --write. */
@@ -281,6 +283,15 @@ export class CaptureRecorder {
     this.gestures.delete(tab);
   }
 
+  /** Notes the values of headers headerShape() redacts (a cookie, a Set-Cookie, a token, an id), whole and in parts. */
+  private rememberHeaders(headers: Record<string, string> | undefined): void {
+    for (const [name, value] of Object.entries(headers ?? {})) {
+      const n = name.toLowerCase();
+      if (isClientHeader(n) || HEADER_VALUE_ALLOWLIST.has(n)) continue;
+      for (const part of [value, ...value.split(/[\s;,=]+/)]) if (part.trim().length >= 3) this.headerValues.add(part.trim());
+    }
+  }
+
   private remember(text: string): void {
     const s = text.trim();
     if (s.length < 3 || s.length > 200) return;
@@ -303,6 +314,7 @@ export class CaptureRecorder {
     const path = redactPath(url.pathname);
     const contentType = header(req.headers, "content-type");
     const headers = headerShape(req.headers, undefined, true);
+    this.rememberHeaders(req.headers);
     const claims = bearerClaims(header(req.headers, "authorization"));
     for (const v of url.searchParams.values()) this.remember(v);
 
@@ -546,6 +558,8 @@ export class CaptureRecorder {
       }
     }
     const claims = outcome.headers ? bearerClaims(header(outcome.headers, "authorization")) : undefined;
+    this.rememberHeaders(outcome.headers);
+    this.rememberHeaders(response?.headers);
     // Computed once for a body every call shares (a split batch has a value per call): outlining HTML in JSON is not cheap.
     const ok = response !== undefined && response.status >= 200 && response.status < 300;
     const shared = response && !splitBodies ? embeddedHtml(parsed?.ok ? parsed.value : undefined) : undefined;
@@ -634,9 +648,9 @@ export class CaptureRecorder {
     });
   }
 
-  /** Whether the Capture sent or received `text` as a value (a body's string, a query or form value, variables). */
+  /** Whether the Capture sent or received `text` as a value (a body's string, a query or form value, variables, another header's value or a cookie). */
   private isValue(text: string): boolean {
-    return this.values.has(text.trim());
+    return this.values.has(text.trim()) || this.headerValues.has(text.trim());
   }
 
   /** Whether a path segment (decoded) is the slug of a page in a list the Capture saw. */
@@ -719,7 +733,7 @@ export class CaptureRecorder {
       let k = key;
       let s = shape;
       if (shape.pages) s = { ...s, pages: [...new Set(shape.pages.map((p) => this.redactValues(p, true)))] };
-      // A client-identification header whose value the Capture also saw in a body, a query or variables is a value, not the app's name.
+      // A client-identification header whose value the Capture also saw in a body, a query, variables, another header or a cookie is a value, not the app's name.
       const seen = Object.entries(s.request.headers).filter(([name, value]) => value !== null && isClientHeader(name) && this.isValue(value));
       if (seen.length) s = { ...s, request: { ...s.request, headers: { ...s.request.headers, ...Object.fromEntries(seen.map(([name]) => [name, null])) } } };
       if (shape.kind === "rest") {
