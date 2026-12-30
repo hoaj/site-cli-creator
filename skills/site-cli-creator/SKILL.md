@@ -98,10 +98,11 @@ In the plugin:
 cd <skill>/cli && bun install                       # once per skill, before regen or any CLI run
 cd <skill>/cli && bun src/main.ts login              # auth: login, the user signs in
 cd <skill>/cli && bun run typecheck                  # after writing Contracts and commands
+cd <skill>/cli && bun run test                       # this skill's own tests while developing, none that start Chrome
 cd <skill>/cli && bun src/main.ts check --writes     # every mode, before the PR
 cd <skill>/cli && bun build.ts bun-<os>-<arch> ../bin/<skill>   # optional smoke test of the binary (bin/ is gitignored)
 cd <plugin> && bun run bump <patch|minor|major>      # rewrites every version pin
-cd <plugin> && bun run test                          # every test but those that start Chrome: those are CI's
+cd <plugin> && bun run test                          # every skill's tests but those that start Chrome (those are CI's): before the PR
 ```
 
 ## Versioning

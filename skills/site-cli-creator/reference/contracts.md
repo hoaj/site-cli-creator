@@ -20,7 +20,7 @@ The fixture's `__ORIGIN__` and other `__TOKENS__` are filled in when it is copie
 
 ## Runtime facts
 
-- Imports, from a file in `operations/` or `commands/`: `defineOperation` (and `pickFrom`, for [`needs`](#needs-the-chain)) from `../runtime/operation`, another Operation from its file in `operations/` (`import listInvoices from "./listInvoices"`), `defineCommand` and `inputFailure` from `../runtime/command`, `z` from `zod`. `site.ts` imports `defineSite` from `./runtime/site`.
+- Imports, from a file in `operations/` or `commands/`: `defineOperation` (and `pickFrom`, for [`needs`](#needs-the-chain)) from `../runtime/operation`, another Operation from its file in `operations/` (`import listInvoices from "./listInvoices"`), shared code from its file in `cli/src/lib/` (`import { eventFields } from "../lib/events"`, [below](#commands)), `defineCommand` and `inputFailure` from `../runtime/command`, `z` from `zod`. `site.ts` imports `defineSite` from `./runtime/site`.
 - `call(op, vars)` validates `vars` with `op.variables`, sends the request with the session's headers, classifies the outcome and returns the **parsed `response`** (the Zod output, typed). A GraphQL response keeps its `data` wrapper.
 - A command with no flags has `args: z.object({})`. `--account` and `--confirm` are global: never declare them.
 - `inputFailure(message)` ends the command with exit 2 (input). Use it when a value the user gave does not exist; never throw your own errors for that (anything else thrown is a bug, exit 1).
@@ -272,7 +272,7 @@ export default defineCommand({
 });
 ```
 
-**Shared code between commands** (an output mapper, a URL builder) goes in `cli/src/lib/<name>.ts`, never in `commands/`: `regen.ts` registers only `commands/` files whose default export is a command, and warns about any other file there, and about a command file not named `<noun>-<verb>.ts` after its command (`warnings` in its JSON).
+**Shared code between commands or Operations** (an output mapper, a URL builder, an HTML `fields` map or a response schema two Operations share) goes in `cli/src/lib/<name>.ts`, never in `operations/` (`regen.ts` refuses a file there that is no Operation) or `commands/`: `regen.ts` registers only `commands/` files whose default export is a command, and warns about any other file there, and about a command file not named `<noun>-<verb>.ts` after its command (`warnings` in its JSON).
 
 ```ts
 // cli/src/lib/deals.ts, imported by commands/deal-search.ts as `import { toDeal } from "../lib/deals";`
