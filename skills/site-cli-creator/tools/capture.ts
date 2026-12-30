@@ -670,7 +670,7 @@ async function drive(page: Page, stop: Stop, { startUrl, script, explore }: Opti
 await runTool(async () => {
   const options = await parseOptions(process.argv.slice(2));
   const { skillDir, explore, task, startUrl, origin, loginHosts } = options;
-  const recorder = new CaptureRecorder({ origin, loginHosts, allowWrite: options.write, writeOp: options.writeOp, allowRead: options.allowRead, block: options.block });
+  const recorder = new CaptureRecorder({ origin, loginHosts, allowWrite: options.write, writeOp: options.writeOp, allowRead: options.allowRead, block: options.block, startUrl });
   const context = await launch(options.profile, options.headless);
   const recording = await attachRecorder(context, recorder);
   const page = context.pages()[0] ?? (await context.newPage());

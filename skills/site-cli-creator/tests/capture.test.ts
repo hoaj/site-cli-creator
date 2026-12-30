@@ -140,6 +140,20 @@ async function load() {
 load();
 </script></body></html>`;
 
+// A Next.js pages-router site (#251): a group's events page whose path holds the group's one-word name, its
+// __NEXT_DATA__ naming the route, and the page's data from _next/data and an API, none of which answers with the name.
+const NEXT_GROUP = "kaffeklubben";
+const NEXT_BUILD = "b1d2Xy9QwErTy5UiOp3As";
+const NEXT_DATA_PAGE = `<!doctype html><html><head><script id="__NEXT_DATA__" type="application/json">${JSON.stringify({ props: { pageProps: { group: { urlname: NEXT_GROUP } } }, page: "/[urlname]/events", query: { urlname: NEXT_GROUP }, buildId: NEXT_BUILD })}</script></head><body><main><h1>Events</h1></main><script>
+async function load() {
+  await fetch("/_next/data/${NEXT_BUILD}/en-US/${NEXT_GROUP}/events.json").then((r) => r.json());
+  await fetch("/_next/data/${NEXT_BUILD}/en-US/${NEXT_GROUP}.json").then((r) => r.json());
+  await fetch("/api/groups/${NEXT_GROUP}/members").then((r) => r.json());
+  window.loaded = true;
+}
+load();
+</script></body></html>`;
+
 // An explore walk (#84): the start page loads the profile and fires a write on its own; a link leads
 // to a page whose path holds the customer id; a button there changes route in the page (pushState)
 // to a path holding a word from the profile, then loads settings.
@@ -483,6 +497,9 @@ beforeAll(() => {
       if (url.pathname === "/shop") return new Response("<!doctype html><title>shop</title>", { headers: { "content-type": "text/html" } });
       if (url.pathname === "/tab") return new Response(TAB_PAGE, { headers: { "content-type": "text/html" } });
       if (url.pathname === "/tab-two") return new Response(TAB_TWO_PAGE, { headers: { "content-type": "text/html" } });
+      if (url.pathname === `/${NEXT_GROUP}/events/`) return new Response(NEXT_DATA_PAGE, { headers: { "content-type": "text/html" } });
+      if (url.pathname.startsWith(`/_next/data/${NEXT_BUILD}/`)) return json({ pageProps: { events: [{ title: "t" }] }, __N_SSP: true });
+      if (url.pathname === `/api/groups/${NEXT_GROUP}/members`) return json({ members: [] });
       if (url.pathname === "/next") return new Response(NEXT_PAGE, { headers: { "content-type": "text/html" } });
       if (url.pathname === "/partner/4711" && req.method === "POST") {
         writesReceived.push("server action");
@@ -939,6 +956,21 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
     expect(index.operations.find((o: { operation: string }) => o.operation === "POST /partner/:id")).toMatchObject({ serverAction: true, effectUnknown: true });
     expect(index.operations.find((o: { operation: string }) => o.operation === "GET /partner/:id")).toMatchObject({ rsc: true });
     expect(r.out.hints.join(" ")).toContain("Next.js");
+  }, 120_000);
+
+  test("Next.js: a one-word name in the start URL is :id in the page load, its _next/data paths, an API call, startPath and the file names; no output holds it (#251)", async () => {
+    const r = await capture(join(work, "next-data-skill"), ["--script", join(work, "loaded.ts")], `/${NEXT_GROUP}/events/`);
+    expect(r.code, JSON.stringify(r.out) + r.stderr).toBe(0);
+    expect(r.out.operations.map((o: { operation: string }) => o.operation)).toEqual([
+      "GET /:id/events/",
+      "GET /_next/data/:id/en-US/:id/events.json",
+      "GET /_next/data/:id/en-US/:id.json",
+      "GET /api/groups/:id/members",
+    ]);
+    expect(r.files).toContain("GET-_next-data-id-en-US-id-events.json.shape.json");
+    expect(JSON.parse(readFileSync(join(r.dir, "index.json"), "utf8")).startPath).toBe("/:id/events/");
+    expect(r.files.join("\n")).not.toContain(NEXT_GROUP);
+    expect(r.everything).not.toContain(NEXT_GROUP);
   }, 120_000);
 
   test("--explore: one read-only walk over several pages, Operations grouped by the page that called them, no values in page paths (#84)", async () => {

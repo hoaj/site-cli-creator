@@ -83,11 +83,12 @@ export function namePathParams(path: string): { path: string; params: string[] }
     .split("/")
     .map((seg) => {
       if (!seg.startsWith(":")) return seg;
-      const base = seg.slice(1) || "id";
+      // What follows the name stays after it: a Next.js data path's `:id.json` (#251).
+      const [, base = "id", rest = ""] = /^:([A-Za-z_$][\w$]*)?(.*)$/.exec(seg)!;
       let name = base;
       for (let i = 2; params.includes(name); i++) name = `${base}${i}`;
       params.push(name);
-      return `:${name}`;
+      return `:${name}${rest}`;
     })
     .join("/");
   return { path: named, params };

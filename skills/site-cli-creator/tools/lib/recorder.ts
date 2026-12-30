@@ -9,9 +9,9 @@ import { decodeJwt, onSiteDomain, siteDomain } from "../../starter/skill/cli/src
 import { bodyShape, type BodyShape } from "./body-shape";
 import { graphqlFromBody, graphqlFromSearch, isGraphqlPath, type GraphqlCall } from "./graphql";
 import { embeddedHtml, looksLikeHtml, outlineHasData } from "./html-outline";
-import { LinkedSlugs } from "./linked-slugs";
+import { LinkedSlugs, PageData } from "./linked-slugs";
 import { mergeOperation, type Effect, type OperationShape, type SocketEntry } from "./operation-shape";
-import { claimsShape, mediaType, parseJson, queryShape, redactPath, safeDecode, shapeOf, type Shape } from "./shape";
+import { claimsShape, collectStrings, isNextData, mapSegments, mediaType, parseJson, queryShape, redactPath, safeDecode, shapeOf, type Shape } from "./shape";
 import { isLoginHostName, isSignInForm, isSignInProviderHost, isSignInRequest, isSignInStep, namesChange } from "./sign-in-steps";
 
 /** Header values kept verbatim: they describe the protocol, never the user. */
@@ -123,14 +123,6 @@ export function bearerClaims(authorization: string | undefined): Shape | undefin
   }
 }
 
-/** Every string value inside a JSON value (not its keys: those name fields), for recognising values in URL paths later. */
-function collectStrings(value: unknown, into: (s: string) => void, depth = 0): void {
-  if (depth > 32 || value === null || value === undefined) return;
-  if (typeof value === "string") into(value);
-  else if (Array.isArray(value)) for (const v of value) collectStrings(v, into, depth + 1);
-  else if (typeof value === "object") for (const v of Object.values(value as Record<string, unknown>)) collectStrings(v, into, depth + 1);
-}
-
 function httpHost(url: string): string | null {
   try {
     const u = new URL(url);
@@ -166,6 +158,8 @@ type RecorderOptions = {
   allowRead?: string[];
   /** --block: parts of a URL the Capture never requests, on any host. */
   block?: string[];
+  /** --url: its path's segments are values when the site's data holds them (PageData, #251). */
+  startUrl?: string;
 };
 
 export class CaptureRecorder {
@@ -190,6 +184,7 @@ export class CaptureRecorder {
   private readonly values = new Set<string>();
   private readonly valueWords = new Set<string>();
   private readonly linked = new LinkedSlugs();
+  private readonly pageData: PageData;
   /** The calls of the write that went through with --write. */
   private written: OperationShape[] = [];
   /** Writes aborted on hosts outside the recorded scope: method, host and path, each path redacted so far. */
@@ -220,6 +215,8 @@ export class CaptureRecorder {
     this.writeOp = opts.writeOp?.trim() || undefined;
     this.allowRead = (opts.allowRead ?? []).map((p) => p.trim()).filter(Boolean);
     this.block = opts.block ?? [];
+    const start = opts.startUrl ? new URL(opts.startUrl).pathname.split("/").filter(Boolean).map(safeDecode) : [];
+    this.pageData = new PageData(new Set(start));
   }
 
   /** Named in site.ts or with --login-host, or a well-known sign-in provider's host. */
@@ -547,7 +544,11 @@ export class CaptureRecorder {
     // Shapes are never changed once built, so every call of the request shares this one. A page's texts are never
     // values to redact paths by: a link's label is often a route's name ("Mine regninger" for /mine-regninger).
     const whole = response ? bodyShape(response.body, contentType, parsed) : undefined;
-    if (ok && whole?.kind === "html") this.addLinks(response!.body!.toString("utf8"), planned.url);
+    if (ok && whole?.kind === "html") {
+      const html = response!.body!.toString("utf8");
+      this.addLinks(html, planned.url);
+      this.pageData.addPage(html, planned.url);
+    }
     for (const call of planned.calls) {
       const shape: OperationShape = structuredClone(call.shape);
       if (outcome.headers) {
@@ -606,23 +607,23 @@ export class CaptureRecorder {
 
   /**
    * A redacted path with every segment that matches a value seen in this Capture replaced by
-   * `:id`: a username or a search term the page also sent or received (`/users/jens.hansen`). In a
-   * page's path also the slug of a page in a list the Capture saw (linked-slugs.ts).
+   * `:id`: a username or a search term the page also sent or received (`/users/jens.hansen`), a
+   * Next.js route's value or a segment of the start URL that the site's data names (PageData). In a
+   * page's path, a Next.js data path's included, also the slug of a page in a list the Capture saw (linked-slugs.ts).
    */
   redactValues(path: string, page = false): string {
-    return path
-      .split("/")
-      .map((seg) => {
-        if (!seg || seg.startsWith(":")) return seg;
-        const decoded = safeDecode(seg);
-        if (decoded.length < 3) return seg;
-        if (page && this.linked.has(decoded)) return ":id";
-        // A whole value (`jens.hansen`), or a capitalised word inside one (`Vesterbrogade` from "Vesterbrogade 1").
-        if (this.values.has(decoded)) return ":id";
-        if (/[A-Z]/.test(decoded) && this.valueWords.has(decoded)) return ":id";
-        return seg;
-      })
-      .join("/");
+    const asPage = page || isNextData(path);
+    return mapSegments(path, (seg) => {
+      if (!seg || seg.startsWith(":")) return seg;
+      const decoded = safeDecode(seg);
+      if (decoded.length < 3) return seg;
+      if (asPage && this.linked.has(decoded)) return ":id";
+      if (this.pageData.has(decoded)) return ":id";
+      // A whole value (`jens.hansen`), or a capitalised word inside one (`Vesterbrogade` from "Vesterbrogade 1").
+      if (this.values.has(decoded)) return ":id";
+      if (/[A-Z]/.test(decoded) && this.valueWords.has(decoded)) return ":id";
+      return seg;
+    });
   }
 
   /** Whether a path segment (decoded) is the slug of a page in a list the Capture saw. */

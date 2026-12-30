@@ -599,6 +599,8 @@ describe("draftOperation", () => {
       expect(operationFileName(name!), name).toBe(file!);
     }
     expect(namePathParams("/a/:id/b/:id/c")).toEqual({ path: "/a/:id/b/:id2/c", params: ["id", "id2"] });
+    // A Next.js data path ends in `:id.json` (#251): the param is `id`, `.json` stays after it.
+    expect(namePathParams("/_next/data/:id/en-US/:id.json")).toEqual({ path: "/_next/data/:id/en-US/:id2.json", params: ["id", "id2"] });
   });
 });
 

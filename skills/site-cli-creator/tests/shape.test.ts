@@ -1334,3 +1334,108 @@ describe("the data-is-in-the-HTML hint (#102, #221)", () => {
     expect(captureHints({ ...facts, operations: r.operations() }).join("\n")).toContain(HTML_HINT);
   });
 });
+
+describe("a value in the start URL or in a Next.js route (#251)", () => {
+  const origin = "https://www.shop.example";
+  // Planted values: a one-word name and a place slug of two parts, as a site's urlnames are.
+  const GROUP = "kaffeklubben";
+  const PLACE = "dk--aarhus";
+  const BUILD = "b1d2Xy9QwErTy5UiOp3As";
+  const html = (head: string) => `<!doctype html><html><head>${head}</head><body><main><h1>x</h1></main></body></html>`;
+  /** A Next.js page's `__NEXT_DATA__`: its route, the route's values in `query`, and the site's locales. */
+  const nextData = (page: string, query: Record<string, unknown>, pageProps: unknown = {}, more: Record<string, unknown> = {}) =>
+    `<script id="__NEXT_DATA__" type="application/json">${JSON.stringify({ props: { pageProps }, page, query, buildId: BUILD, locale: "en-US", locales: ["en-US", "da-DK"], defaultLocale: "en-US", ...more })}</script>`;
+  /** A Capture started at `start`, of `calls` ([path, body]: HTML for a page load, JSON for a call), all sent from the start page. */
+  const captured = (start: string, calls: [string, string][]) => {
+    const r = new CaptureRecorder({ origin, startUrl: `${origin}${start}` });
+    for (const [path, body] of calls) {
+      const isJson = /^[{[]/.test(body);
+      const p = r.plan(req({ url: `${origin}${path}`, resourceType: isJson ? "fetch" : "document", page: `${origin}${start}` }))!;
+      r.record(p, { response: { status: 200, headers: { "content-type": isJson ? "application/json" : "text/html" }, body: Buffer.from(body) } });
+    }
+    const ops = r.operations();
+    const files = shapeFileNames(ops, "www.shop.example");
+    // Everything capture.ts writes a path into: the shapes (operation, path, pages), the file names, startPath.
+    const all = [JSON.stringify(ops), ...files, r.redactValues(redactPath(start), true)].join("\n");
+    return { r, ops: ops.map((o) => o.operation), all, hint: slugHint(ops, files, (s) => r.isListedSlug(s)) };
+  };
+
+  test("Next.js: a dynamic segment's value is :id in the page load, its _next/data paths, an API call, pages, startPath and file names; the route's words stay", () => {
+    const { ops, all } = captured(`/${GROUP}/events/`, [
+      // An i18n namespace named like the route's word: a route's word is never a value.
+      [`/${GROUP}/events/`, html(nextData("/[urlname]/events", { urlname: GROUP }, { i18n: { ns: ["common", "events"] } }))],
+      [`/_next/data/${BUILD}/en-US/${GROUP}/events.json`, "{}"],
+      [`/_next/data/${BUILD}/en-US/${GROUP}.json`, "{}"],
+      [`/api/groups/${GROUP}/members`, "{}"],
+    ]);
+    expect(ops).toEqual(["GET /:id/events/", "GET /_next/data/:id/en-US/:id/events.json", "GET /_next/data/:id/en-US/:id.json", "GET /api/groups/:id/members"]);
+    expect(all).not.toContain(GROUP);
+    expect(all).toContain("GET-_next-data-id-en-US-id-events.json.shape.json");
+  });
+
+  test("Next.js: a catch-all's values and a route's value on a page other than the start page are :id too; a locale in the start URL stays", () => {
+    const { ops, all } = captured("/en-US/", [
+      ["/en-US/", html(nextData("/", {}))],
+      [`/en-US/find/${PLACE}/`, html(nextData("/find/[...place]", { place: [PLACE], sort: "newest" }))],
+      [`/_next/data/${BUILD}/en-US/find/${PLACE}.json`, "{}"],
+      ["/api/newest", "{}"],
+    ]);
+    expect(ops).toEqual(["GET /en-US/", "GET /en-US/find/:id/", "GET /_next/data/:id/en-US/find/:id.json", "GET /api/newest"]);
+    expect(all).not.toContain(PLACE);
+  });
+
+  test("Next.js: a page without getServerSideProps (query empty, autoExport) gives its route's values from its own path, locale prefix and trailing slash aside", () => {
+    const OTHER = "strikkecafeen";
+    const { ops, all } = captured(`/${GROUP}/events/`, [
+      [`/${GROUP}/events/`, html(nextData("/[urlname]/events", {}, {}, { autoExport: true }))],
+      [`/api/groups/${GROUP}/members`, "{}"],
+      [`/da-DK/${OTHER}/events`, html(nextData("/[urlname]/events", {}, {}, { autoExport: true, locale: "da-DK" }))],
+      [`/api/groups/${OTHER}/members`, "{}"],
+      [`/find/${PLACE}/`, html(nextData("/find/[...place]", {}, {}, { autoExport: true }))],
+      [`/api/places/${PLACE}`, "{}"],
+    ]);
+    expect(ops).toEqual(["GET /:id/events/", "GET /api/groups/:id/members", "GET /da-DK/:id/events", "GET /find/:id/", "GET /api/places/:id"]);
+    expect(all).not.toContain(GROUP);
+    expect(all).not.toContain(OTHER);
+    expect(all).not.toContain(PLACE);
+  });
+
+  test("Next.js: a root catch-all (a headless CMS's /[[...slug]]) holds the site's routes: the start segment, its data path and an API segment stay", () => {
+    const { ops } = captured("/kalender", [
+      ["/kalender", html(nextData("/[[...slug]]", { slug: ["kalender"] }, { page: { slug: "kalender", tabs: ["events"] } }))],
+      [`/_next/data/${BUILD}/kalender.json`, "{}"],
+      ["/api/kalender/events", "{}"],
+      ["/kalender/events", html(nextData("/[[...slug]]", {}, {}, { autoExport: true }))],
+      ["/api/events/upcoming", "{}"],
+    ]);
+    expect(ops).toEqual(["GET /kalender", "GET /_next/data/:id/kalender.json", "GET /api/kalender/events", "GET /kalender/events", "GET /api/events/upcoming"]);
+  });
+
+  test("a segment of the start URL that a page's inline JSON holds is :id in every path; one it does not hold stays, and the JSON redacts no other path", () => {
+    const state = `<script type="application/json">${JSON.stringify({ group: { urlname: GROUP, place: PLACE }, tabs: ["members"] })}</script>`;
+    const { ops, all } = captured(`/${PLACE}/${GROUP}/events`, [
+      [`/${PLACE}/${GROUP}/events`, html(state)],
+      [`/api/groups/${GROUP}/events?near=x`, "{}"],
+      [`/api/places/${PLACE}`, "{}"],
+      ["/api/members", "{}"],
+    ]);
+    expect(ops).toEqual(["GET /:id/:id/events", "GET /api/groups/:id/events", "GET /api/places/:id", "GET /api/members"]);
+    expect(all).not.toContain(GROUP);
+    expect(all).not.toContain(PLACE);
+  });
+
+  test("a _next/data path is judged as the page it mirrors: its last segment without .json, a listed slug included, and the hint", () => {
+    expect(redactPath(`/_next/data/${BUILD}/en-US/events/12345.json`)).toBe("/_next/data/:id/en-US/events/:id.json");
+    expect(redactPath("/api/events/12345.json")).toBe("/api/events/:id");
+    const slugs = ["koncert-i-parken", "jazz-i-den-gamle-have", "marked-paa-torvet"];
+    const list = html("").replace("<h1>x</h1>", `<ul>${slugs.map((s) => `<li><a href="/kalender/${s}">x</a></li>`).join("")}</ul>`);
+    const { ops, all } = captured("/kalender", [
+      ["/kalender", list],
+      [`/_next/data/${BUILD}/kalender/${slugs[0]}.json`, "{}"],
+    ]);
+    expect(ops).toEqual(["GET /kalender", "GET /_next/data/:id/kalender/:id.json"]);
+    expect(all).not.toContain(slugs[0]);
+    // A title's slug no list named: the hint, as for its page load.
+    expect(captured("/", [[`/_next/data/${BUILD}/kalender/bogaften-i-kaelderen.json`, "{}"]]).hint).toContain("bogaften-i-kaelderen");
+  });
+});
