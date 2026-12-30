@@ -4,7 +4,7 @@ import type { Request } from "playwright-core";
 import type { SignedIn } from "./call";
 import { closeContext, launch, launchInMemory, neverRequest, profileState, refuseNever, signInRefuses } from "./chrome-context";
 import { ContractError, NeverConflict, note } from "./envelope";
-import { neverRuleLabel } from "./never";
+import { neverRuleLabel, requestLabel } from "./never";
 import { ensureProfileDir } from "./session";
 import { htmlMatches } from "./html";
 import { effectiveOrigin, isTest, rebase, refreshGrant, signedOutUrl, tokenMatches, type Env, type NeverRule, type Site } from "./site";
@@ -204,12 +204,6 @@ export async function chromeLogin(site: Site, options: LoginOptions): Promise<Si
   } finally {
     await closeContext(context);
   }
-}
-
-/** `<METHOD> <host><path>`, no query: how the sign-in window names a request site.never aborted. */
-function requestLabel(method: string, url: string): string {
-  const u = URL.canParse(url) ? new URL(url) : undefined;
-  return `${method} ${u ? `${u.host}${u.pathname}` : "?"}`;
 }
 
 /** A request body's text as keep and refreshGrant see it: parsed JSON, a form as an object, else undefined. */
