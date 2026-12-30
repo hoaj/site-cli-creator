@@ -271,6 +271,15 @@ export function compareWrite(site: Site, op: Operation, req: Captured | undefine
       return { operation: op.name, fingerprint: fp("request", "", "body_type"), diff: [{ path: "", code: "body_type", expected, received }] };
     }
   }
+  if (op.persistedQuery) {
+    // A persisted write's hash is part of its request: the frontend's next build sends another, and the server then
+    // no longer knows the Contract's (#250). Compared here, since check never sends a write. The hash is never printed.
+    const doc: any = graphqlDocs(req.body).find((d: any) => d?.operationName === op.name);
+    if (doc?.extensions?.persistedQuery?.sha256Hash !== op.persistedQuery.sha256Hash) {
+      const path = "extensions.persistedQuery.sha256Hash";
+      return { operation: op.name, fingerprint: fp("request", path, "persisted_hash"), diff: [{ path, code: "persisted_hash" }] };
+    }
+  }
   const vars = capturedVariables(op, req);
   const parsed = op.variables.safeParse(vars);
   if (parsed.success) return null;

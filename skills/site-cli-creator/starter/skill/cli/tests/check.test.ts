@@ -391,6 +391,19 @@ describe("check over writes", () => {
     expect(JSON.stringify(changed)).not.toContain("SECRET");
   });
 
+  test("compareWrite: a persisted write whose page now sends another hash, or none, is request Drift; the same hash passes (#250)", () => {
+    const hash = "c".repeat(64);
+    const write = defineOperation({ ...listProducts, name: "addNote", effect: "write", persistedQuery: { sha256Hash: hash } });
+    const sent = (h?: string) =>
+      req("POST", `${origin}/graphql`, { operationName: "addNote", variables: { customerId: "C" }, ...(h ? { extensions: { persistedQuery: { version: 1, sha256Hash: h } } } : { query: "mutation addNote { x }" }) });
+    expect(compareWrite(site, write, sent(hash))).toBeNull();
+    for (const r of [sent("d".repeat(64)), sent()]) {
+      const drift = compareWrite(site, write, r);
+      expect(drift?.fingerprint).toBe("acme:shop:addNote:request:extensions.persistedQuery.sha256Hash:persisted_hash");
+      expect(JSON.stringify(drift)).not.toContain("d".repeat(64));
+    }
+  });
+
   test("parseCaptured reads a request body by its content-type: JSON, form, else text", () => {
     expect(parseCaptured('{"name":"N"}', "application/json; charset=utf-8")).toEqual({ name: "N" });
     expect(parseCaptured("name=New+Name&tag=a%26b", "application/x-www-form-urlencoded;charset=UTF-8")).toEqual({ name: "New Name", tag: "a&b" });
