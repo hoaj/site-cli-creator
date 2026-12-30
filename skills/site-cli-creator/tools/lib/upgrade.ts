@@ -126,7 +126,7 @@ const SITE_CODE = [/^cli\/src\/site\.ts$/, /^cli\/src\/registry\.ts$/, /^cli\/sr
 /**
  * Renders one version's Starter code for this plugin into `out`, laid out like the plugin's repo root, with
  * the plugin's current version in every pin, so two renders differ only where the Starter code changed.
- * `generatorVersion` fills __GENERATOR_VERSION__, which add-skill also filled with the plugin's generatedWith.
+ * `generatorVersion` fills __GENERATOR_VERSION__, which add-skill fills with the version it copies (site.ts is the site's code: never merged).
  */
 export function renderStarter(starter: string, out: string, state: PluginState, generatorVersion: string): void {
   const tokens: Tokens = { ...state.tokens, GENERATOR_VERSION: generatorVersion };

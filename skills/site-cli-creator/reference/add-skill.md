@@ -18,6 +18,8 @@ Done when the skill's Tasks pass `check --writes`, and (outside `new`) the PR, w
 
 For `login`, confirm the maintainer's own account can perform every Task.
 
+Compare the plugin's `generated.json` `generatedWith` with this generator's version (`.claude-plugin/plugin.json` two levels above `<gen>`). When it is older, offer `upgrade` first, as its own PR ([upgrade.md](upgrade.md)): a skill added now gets this generator's Starter code while the plugin's other parts keep theirs. When it is newer, update the generator first. `add-skill.ts` says the same in `warnings`.
+
 Ask **daily check** with your question tool (AskUserQuestion in Claude Code; else in plain words), every time, as its own question with two options:
 
 - **On (recommended):** each morning the repo's CI runs this skill's read-only `check` against the site, and Drift opens an issue for `fix` before a user hits it. A login skill also needs a CI session stored as a secret (the README's "Daily drift check"); until then it is skipped with a notice.

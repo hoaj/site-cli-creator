@@ -9,10 +9,11 @@ import { parseFlags, requireKebab } from "./lib/args";
 import { addSkillToManifests, readJson, writeJson } from "./lib/manifests";
 import { fail, runTool } from "./lib/output";
 import { generatorVersion, starterDir, toolCommand } from "./lib/paths";
-import { generatedPath, pluginTokens, readGenerated, readManifest, recordedLayout, withPluginLock } from "./lib/plugin-files";
+import { generatedPath, pluginTokens, readGenerated, readManifest, recordedLayout, SEMVER, withPluginLock } from "./lib/plugin-files";
 import { copySkillStarter, sessionEnv, unwiredSessions, wireSessions } from "./lib/render";
 import { parseOrigin, repoFromManifest, requireDir } from "./lib/scaffold";
 import { assertNoTokens, type Tokens } from "./lib/template";
+import { compareVersions } from "./lib/upgrade";
 
 const USAGE = "bun tools/add-skill.ts --dir <plugin> --skill <name> --origin <url> --auth login|none --daily-check on|off";
 
@@ -54,8 +55,8 @@ await runTool(async () => {
   const tokens: Tokens = {
     ...pluginTokens({ ...manifest, repo, maintainer: generated?.maintainer }),
     SKILL: skill,
-    // The version the plugin was created with (SPEC §5), not this generator's, when they differ.
-    GENERATOR_VERSION: generated?.generatedWith ?? generatorVersion(),
+    // The Starter version this skill is copied from, as its generated.json record says (SPEC §5).
+    GENERATOR_VERSION: generatorVersion(),
     ORIGIN: origin,
     AUTH: values.auth,
     PREFIX,
@@ -68,6 +69,16 @@ await runTool(async () => {
   if (!/^\s*dailyCheck: true,$/m.test(siteSource)) fail("starter/skill's site.ts has no `dailyCheck: true,` line");
   writeFileSync(sitePath, siteSource.replace(/^(\s*dailyCheck: )true,$/m, `$1${dailyCheck === "on"},`));
   assertNoTokens(skillDir);
+  const warnings: string[] = [];
+  const g = generated?.generatedWith;
+  const v = generatorVersion();
+  if (g !== undefined && SEMVER.test(g)) {
+    if (compareVersions(g, v) < 0) {
+      warnings.push(`the plugin is at ${g} (generated.json's generatedWith), this generator at ${v}: the new skill gets the ${v} Starter code and the plugin's other parts keep ${g}. To keep them in step, run upgrade first, in its own PR (reference/upgrade.md)`);
+    } else if (compareVersions(g, v) > 0) {
+      warnings.push(`the plugin is at ${g} (generated.json's generatedWith), newer than this generator (${v}): the new skill got the older ${v} Starter code. Update the generator first (/plugin marketplace update hoaj), then remove skills/${skill} and run add-skill again`);
+    }
+  }
   const { manifests, wired } = withPluginLock(pluginDir, () => {
     const manifests = addSkillToManifests(pluginDir, skill);
     // The Starter version this skill was copied from: upgrade merges from it (SPEC §5).
@@ -81,6 +92,8 @@ await runTool(async () => {
     return { manifests, wired };
   });
 
+  if (!wired) warnings.push(unwiredSessions(sessionEnv(plugin, skill)));
+
   return {
     skillDir,
     plugin,
@@ -91,7 +104,7 @@ await runTool(async () => {
     version,
     files: files.sort(),
     manifests,
-    ...(wired ? {} : { warnings: [unwiredSessions(sessionEnv(plugin, skill))] }),
+    ...(warnings.length ? { warnings } : {}),
     next: `${toolCommand("capture")} --skill-dir ${skillDir} --task <slug> --url <start>`,
   };
 });

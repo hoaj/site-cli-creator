@@ -286,6 +286,7 @@ describe("add-skill.ts", () => {
     expect(r.code).toBe(0);
     expect(r.out).toMatchObject({ plugin: "shop", skill: "shop-web", origin: "https://www.shop.example", auth: "login", dailyCheck: true, version: "0.1.0" });
     expect(r.out.manifests.sort()).toEqual([".claude-plugin/plugin.json", ".cursor-plugin/plugin.json", ".github/plugin/plugin.json"]);
+    expect(r.out.warnings).toBeUndefined();
 
     const skill = join(plugin, "skills", "shop-web");
     const site = readFileSync(join(skill, "cli/src/site.ts"), "utf8");
@@ -309,18 +310,30 @@ describe("add-skill.ts", () => {
     expect(readJson(join(plugin, ".codex-plugin/plugin.json")).skills).toBe("./skills/");
   });
 
-  test("generatedWith comes from generated.json (the version the plugin was created with), and next is absolute", () => {
+  test("a plugin at another generator version: the new skill's site.ts names the Starter version it was copied from, as its record does, and warnings say what to do (#286)", () => {
     const generated = join(plugin, "generated.json");
     const before = readFileSync(generated, "utf8");
+    const add = (skill: string, host: string) => run(ADD_SKILL, ["--dir", plugin, "--skill", skill, "--origin", `https://${host}.shop.example`, "--auth", "none", "--daily-check", "on"]);
     writeFileSync(generated, JSON.stringify({ generatedWith: "0.0.9", maintainer: "alice" }));
     try {
-      const r = run(ADD_SKILL, ["--dir", plugin, "--skill", "shop-old", "--origin", "https://old.shop.example", "--auth", "none", "--daily-check", "on"]);
+      const r = add("shop-old", "old");
       expect(r.code).toBe(0);
-      expect(readFileSync(join(plugin, "skills/shop-old/cli/src/site.ts"), "utf8")).toContain('generatedWith: "0.0.9"');
+      expect(readFileSync(join(plugin, "skills/shop-old/cli/src/site.ts"), "utf8")).toContain(`generatedWith: "${generatorVersion()}"`);
+      expect(readJson(generated).skills["shop-old"]).toBe(generatorVersion());
+      expect(r.out.warnings).toEqual([expect.stringContaining("upgrade")]);
+      expect(r.out.warnings[0]).toContain("0.0.9");
+      expect(r.out.warnings[0]).toContain(generatorVersion());
       expect(r.out.next).toStartWith(`bun ${join(SKILL_ROOT, "tools", "capture.ts")} --skill-dir `);
+
+      writeFileSync(generated, JSON.stringify({ generatedWith: "99.0.0", maintainer: "alice" }));
+      const newer = add("shop-new", "new");
+      expect(newer.code).toBe(0);
+      expect(newer.out.warnings).toEqual([expect.stringContaining("99.0.0")]);
+      expect(newer.out.warnings[0]).toContain("Update the generator");
     } finally {
       writeFileSync(generated, before);
       rmSync(join(plugin, "skills/shop-old"), { recursive: true, force: true });
+      rmSync(join(plugin, "skills/shop-new"), { recursive: true, force: true });
     }
   });
 
