@@ -65,7 +65,6 @@ await runTool(async () => {
   const auth = moved?.auth ?? (values.auth as Auth);
   const site = moved?.site ?? (values.site !== undefined ? parseHttpUrl(values.site, "site").origin : origin);
   const skillDir = join(pluginDir, "skills", skill);
-  if (existsSync(skillDir)) fail(`${skillDir} already exists`);
   const skillStarter = requireDir(join(starterDir(), "skill"), "starter/skill");
 
   const tokens: Tokens = {
@@ -79,26 +78,28 @@ await runTool(async () => {
     PREFIX,
     PLUGIN_DIR,
   };
-  const files = copySkillStarter(skillStarter, skillDir, tokens, layout, version);
   const warnings: string[] = [];
-  if (moved) warnings.push(...carrySkill(moved, skillDir, { plugin, repo, version, generatedWith: generatorVersion() }));
-  // The maintainer's answer to the daily drift check question (SPEC §10): the Starter's line says true.
-  const sitePath = join(skillDir, "cli", "src", "site.ts");
-  const siteSource = readFileSync(sitePath, "utf8");
-  const dailyCheckLine = /^(\s*dailyCheck: )(?:true|false),$/m;
-  if (!dailyCheckLine.test(siteSource)) fail("starter/skill's site.ts has no `dailyCheck: true,` line");
-  writeFileSync(sitePath, siteSource.replace(dailyCheckLine, `$1${dailyCheck === "on"},`));
-  assertNoTokens(skillDir);
-  const g = generated?.generatedWith;
-  const v = generatorVersion();
-  if (g !== undefined && SEMVER.test(g)) {
-    if (compareVersions(g, v) < 0) {
-      warnings.push(`the plugin is at ${g} (generated.json's generatedWith), this generator at ${v}: the new skill gets the ${v} Starter code and the plugin's other parts keep ${g}. To keep them in step, run upgrade first, in its own PR (reference/upgrade.md)`);
-    } else if (compareVersions(g, v) > 0) {
-      warnings.push(`the plugin is at ${g} (generated.json's generatedWith), newer than this generator (${v}): the new skill got the older ${v} Starter code. Update the generator first (/plugin marketplace update hoaj), then remove skills/${skill} and run add-skill again`);
+  // Locked before the first write, so a run that times out leaves nothing behind.
+  const { files, manifests, wired } = withPluginLock(pluginDir, () => {
+    if (existsSync(skillDir)) fail(`${skillDir} already exists`);
+    const files = copySkillStarter(skillStarter, skillDir, tokens, layout, version);
+    if (moved) warnings.push(...carrySkill(moved, skillDir, { plugin, repo, version, generatedWith: generatorVersion() }));
+    // The maintainer's answer to the daily drift check question (SPEC §10): the Starter's line says true.
+    const sitePath = join(skillDir, "cli", "src", "site.ts");
+    const siteSource = readFileSync(sitePath, "utf8");
+    const dailyCheckLine = /^(\s*dailyCheck: )(?:true|false),$/m;
+    if (!dailyCheckLine.test(siteSource)) fail("starter/skill's site.ts has no `dailyCheck: true,` line");
+    writeFileSync(sitePath, siteSource.replace(dailyCheckLine, `$1${dailyCheck === "on"},`));
+    assertNoTokens(skillDir);
+    const g = generated?.generatedWith;
+    const v = generatorVersion();
+    if (g !== undefined && SEMVER.test(g)) {
+      if (compareVersions(g, v) < 0) {
+        warnings.push(`the plugin is at ${g} (generated.json's generatedWith), this generator at ${v}: the new skill gets the ${v} Starter code and the plugin's other parts keep ${g}. To keep them in step, run upgrade first, in its own PR (reference/upgrade.md)`);
+      } else if (compareVersions(g, v) > 0) {
+        warnings.push(`the plugin is at ${g} (generated.json's generatedWith), newer than this generator (${v}): the new skill got the older ${v} Starter code. Update the generator first (/plugin marketplace update hoaj), then remove skills/${skill} and run add-skill again`);
+      }
     }
-  }
-  const { manifests, wired } = withPluginLock(pluginDir, () => {
     const manifests = addSkillToManifests(pluginDir, skill);
     // The Starter version this skill was copied from: upgrade merges from it (SPEC §5).
     if (generated?.generatedWith !== undefined) {
@@ -108,7 +109,7 @@ await runTool(async () => {
       writeJson(genPath, { ...current, skills: { ...skills, [skill]: generatorVersion() } });
     }
     const wired = auth !== "login" || layout !== "standalone" || wireSessions(pluginDir, sessionEnv(plugin, skill));
-    return { manifests, wired };
+    return { files, manifests, wired };
   });
 
   if (!wired) warnings.push(unwiredSessions(sessionEnv(plugin, skill)));

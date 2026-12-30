@@ -398,6 +398,7 @@ describe("add-skill.ts", () => {
     expect(stuck.out.error.message).toContain(lock);
     expect(existsSync(lock)).toBe(true);
     expect(readJson(join(dir, ".claude-plugin/plugin.json")).skills).not.toContain("./skills/shop-b");
+    expect(existsSync(join(dir, "skills/shop-b"))).toBe(false);
     rmSync(lock);
   }, 30_000);
 });

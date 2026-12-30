@@ -61,7 +61,7 @@ export function pluginTokens(info: { plugin: string; repo: string; description: 
   return { PLUGIN: info.plugin, REPO: info.repo, OWNER: owner, DESCRIPTION: info.description, MAINTAINER: info.maintainer ?? owner };
 }
 
-/** Held while add-skill writes the files every skill of the plugin shares, so parallel runs keep each other's entries. */
+/** Held while add-skill writes into the plugin, so parallel runs keep each other's entries in the files every skill shares. */
 export const PLUGIN_LOCK = ".site-cli-creator.lock";
 const LOCK_WAIT_MS = 10_000;
 
@@ -74,7 +74,7 @@ export function withPluginLock<T>(dir: string, fn: () => T): T {
       break;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      if (Date.now() > deadline) fail(`another add-skill run has held ${path} for 10 s. If none is running (one was killed), delete that file and run again`);
+      if (Date.now() > deadline) fail(`another add-skill run has held ${path} for 10 s. If none is running (one was killed), delete that file, and the killed run's skills/<skill>/ if it left one, and run again`);
       Bun.sleepSync(50);
     }
   }
