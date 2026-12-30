@@ -45,6 +45,26 @@ export function firstAuthorized(c: Pick<CaptureFacts, "operations" | "loginHosts
   );
 }
 
+/**
+ * The persisted GraphQL queries (hash only, sent by POST: `effectUnknown`, not a server action) a Capture aborted (#249):
+ * each one may be a read the page needed, which --allow-read lets through.
+ */
+export function persistedAborted(operations: OperationShape[]): string[] {
+  return operations.filter((op) => op.kind === "graphql" && op.effectUnknown && op.aborted > 0).map((op) => op.operation);
+}
+
+/** What to do about persisted queries a Capture aborted (#249); `rerun` follows the flags: where the command is, or the command. */
+export function persistedHint(persisted: string[], rerun: string): string {
+  const one = persisted.length === 1;
+  return (
+    `effectUnknown: ${persisted.join(", ")} ${one ? "is a persisted GraphQL query" : "are persisted GraphQL queries"} (hash only), treated as a write and aborted. If ${one ? "it only reads" : "they only read"}, capture again with ${allowReadFlags(persisted)}${rerun}. ` +
+    `Check first that ${one ? "it changes" : "each one changes"} nothing on the site: a write named there goes through for real.`
+  );
+}
+
+/** `--allow-read <a> --allow-read <b>`. */
+export const allowReadFlags = (operations: string[]) => operations.map((op) => `--allow-read ${op}`).join(" ");
+
 /** The hint for requests --block aborted; also in the error of a failed --script, which --block may have caused. */
 export const BLOCKED_HINT =
   "--block aborted requests (blockedRequests) the page's own scripts may have needed. If the Task's data never appeared, answer it inside the page: in --script, page.route('<its URL>', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: '<a made-up answer of its shape>' })), then page.reload(). A page.route cannot guard the first load, but after the reload the page gets the script's answer and the request never reaches the site (reference/add-task.md, --script).";
@@ -74,9 +94,8 @@ export function captureHints(c: CaptureFacts): string[] {
         ". Check the aborted writes below and capture again (with --write-op <operation> to name the Task's write).",
     );
   }
-  if (c.operations.some((op) => op.effectUnknown && !op.serverAction)) {
-    hints.push("effectUnknown: a persisted GraphQL query (hash only) was treated as a write and aborted. If it only reads, capture again with --allow-read <operationName>.");
-  }
+  const persisted = persistedAborted(c.operations);
+  if (persisted.length > 0) hints.push(persistedHint(persisted, c.write ? "" : " (next is that command)"));
   if (c.operations.some((op) => op.serverAction || op.rsc)) {
     hints.push(
       "Next.js: serverAction (a POST with a next-action header) and rsc (a text/x-component stream) are never Operations. If an aborted server action broke the page, capture again with --allow-read <its path>. Look for the JSON /api route the page also calls (reference/add-task.md, Next.js sites).",

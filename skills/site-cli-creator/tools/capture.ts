@@ -15,7 +15,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { BrowserContext, Page, Request, WebSocketRoute } from "playwright-core";
 import { parseFlags, requireKebab } from "./lib/args";
-import { BLOCKED_HINT, captureHints } from "./lib/capture-hints";
+import { allowReadFlags, BLOCKED_HINT, captureHints, persistedAborted, persistedHint } from "./lib/capture-hints";
 import { writeJson } from "./lib/manifests";
 import { slugHint } from "./lib/linked-slugs";
 import { EXPLORE, markers, shapeFileNames, type CaptureEntry } from "./lib/operation-shape";
@@ -274,6 +274,8 @@ type Options = {
   block: string[];
   profile: string;
   headless: boolean;
+  /** This Capture's flags again, its paths absolute so they run from any folder, without --write (#249 `next`). */
+  rerun: string[];
 };
 
 async function parseOptions(argv: string[]): Promise<Options> {
@@ -336,6 +338,19 @@ async function parseOptions(argv: string[]): Promise<Options> {
   const origin = values.origin ? parseOrigin(values.origin) : (site.origin ?? new URL(startUrl).origin);
   const loginHosts = [...site.loginHosts, ...values["login-host"]].map(loginHostName);
   if (values["write-op"] && !values.write) fail("--write-op needs --write");
+  const profile = resolve(values.profile ?? join(homedir(), ".site-cli-creator", "profile"));
+  const rerun = [
+    ...["--skill-dir", skillDir],
+    ...(explore ? ["--explore"] : ["--task", task]),
+    ...["--url", startUrl],
+    ...values["allow-read"].flatMap((a) => ["--allow-read", a]),
+    ...block.flatMap((b) => ["--block", b]),
+    ...(values.script ? ["--script", resolve(values.script)] : []),
+    ...(values.profile ? ["--profile", profile] : []),
+    ...(values.headless ? ["--headless"] : []),
+    ...(values.origin ? ["--origin", values.origin] : []),
+    ...values["login-host"].flatMap((h) => ["--login-host", h]),
+  ];
   return {
     skillDir,
     explore,
@@ -349,8 +364,9 @@ async function parseOptions(argv: string[]): Promise<Options> {
     writeOp: values["write-op"],
     allowRead: values["allow-read"],
     block,
-    profile: resolve(values.profile ?? join(homedir(), ".site-cli-creator", "profile")),
+    profile,
     headless: values.headless,
+    rerun,
   };
 }
 
@@ -498,7 +514,13 @@ async function attachRecorder(context: BrowserContext, recorder: CaptureRecorder
     } else if (plan && recorder.shouldAbort(plan)) {
       aborted.add(req);
       const names = plan.calls.map((c) => c.shape.operation).join(", ");
-      once(`aborted write: ${names}`);
+      // A persisted query may be the read the page needs (#249): name the way out at once, as for a server action.
+      const persisted = plan.calls.filter((c) => c.shape.kind === "graphql" && c.shape.effectUnknown).map((c) => c.shape.operation);
+      const one = persisted.length === 1;
+      once(
+        `aborted write: ${names}` +
+          (persisted.length ? ` (${one ? "a persisted query" : "persisted queries"}: if ${one ? "it only reads" : "they only read"}, capture again with ${allowReadFlags(persisted)})` : ""),
+      );
       // A read Task aborts Next.js server actions too, and the page may show an error: say why at once.
       const path = plan.calls[0]?.shape.path;
       if (plan.serverAction && path && !hintedActions.has(path)) {
@@ -661,6 +683,13 @@ await runTool(async () => {
 
   const operations = recorder.operations();
   const dir = join(skillDir, "captures", task);
+  // A read Capture that aborted persisted queries (#249): this same Capture again, with one --allow-read for each.
+  // Never for --write: running it again would send the Task's write again.
+  const persisted = options.write ? [] : persistedAborted(operations);
+  const word = (arg: string) => (/^[\w@%+=:,./-]+$/.test(arg) ? arg : `'${arg.replace(/'/g, `'\\''`)}'`);
+  const again = persisted.length ? `${toolCommand("capture")} ${options.rerun.map(word).join(" ")} ${allowReadFlags(persisted)}` : undefined;
+  // A --script that failed may have waited for data such a query held back: its error says how to let them through.
+  const persistedNote = scriptError && again ? ` The --script may have waited for data an aborted persisted query held back. ${persistedHint(persisted, `: ${again}`)}` : "";
   // A sign-in stalled on an aborted write often ends in a failed --script: say which flag to try in the error too.
   const suspects = [...recording.suspects].sort();
   const suspectNote = suspects.length
@@ -697,7 +726,7 @@ await runTool(async () => {
       : keptFor === "lost"
         ? `${lost.map((l) => l.operation).join(", ")} answered with data in it and now ${lost.length === 1 ? "answers" : "answer"} ${[...new Set(lost.map((l) => l.status))].sort().join(" or ")}, and this Capture's data calls answered only ${denials!.join(" or ")} (sign-in steps aside), so it never replaces an earlier one. If the Task's data is in the page's HTML and you are signed out, sign in and capture again`
         : "its --script failed, and a failed Capture never replaces an earlier one: it may have stopped before some of the Task's calls";
-  if (kept) fail(`${why}the earlier Capture in ${dir} was kept as it was: ${because}.${suspectNote}${refusedNote}${deniedNote}${blockNote}`, blocked);
+  if (kept) fail(`${why}the earlier Capture in ${dir} was kept as it was: ${because}.${suspectNote}${refusedNote}${deniedNote}${blockNote}${persistedNote}`, blocked);
   const files = shapeFileNames(operations, new URL(origin).hostname);
   mkdirSync(dir, { recursive: true });
   clearPreviousCapture(dir);
@@ -733,7 +762,7 @@ await runTool(async () => {
   };
   writeJson(join(dir, "index.json"), index);
 
-  if (scriptError) fail(`--script failed: ${firstLine(scriptError.message)} (shapes so far written to ${dir}).${suspectNote}${refusedNote}${deniedNote}${blockNote}`, blocked);
+  if (scriptError) fail(`--script failed: ${firstLine(scriptError.message)} (shapes so far written to ${dir}).${suspectNote}${refusedNote}${deniedNote}${blockNote}${persistedNote}`, blocked);
   const hints = captureHints({
     refused,
     denied,
@@ -767,6 +796,6 @@ await runTool(async () => {
     ...(blockedRequests.length ? { blockedRequests } : {}),
     ...(blockedElsewhere.length ? { blockedElsewhere } : {}),
     ...(hints.length ? { hints } : {}),
-    ...(explore ? { next: `${toolCommand("split-capture")} --skill-dir ${skillDir} --task <slug> --op <operation>` } : {}),
+    ...(again ? { next: again } : explore ? { next: `${toolCommand("split-capture")} --skill-dir ${skillDir} --task <slug> --op <operation>` } : {}),
   };
 });

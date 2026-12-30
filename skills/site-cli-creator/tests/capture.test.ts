@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Server } from "bun";
@@ -84,6 +84,24 @@ document.getElementById("save").onclick = () =>
     .then(() => (window.saved = "sent"), () => (window.saved = "blocked"));
 load();
 </script></body></html>`;
+
+// A frontend that sends every GraphQL read as a persisted query, by POST with only a hash (#249).
+const PERSISTED_PAGE = `<!doctype html><html><body><script>
+async function load() {
+  for (const operationName of ["searchEvents", "listCategories"]) {
+    const answer = await fetch("/graphql", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({
+      operationName, variables: { first: 10 }, extensions: { persistedQuery: { version: 1, sha256Hash: "ab12" } },
+    }) }).catch(() => undefined);
+    // The Task's data shows only when its query answered.
+    if (answer?.ok) document.body.insertAdjacentHTML("beforeend", '<div class="event"></div>');
+  }
+  window.loaded = true;
+}
+load();
+</script></body></html>`;
+
+// A search word typed into --url (#249): capture.ts's next repeats it, and nothing else in the output does.
+const PLANTED_SEARCH = "Strandkiosken";
 
 // A REST search whose URL parameter is called `query` (#33): the typed word is a value.
 const SEARCH_WORD = "Fjordkaffe";
@@ -469,6 +487,7 @@ beforeAll(() => {
       if (url.pathname === "/search") return new Response(SEARCH_PAGE, { headers: { "content-type": "text/html" } });
       if (url.pathname === "/api/search/suppliers") return json({ items: [{ name: `${SEARCH_WORD} ApS`, id: CUSTOMER_ID }] });
       if (url.pathname === "/side-effect") return new Response(SIDE_EFFECT_PAGE, { headers: { "content-type": "text/html" } });
+      if (url.pathname === "/persisted") return new Response(PERSISTED_PAGE, { headers: { "content-type": "text/html" } });
       if (url.pathname === "/api/settings" && req.method === "POST") {
         writesReceived.push("POST /api/settings");
         return json({ theme: "dark" });
@@ -498,6 +517,10 @@ beforeAll(() => {
         if (body.operationName === "createQuote" || body.operationName === "cancelSubscription") {
           writesReceived.push(body.operationName);
           return json({ data: { [body.operationName]: { id: "q" } } });
+        }
+        if (body.operationName === "searchEvents" || body.operationName === "listCategories") {
+          writesReceived.push(body.operationName);
+          return json({ data: { [body.operationName]: { items: [{ id: "e-1", title: "x" }] } } });
         }
         if (body.operationName === "addNote") {
           writesReceived.push("addNote");
@@ -755,6 +778,60 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
     const op = (r.out.operations as { operation: string }[]).find((o) => o.operation === "cancelSubscription");
     expect(op).toMatchObject({ allowedRead: true, aborted: 0 });
   }, 120_000);
+
+  test("#249: an aborted persisted query names its --allow-read on stderr at once, and next is this capture command again with one --allow-read per such query, which lets them through", async () => {
+    writesReceived = [];
+    // Relative paths, from the folder they are relative to: next must still run from any other folder.
+    mkdirSync(join(work, "persisted-skill"), { recursive: true });
+    const first = Bun.spawn(
+      [process.execPath, CAPTURE, "--skill-dir", "persisted-skill", "--task", "profile-show", "--url", `http://127.0.0.1:${server.port}/persisted?q=${PLANTED_SEARCH}`, "--script", "loaded.ts", "--profile", "profile", "--headless"],
+      { cwd: work, env: captureEnv(), stdout: "pipe", stderr: "pipe", timeout: 90_000 },
+    );
+    const [out, err] = await Promise.all([new Response(first.stdout).text(), new Response(first.stderr).text()]);
+    await first.exited;
+    const r = { code: first.exitCode, out: JSON.parse(out), stderr: err };
+    expect(r.code, JSON.stringify(r.out) + r.stderr).toBe(0);
+    const real = realpathSync(work); // the folder as the process's cwd names it (macOS: /private/var/…)
+    expect(r.out.next).toContain(`--skill-dir ${join(real, "persisted-skill")} `);
+    expect(r.out.next).toContain(`--script ${join(real, "loaded.ts")} `);
+    expect(r.out.next).toContain(`--profile ${join(real, "profile")} `);
+    // The one value in the output: next repeats --url as typed, so it runs as it stands (ARCHITECTURE, capture.ts next).
+    expect(r.out.next).toContain(PLANTED_SEARCH);
+    expect(JSON.stringify({ ...r.out, next: undefined })).not.toContain(PLANTED_SEARCH);
+    expect(writesReceived).toEqual([]);
+    for (const op of ["searchEvents", "listCategories"]) {
+      expect(r.stderr).toContain(`aborted write: ${op} (a persisted query: if it only reads, capture again with --allow-read ${op})`);
+    }
+    expect(r.out.next).toContain("capture.ts --skill-dir");
+    expect(r.out.next).toEndWith("--allow-read searchEvents --allow-read listCategories");
+    expect(r.out.hints.join(" ")).toContain("searchEvents, listCategories");
+
+    // Ready as it stands: run by a shell, it lets both through, and the Capture then has no such query left.
+    const proc = Bun.spawn(["sh", "-c", r.out.next], { cwd: tmpdir(), env: captureEnv(), stdout: "pipe", stderr: "pipe", timeout: 90_000 });
+    const [stdout, stderr] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+    await proc.exited;
+    expect(proc.exitCode, stdout + stderr).toBe(0);
+    expect(writesReceived).toEqual(["searchEvents", "listCategories"]);
+    const again = JSON.parse(stdout);
+    expect(again.next).toBeUndefined();
+    expect(again.operations.filter((o: { allowedRead?: true }) => o.allowedRead).map((o: { operation: string }) => o.operation)).toEqual(["searchEvents", "listCategories"]);
+  }, 180_000);
+
+  test("#249: a --script that waited for data an aborted persisted query held back fails with the --allow-read flags and the command to run, with and without an earlier Capture", async () => {
+    writesReceived = [];
+    const skill = join(work, "persisted-wait-skill");
+    writeFileSync(join(work, "wait-event.ts"), 'export default async (page) => {\n  await page.waitForSelector(".event", { timeout: 3000 });\n};\n');
+    for (const earlier of [false, true]) {
+      const r = await capture(skill, ["--script", join(work, "wait-event.ts")], "/persisted");
+      expect(r.code, JSON.stringify(r.out)).toBe(1);
+      const message: string = r.out.error.message;
+      expect(message).toContain("--script failed");
+      if (earlier) expect(message).toContain("was kept as it was");
+      expect(message).toContain("searchEvents, listCategories are persisted GraphQL queries");
+      expect(message).toMatch(/capture\.ts --skill-dir \S+ --task profile-show .*--allow-read searchEvents --allow-read listCategories\./);
+    }
+    expect(writesReceived).toEqual([]);
+  }, 180_000);
 
   test("a REST GET with ?query=<word>: one REST Operation, the word in no file, and draft-contract keeps `query` (#33)", async () => {
     const r = await capture(join(work, "search-skill"), ["--script", join(work, "loaded.ts")], "/search");
