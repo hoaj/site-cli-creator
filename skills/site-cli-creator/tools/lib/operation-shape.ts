@@ -39,7 +39,7 @@ export type OperationShape = {
   loginFlow?: true;
   /** A page load (a document request), not an API call. */
   navigation?: true;
-  /** Let through because --allow-read named it. */
+  /** Let through because --allow-read named it; a merged Operation keeps it only when every observation had it. */
   allowedRead?: true;
   /** A Next.js server action (a POST with a `next-action` header): an RPC into the page's server code, never an Operation. */
   serverAction?: true;
@@ -127,7 +127,7 @@ export function mergeOperation(a: OperationShape, b: OperationShape): OperationS
   // The query text when one observation had it; the persisted query's hash when either had it (Apollo's retry with text sends it too).
   const graphql = a.graphql && !a.graphql.query && b.graphql?.query ? b.graphql : a.graphql;
   const persistedQuery = graphql?.persistedQuery ?? a.graphql?.persistedQuery ?? b.graphql?.persistedQuery;
-  return {
+  const merged: OperationShape = {
     ...a,
     ...(pages.length ? { pages } : {}),
     effect: a.effect === "write" || b.effect === "write" ? "write" : "read",
@@ -144,6 +144,9 @@ export function mergeOperation(a: OperationShape, b: OperationShape): OperationS
     seen: a.seen + b.seen,
     aborted: a.aborted + b.aborted,
   };
+  // Unlike the other markers: one --allow-read observation must not draft another's write as a read (#259).
+  if (!(a.allowedRead && b.allowedRead)) delete merged.allowedRead;
+  return merged;
 }
 
 /** An object shape with every key optional (a query string some calls did not have at all). */

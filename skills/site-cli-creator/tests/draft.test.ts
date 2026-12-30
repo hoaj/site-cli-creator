@@ -6,6 +6,7 @@ import { buildRequest } from "../starter/skill/cli/src/runtime/call";
 import { capturedVariables, compareWrite, parseCaptured } from "../starter/skill/cli/src/runtime/check";
 import { extractHtml } from "../starter/skill/cli/src/runtime/html";
 import { draftOperation, namePathParams, operationFileName } from "../tools/lib/draft";
+import { mergeOperation } from "../tools/lib/operation-shape";
 import { fromSource } from "../tools/lib/draft-html";
 import { GENERATOR_ROOT, SKILL_ROOT } from "../tools/lib/paths";
 import type { OperationShape } from "../tools/lib/operation-shape";
@@ -256,6 +257,20 @@ describe("draftOperation", () => {
     expect(source).not.toContain("was treated as a write");
     expect(source).not.toContain("A write needs trigger(page)");
     expect((await importDraft("getPlanAllowed.ts", source)).effect).toBe("read");
+  });
+
+  test("a POST merged from an --allow-read call and an ordinary write stays a write (#259)", () => {
+    const req = { url: `${ORIGIN}/api/search`, method: "POST", headers: { "content-type": "application/json" }, postData: json({ q: "x" }) };
+    const [allowed] = capture([{ req, body: { total: 1 } }], { allowRead: ["/api/search"] }) as [OperationShape];
+    const [plain] = capture([{ req, aborted: true }]) as [OperationShape];
+    for (const merged of [mergeOperation(allowed, plain), mergeOperation(plain, allowed)]) {
+      expect(merged.allowedRead).toBeUndefined();
+      const { source } = draftOperation(merged);
+      expect(source).toContain('  effect: "write",');
+      expect(source).toContain("A write needs trigger(page)");
+      expect(source).not.toContain("Let through by --allow-read");
+    }
+    expect(mergeOperation(allowed, allowed).allowedRead).toBe(true);
   });
 
   test("a path segment in capitals drafts a comment that it may be one value of a set (#289)", () => {
@@ -735,6 +750,20 @@ describe("draft-contract.ts", () => {
     writeFileSync(shapeFile, JSON.stringify(search));
     expect(run(shapeFile).out).toMatchObject({ operation: "POST /api/search", file: "src/operations/getSearch.ts" });
     expect(run(shapeFile, "--name", "x").out.error.message).toContain("operations/getSearch.ts");
+  }, 30_000);
+
+  test("an ordinary write in another Capture outweighs --allow-read, also in the --name refusal (#259)", () => {
+    const req = { url: `${ORIGIN}/api/search`, method: "POST", headers: { "content-type": "application/json" }, postData: json({ q: "x" }) };
+    const [allowed] = capture([{ req, body: { total: 1 } }], { allowRead: ["/api/search"] });
+    const [plain] = capture([{ req, aborted: true }]);
+    const files = [["mixed-a", allowed], ["mixed-b", plain]].map(([task, shape]) => {
+      const dir = join(work, "mixed", "captures", task as string);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "POST-api-search.shape.json"), JSON.stringify(shape));
+      return join(dir, "POST-api-search.shape.json");
+    });
+    expect(run(files[0]!).out).toMatchObject({ file: "src/operations/createSearch.ts", source: expect.stringContaining('effect: "write"') });
+    expect(run(files[0]!, "--name", "x").out.error.message).toContain("operations/createSearch.ts");
   }, 30_000);
 
   test("the same Operation in the skill's other Captures is merged in, so nullability shows", () => {

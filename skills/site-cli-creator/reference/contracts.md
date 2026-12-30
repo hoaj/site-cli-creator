@@ -49,7 +49,7 @@ One file per Operation: `cli/src/operations/<file>.ts`, `export default defineOp
 | `needs` | where each variable comes from (below) |
 | `trigger` | writes only (below) |
 
-**File names.** GraphQL: `<operationName>.ts`. REST: a camelCase verb + noun, because `METHOD /path` cannot be a file name: `GET /api/invoices` is `listInvoices.ts`, `GET /api/invoices/:id` is `getInvoice.ts`, `POST /api/notes` is `createNote.ts`. A POST the Capture let through with `--allow-read` is drafted as a read and named like one (`POST /api/search` is `getSearch.ts`). The noun skips a segment in capitals when another comes before it (`GET /api/search/SEARCH_KEY` is `getSearch.ts`). `draft-contract.ts` suggests this name in its `file` field; the Contract's `name` stays `METHOD /path` either way.
+**File names.** GraphQL: `<operationName>.ts`. REST: a camelCase verb + noun, because `METHOD /path` cannot be a file name: `GET /api/invoices` is `listInvoices.ts`, `GET /api/invoices/:id` is `getInvoice.ts`, `POST /api/notes` is `createNote.ts`. A POST the Capture let through with `--allow-read` is drafted as a read and named like one (`POST /api/search` is `getSearch.ts`), when every observation merged into the draft was let through that way: one ordinary write among them keeps it a write. The noun skips a segment in capitals when another comes before it (`GET /api/search/SEARCH_KEY` is `getSearch.ts`). `draft-contract.ts` suggests this name in its `file` field; the Contract's `name` stays `METHOD /path` either way.
 
 Start each file with a one-line comment naming the Capture it came from (`// From captures/<task>/<file>.shape.json.`).
 

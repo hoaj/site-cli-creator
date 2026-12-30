@@ -82,6 +82,8 @@ await runTool(async () => {
   if (positionals.length !== 1) fail(`expected one shape file\nusage: ${USAGE}`);
   const path = resolve(positionals[0] as string);
   let shape = readShape(path);
+  const elsewhere = sameOperationElsewhere(path, shape);
+  for (const other of elsewhere.shapes) shape = mergeOperation(shape, other);
   if (values.name !== undefined && shape.kind === "rest") {
     const name = contractName(shape);
     fail(
@@ -89,8 +91,6 @@ await runTool(async () => {
         `Choose the file with --out instead, e.g. --out <skill>/cli/src/operations/${operationFileName(name, draftedEffect(shape))}.ts`,
     );
   }
-  const elsewhere = sameOperationElsewhere(path, shape);
-  for (const other of elsewhere.shapes) shape = mergeOperation(shape, other);
   const capture = path.match(/(?:^|[\\/])(captures[\\/].+)$/)?.[1]?.replace(/\\/g, "/");
   const from = capture && elsewhere.files.length ? [capture, ...elsewhere.files].join(" + ") : capture;
   const { name, source } = draftOperation(shape, { name: values.name, from });
