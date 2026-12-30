@@ -48,11 +48,14 @@ const BLOCK_HOSTS: [RegExp, string][] = [
 
 /**
  * The bot protection that refused a request, or undefined (SPEC §10): Cloudflare's `cf-mitigated`
- * header (set on a challenge only); a block page's markers in an answer that is not JSON, at any
- * status; a JSON refusal's markers; a captcha wall as a refusal on a page with no sign-in form.
+ * header (set on a challenge only); AWS WAF's `x-amzn-waf-action` header of `challenge` or `captcha`;
+ * a block page's markers in an answer that is not JSON, at any status; a JSON refusal's markers; a captcha wall as a refusal on a page with no sign-in form.
  */
 export function blockSignal(status: number, headers: Headers, body: unknown): string | undefined {
   if (headers.has("cf-mitigated")) return "cloudflare";
+  // AWS WAF sets it on its challenge (often 202 with an empty body) and captcha answers only, at any status.
+  const waf = headers.get("x-amzn-waf-action")?.trim().toLowerCase();
+  if (waf === "challenge" || waf === "captcha") return "aws-waf";
   if (body !== null && typeof body === "object") {
     if (status < 400) return undefined;
     const text = JSON.stringify(body).slice(0, BLOCK_SCAN_CHARS);

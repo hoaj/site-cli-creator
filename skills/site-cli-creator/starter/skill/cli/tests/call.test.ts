@@ -1923,6 +1923,17 @@ describe("bot block: network with `blocked`, never Drift, no sign-in spent on it
     for (const [res, vendor] of cases) expect((await blocked(() => res.clone())).e.details.blocked).toBe(vendor);
   });
 
+  test("AWS WAF's challenge (202, empty body) and captcha, told by its x-amzn-waf-action header (#287)", async () => {
+    for (const [status, action] of [[202, "challenge"], [405, "captcha"]] as const) {
+      const { e, loginCalls, calls } = await blocked(() => new Response(null, { status, headers: { "x-amzn-waf-action": action } }));
+      expect([e.kind, e.details.blocked, e.fingerprint]).toEqual(["network", "aws-waf", undefined]);
+      expect(loginCalls).toEqual([]);
+      expect(calls).toHaveLength(1);
+    }
+    // The header with another value is no block.
+    expect((await blocked(() => new Response(null, { status: 202, headers: { "x-amzn-waf-action": "allow" } }))).e.details.blocked).toBeUndefined();
+  });
+
   test("a plain refusal is still what it was: a JSON 403 is auth Drift after a sign-in, an HTML 404 is http Drift", async () => {
     const auth = await blocked(() => json({ error: "forbidden" }, 403));
     expect([auth.e.kind, auth.e.details.blocked]).toEqual(["drift", undefined]);
