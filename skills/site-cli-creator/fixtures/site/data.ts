@@ -134,6 +134,33 @@ export const CALENDAR_EVENTS: CalendarEvent[] = [
   { title: "Nytårsløb", start: "2026-12-31T11:00", end: "2026-12-31T13:00", permalink: "/kalender/nytaarsloeb" },
 ];
 
+/** The Next.js-style area (server.ts --next, #251): a place's page lists the events of its groups, a group's page its own. */
+export type Place = { slug: string; city: string; country: string };
+export type Group = { urlname: string; name: string; place: string; members: number };
+export type GroupEvent = { id: string; group: string; title: string; startsAt: string; venue: string | null; going: number };
+
+// A place slug has two parts (<country>--<city>) and a group's urlname is one word, so neither looks like an id or a slug.
+export const PLACES: Place[] = [
+  { slug: "dk--aarhus", city: "Aarhus", country: "dk" },
+  { slug: "dk--odense", city: "Odense", country: "dk" },
+];
+
+export const GROUPS: Group[] = [
+  { urlname: "strikkecafe", name: "Strikkecafé Aarhus", place: "dk--aarhus", members: 214 },
+  { urlname: "loebeklubben", name: "Løbeklubben ved Åen", place: "dk--aarhus", members: 96 },
+  { urlname: "braetspil", name: "Brætspil i Odense", place: "dk--odense", members: 87 },
+];
+
+export const GROUP_EVENTS: GroupEvent[] = [
+  { id: "301845527", group: "strikkecafe", title: "Strik og kaffe", startsAt: "2026-12-14T19:00", venue: "Dokk1", going: 12 },
+  { id: "301845530", group: "strikkecafe", title: "Juleworkshop", startsAt: "2026-12-21T14:00", venue: null, going: 8 },
+  { id: "301871102", group: "loebeklubben", title: "Juleløb langs åen", startsAt: "2026-12-20T10:00", venue: "Mølleparken", going: 31 },
+  { id: "301902114", group: "braetspil", title: "Brætspilsaften", startsAt: "2026-12-16T18:30", venue: "Spilcaféen", going: 20 },
+];
+
+/** The Next.js build id in the area's data paths (`/_next/data/<build>/...`); another one answers 404, as after a deploy. */
+export const NEXT_BUILD_ID = "q7Rk2LmX9pT4vWb8";
+
 export type Store = { notes: Note[] };
 
 export function newStore(): Store {

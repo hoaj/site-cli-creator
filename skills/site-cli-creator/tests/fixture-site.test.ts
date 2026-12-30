@@ -4,6 +4,7 @@
 // expected code on the real Starter runtime (sign-in, every Drift class, check).
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -12,9 +13,9 @@ import type { z } from "zod";
 import { copyExpected, fillTokens, OPERATION_NAMES } from "../fixtures/expected/copy";
 import { findChrome } from "../starter/skill/cli/src/runtime/chrome";
 import { extractHtml } from "../starter/skill/cli/src/runtime/html";
-import { ACCOUNT, CALENDAR_EVENTS, EVENTS, INVOICES, NOTICES, SEARCH_KEY, USER } from "../fixtures/site/data";
+import { ACCOUNT, CALENDAR_EVENTS, EVENTS, GROUP_EVENTS, GROUPS, INVOICES, NEXT_BUILD_ID, NOTICES, PLACES, SEARCH_KEY, USER } from "../fixtures/site/data";
 import { loginOriginFor } from "../fixtures/site/hosts";
-import { calendarPage, noticesPage } from "../fixtures/site/pages";
+import { calendarPage, frontendQueries, GRAPHQL_CLIENT, NOTE_FORM, noticesPage, QUERIES } from "../fixtures/site/pages";
 import { DRIFTS, startFixtureSite, whileDrifted, type Drift, type FixtureSite } from "../fixtures/site/server";
 import { Client } from "../starter/skill/cli/src/runtime/call";
 import type { Site } from "../starter/skill/cli/src/runtime/site";
@@ -68,6 +69,8 @@ async function gql(site: FixtureSite, headers: Headers, operationName: string, q
   });
   return { status: res.status, body: (await res.json()) as any };
 }
+
+const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 
 const ACCOUNT_Q = "query getAccount($customerId: ID) { getAccount(customerId: $customerId) { id name email phone } }";
 const SUBS_Q = "query listSubscriptions($accountId: ID!) { listSubscriptions(accountId: $accountId) { id status startDate price features { code } } }";
@@ -641,7 +644,131 @@ describe("drift switches", () => {
     const site = startFixtureSite({ auth: "none" });
     sites.push(site);
     expect(() => site.setDrift("nope" as Drift)).toThrow(/unknown drift/);
-    expect(DRIFTS.length).toBe(17);
+    expect(DRIFTS.length).toBe(18);
+  });
+});
+
+describe("opt-in patterns: persisted queries, a client-header wall, a Next.js area (#249, #250, #251)", () => {
+  const sites: FixtureSite[] = [];
+  afterAll(() => sites.forEach((s) => s.stop()));
+  const start = (opts: Omit<Parameters<typeof startFixtureSite>[0], "auth">) => {
+    const site = startFixtureSite({ auth: "none", ...opts });
+    sites.push(site);
+    return site;
+  };
+  const SUBS_VARS = { accountId: ACCOUNT.id };
+
+  /** A GraphQL request by hash, with `query` text as well when given. */
+  async function byHash(site: FixtureSite, headers: Headers, operationName: string, sha256Hash: string, variables: object = {}, query?: string) {
+    const res = await fetch(`${site.url}/graphql`, {
+      method: "POST",
+      headers: { ...headers, "content-type": "application/json" },
+      body: JSON.stringify({ operationName, variables, ...(query === undefined ? {} : { query }), extensions: { persistedQuery: { version: 1, sha256Hash } } }),
+    });
+    return { status: res.status, body: (await res.json()) as any };
+  }
+  const MISS = { errors: [{ message: "PersistedQueryNotFound", extensions: { code: "PERSISTED_QUERY_NOT_FOUND" } }] };
+
+  test("--persisted safelist: the SHA-256 of the frontend's query text runs it, query text is refused naming the safelist, an unknown hash is PersistedQueryNotFound", async () => {
+    const site = start({ persisted: "safelist" });
+    const h = await csrfHeaders(site);
+    const hash = sha256(QUERIES.listSubscriptions);
+    const known = await byHash(site, h, "listSubscriptions", hash, SUBS_VARS);
+    expect(known.status).toBe(200);
+    expect(known.body.data.listSubscriptions.length).toBe(4);
+    expect(known.body.data.listSubscriptions[0].__typename).toBe("Subscription");
+    for (const refused of [await gql(site, h, "listSubscriptions", SUBS_Q, SUBS_VARS), await byHash(site, h, "listSubscriptions", hash, SUBS_VARS, QUERIES.listSubscriptions)]) {
+      expect(refused.status).toBe(400);
+      expect(refused.body.errors[0].extensions.code).toBe("PERSISTED_QUERY_ID_REQUIRED");
+      expect(refused.body.errors[0].message).toContain("safelist");
+    }
+    expect(await byHash(site, h, "listSubscriptions", "0".repeat(64), SUBS_VARS)).toEqual({ status: 200, body: MISS });
+    // Its frontend ships the hashes of all its operations, the mutation's included, and no query text.
+    const page = await (await fetch(`${site.url}/`)).text();
+    for (const query of Object.values(frontendQueries(NOTE_FORM))) expect(page).toContain(sha256(query));
+    expect(page).not.toContain("listSubscriptions(accountId");
+    expect(page).not.toContain("apollographql-client-name");
+  });
+
+  test("--persisted apq: the same hashes run, and so does query text; its frontend ships the text", async () => {
+    const site = start({ persisted: "apq" });
+    const h = await csrfHeaders(site);
+    expect((await byHash(site, h, "listSubscriptions", sha256(QUERIES.listSubscriptions), SUBS_VARS)).status).toBe(200);
+    const text = await gql(site, h, "listSubscriptions", SUBS_Q, SUBS_VARS);
+    expect(text.status).toBe(200);
+    expect(Object.keys(text.body.data.listSubscriptions[0]).sort()).toEqual(["features", "id", "price", "startDate", "status"]);
+    expect(await byHash(site, h, "listSubscriptions", "f".repeat(64), SUBS_VARS)).toEqual({ status: 200, body: MISS });
+    const page = await (await fetch(`${site.url}/`)).text();
+    expect(page).toContain("listSubscriptions(accountId");
+    expect(page).toContain("crypto.subtle.digest");
+  });
+
+  test("the persisted-hash drift: the frontend sends new hashes and the old ones answer PersistedQueryNotFound until it is off", async () => {
+    const site = start({ persisted: "safelist" });
+    const h = await csrfHeaders(site);
+    const old = sha256(QUERIES.listSubscriptions);
+    const rebuilt = sha256(frontendQueries(NOTE_FORM, true).listSubscriptions!);
+    expect(rebuilt).not.toBe(old);
+    await whileDrifted(site, "persisted-hash", async () => {
+      expect(await byHash(site, h, "listSubscriptions", old, SUBS_VARS)).toEqual({ status: 200, body: MISS });
+      const now = await byHash(site, h, "listSubscriptions", rebuilt, SUBS_VARS);
+      expect(now.status).toBe(200);
+      expect(now.body.data.listSubscriptions.map((s: any) => s.id)).toEqual(["S-1001", "S-1002", "S-1003", "S-0904"]);
+      expect("__typename" in now.body.data.listSubscriptions[0]).toBe(false);
+      const page = await (await fetch(`${site.url}/`, { headers: { cookie: h.cookie! } })).text();
+      expect(page).toContain(rebuilt);
+      expect(page).not.toContain(old);
+    });
+    expect((await byHash(site, h, "listSubscriptions", old, SUBS_VARS)).status).toBe(200);
+  });
+
+  test("--client-header: /graphql answers 403 with an empty body unless apollographql-client-name is the frontend's; REST is untouched", async () => {
+    const site = start({ clientHeader: true });
+    const h = await csrfHeaders(site);
+    const post = (headers: Headers) =>
+      fetch(`${site.url}/graphql`, { method: "POST", headers: { ...h, ...headers, "content-type": "application/json" }, body: JSON.stringify({ operationName: "getAccount", query: ACCOUNT_Q }) });
+    for (const headers of [{}, { "apollographql-client-name": "other-app" }] as Headers[]) {
+      const walled = await post(headers);
+      expect(walled.status).toBe(403);
+      expect(await walled.text()).toBe("");
+    }
+    const ok = await post({ "apollographql-client-name": GRAPHQL_CLIENT["apollographql-client-name"] });
+    expect(ok.status).toBe(200);
+    expect(((await ok.json()) as any).data.getAccount.name).toBe(ACCOUNT.name);
+    expect((await fetch(`${site.url}/api/invoices?accountId=${ACCOUNT.id}`, { headers: h })).status).toBe(200);
+    expect(await (await fetch(`${site.url}/`)).text()).toContain(JSON.stringify(GRAPHQL_CLIENT));
+  });
+
+  test("--next: each page holds __NEXT_DATA__ with its route and query, and its data route answers its pageProps; another build is 404", async () => {
+    const site = start({ next: true });
+    const nextData = (html: string) => JSON.parse(/<script id="__NEXT_DATA__" type="application\/json">(.*?)<\/script>/s.exec(html)![1]!);
+    const group = GROUPS[0]!;
+    for (const path of [`/${group.urlname}/events`, `/${group.urlname}/events/`]) {
+      const res = await fetch(`${site.url}${path}`);
+      expect(res.status).toBe(200);
+      expect(nextData(await res.text())).toMatchObject({ page: "/[urlname]/events", query: { urlname: group.urlname }, buildId: NEXT_BUILD_ID, locale: "en-US", props: { pageProps: { group } } });
+    }
+    const groupData = await fetch(`${site.url}/_next/data/${NEXT_BUILD_ID}/en-US/${group.urlname}/events.json`);
+    expect(groupData.status).toBe(200);
+    const groupProps = ((await groupData.json()) as any).pageProps;
+    expect(groupProps.group).toEqual(group);
+    expect(groupProps.events.map((e: any) => e.id)).toEqual(GROUP_EVENTS.filter((e) => e.group === group.urlname).map((e) => e.id));
+
+    const place = PLACES[0]!;
+    const placePage = await (await fetch(`${site.url}/find/${place.slug}`)).text();
+    expect(nextData(placePage)).toMatchObject({ page: "/find/[location]", query: { location: place.slug }, props: { pageProps: { place } } });
+    expect(placePage).toContain(`href="/find/${PLACES[1]!.slug}"`);
+    const placeProps = ((await (await fetch(`${site.url}/_next/data/${NEXT_BUILD_ID}/en-US/find/${place.slug}.json`)).json()) as any).pageProps;
+    const near = GROUPS.filter((g) => g.place === place.slug).map((g) => g.urlname);
+    expect(placeProps.events.map((e: any) => e.group.urlname)).toEqual(GROUP_EVENTS.filter((e) => near.includes(e.group)).map((e) => e.group));
+
+    for (const gone of [`/_next/data/old-build/en-US/${group.urlname}/events.json`, `/_next/data/${NEXT_BUILD_ID}/en-US/nobody/events.json`]) {
+      const res = await fetch(`${site.url}${gone}`);
+      expect([res.status, await res.json()]).toEqual([404, { notFound: true }]);
+    }
+    expect((await fetch(`${site.url}/nobody/events`)).status).toBe(404);
+    // Off by default: the area is not served.
+    expect((await fetch(`${start({}).url}/${group.urlname}/events`)).status).toBe(404);
   });
 });
 
@@ -659,6 +786,25 @@ describe("server.ts as a script", () => {
     } finally {
       proc.kill();
     }
+  });
+
+  test("opt-in flags: --persisted, --client-header and --next are printed and served", async () => {
+    const proc = Bun.spawn(["bun", SERVER, "--auth", "none", "--port", "0", "--persisted", "safelist", "--client-header", "--next"], { stdout: "pipe", stderr: "pipe" });
+    try {
+      const { value } = await proc.stdout.getReader().read();
+      const info = JSON.parse(new TextDecoder().decode(value).trim().split("\n")[0]!) as { url: string };
+      expect(info).toMatchObject({ persisted: "safelist", clientHeader: true, next: true });
+      expect((await fetch(`${info.url}/${GROUPS[0]!.urlname}/events`)).status).toBe(200);
+      expect((await fetch(`${info.url}/graphql`, { method: "POST", body: "{}" })).status).toBe(403);
+    } finally {
+      proc.kill();
+    }
+  });
+
+  test("opt-in flags: an unknown --persisted mode is refused with exit 2", async () => {
+    const proc = Bun.spawn(["bun", SERVER, "--auth", "none", "--persisted", "always"], { stdout: "pipe", stderr: "pipe" });
+    expect(await proc.exited).toBe(2);
+    expect(await new Response(proc.stderr).text()).toContain("--persisted must be apq or safelist");
   });
 
   for (const [what, args] of [
@@ -1313,6 +1459,62 @@ describe.skipIf(!HAS_CHROME)("frontend in headless Chrome", () => {
         await context.close();
       }), 30_000);
   }
+
+  for (const [persisted, auth] of [["safelist", "none"], ["apq", "login"]] as const) {
+    test(`opt-in --persisted ${persisted} --client-header: the frontend loads the account and adds a note by hash alone, with its client header (auth ${auth})`, async () => {
+      const site = startFixtureSite({ auth, persisted, clientHeader: true });
+      try {
+        const sent: { operationName: string; body: any; client?: string }[] = [];
+        const { context, page } = await (async () => {
+          const context = await browser.newContext();
+          const page = await context.newPage();
+          page.on("request", (r) => {
+            if (r.url().endsWith("/graphql")) sent.push({ operationName: r.postDataJSON().operationName, body: r.postDataJSON(), client: r.headers()["apollographql-client-name"] });
+          });
+          await page.goto(auth === "login" ? `${site.loginUrl}/login?autologin=1` : `${site.url}/`);
+          await page.waitForSelector("body[data-state=loaded]", { timeout: 10_000 });
+          return { context, page };
+        })();
+        expect(await page.locator("#subscriptions tr").count()).toBe(4);
+        await submitNote(page, "Ring efter kl. 17");
+        await page.waitForSelector("#notes li:has-text('Ring efter kl. 17')");
+        expect(site.notes().at(-1)!.text).toBe("Ring efter kl. 17");
+        const queries = frontendQueries(NOTE_FORM);
+        expect(sent.map((s) => s.operationName)).toEqual(["getAccount", "listSubscriptions", "addNote"]);
+        for (const { operationName, body, client } of sent) {
+          expect(Object.keys(body).sort()).toEqual(["extensions", "operationName", "variables"]);
+          expect(body.extensions).toEqual({ persistedQuery: { version: 1, sha256Hash: sha256(queries[operationName]!) } });
+          expect(client).toBe(GRAPHQL_CLIENT["apollographql-client-name"]);
+        }
+        await context.close();
+      } finally {
+        site.stop();
+      }
+    }, 30_000);
+  }
+
+  test("opt-in --next: a place's page and a group's page fetch their data routes and list the events; a group link leads to its page", async () => {
+    const site = startFixtureSite({ auth: "none", next: true });
+    const context = await browser.newContext();
+    try {
+      const page = await context.newPage();
+      const place = PLACES[0]!;
+      const [placeData] = await Promise.all([page.waitForResponse((r) => r.url().includes("/_next/data/")), page.goto(`${site.url}/find/${place.slug}`)]);
+      expect(new URL(placeData.url()).pathname).toBe(`/_next/data/${NEXT_BUILD_ID}/en-US/find/${place.slug}.json`);
+      await page.waitForSelector("body[data-state=loaded]", { timeout: 10_000 });
+      const near = GROUPS.filter((g) => g.place === place.slug);
+      expect(await page.locator("#events li").count()).toBe(GROUP_EVENTS.filter((e) => near.some((g) => g.urlname === e.group)).length);
+      const group = near[0]!;
+      const [groupData] = await Promise.all([page.waitForResponse((r) => r.url().includes("/_next/data/")), page.getByRole("link", { name: group.name }).first().click()]);
+      expect(new URL(groupData.url()).pathname).toBe(`/_next/data/${NEXT_BUILD_ID}/en-US/${group.urlname}/events.json`);
+      expect(new URL(page.url()).pathname).toBe(`/${group.urlname}/events`);
+      await page.waitForSelector("body[data-state=loaded]", { timeout: 10_000 });
+      expect(await page.locator("#events li").count()).toBe(GROUP_EVENTS.filter((e) => e.group === group.urlname).length);
+    } finally {
+      await context.close();
+      site.stop();
+    }
+  }, 30_000);
 
   test("write-shape: the frontend sends the note as `body`, which the Contract's variables reject", () =>
     withExpected({ auth: "none", drift: "write-shape" }, async (site, x) => {

@@ -35,7 +35,10 @@ Glossary terms (Task, CLI skill, Feedback skill, Starter code, Capture, Operatio
       fixtures/
         site/                  a local test website (GraphQL + REST + a server-rendered notices page + a calendar page whose events are a script's variable, login and public modes, drift switches,
                                in public mode an events page whose script asks a search API on the second host name with a key it builds, #103;
-                               run as a server it also takes POST /__drift?name=<drift|none>, sessions kept)
+                               run as a server it also takes POST /__drift?name=<drift|none>, sessions kept; opt-in flags, off by default:
+                               --persisted apq|safelist (GraphQL by hash alone), --client-header (an empty 403 without the
+                               frontend's apollographql-client-name), --next (a Next.js-style area with __NEXT_DATA__ and
+                               /_next/data routes), #249-#251)
         expected/              what an agent would write for the fixture site: site.ts, operations, commands
       tests/                   generator tests: unit + end-to-end against fixtures/site
     site-cli-creator-feedback/
