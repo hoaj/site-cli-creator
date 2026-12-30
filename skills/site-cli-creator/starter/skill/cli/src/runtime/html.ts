@@ -114,13 +114,23 @@ class Mismatch {
   ) {}
 }
 
+/** One HTML text, parsed at most once however many readers it has: the sign-in selector checks and html.fields (#295). */
+export class HtmlPage {
+  #doc: Doc | undefined;
+  constructor(readonly text: string) {}
+  get doc(): Doc {
+    return (this.#doc ??= parseHtml(this.text));
+  }
+}
+
 /** Picks `fields` out of `html`. Never throws for the page's content; a selector the parser refuses is a ContractError. */
-export function extractHtml(html: string, fields: HtmlFields): Extracted {
-  const fast = fastScriptJson(html, fields);
+export function extractHtml(html: string | HtmlPage, fields: HtmlFields): Extracted {
+  const page = typeof html === "string" ? new HtmlPage(html) : html;
+  // Before the tree is asked for: an Operation that reads only scripts by id may never need it.
+  const fast = fastScriptJson(page.text, fields);
   if (fast) return { ok: true, value: fast };
-  const doc = parseHtml(html);
   try {
-    return { ok: true, value: pick(doc, fields, "") };
+    return { ok: true, value: pick(page.doc, fields, "") };
   } catch (e) {
     if (e instanceof Mismatch) return { ok: false, path: e.path, code: e.code };
     throw e;
@@ -130,23 +140,33 @@ export function extractHtml(html: string, fields: HtmlFields): Extracted {
 const SCRIPT_ID = /^script#([A-Za-z_][\w-]*)$/;
 
 /**
- * `fields` read without parse5, when each is exactly `{ css: "script#<id>", json: true }` (`__NEXT_DATA__`): the
- * script's text sliced off the raw page and parsed, in a fraction of a millisecond where parse5 takes tens on a large
- * page (#238). Undefined, so parse5 reads the page, whenever that is not the answer parse5 would give for certain:
- * no such script, invalid JSON, or a page `scriptText` is not sure of.
+ * `fields` read without parse5, when each is exactly `{ css: "script#<id>", json: true }` (`__NEXT_DATA__`) or
+ * `{ css: "script#<id>", jsVar }`: the script's text sliced off the raw page and read, in a fraction of a millisecond
+ * (the JSON) where parse5 takes tens on a large page (#238, #295). Undefined, so parse5 reads the page, whenever that
+ * is not the answer parse5 would give for certain: no such script, invalid JSON, a variable's literal or payload that
+ * is no JSON, a jsVar that is no variable name, or a page `scriptText` is not sure of.
  */
 export function fastScriptJson(html: string, fields: HtmlFields): Record<string, unknown> | undefined {
   const entries = Object.entries(fields);
   if (entries.length === 0) return undefined;
   const out: Record<string, unknown> = {};
   for (const [name, field] of entries) {
-    if (typeof field !== "object" || Object.keys(field).length !== 2 || !("css" in field) || field.json !== true) return undefined;
+    if (typeof field !== "object" || Object.keys(field).length !== 2 || !("css" in field)) return undefined;
+    const jsVar = "jsVar" in field ? field.jsVar : undefined;
+    if (jsVar === undefined ? !("json" in field) || field.json !== true : !JS_NAME.test(jsVar)) return undefined;
     const id = SCRIPT_ID.exec(field.css)?.[1];
-    const text = id === undefined ? undefined : scriptText(html, id);
-    if (text === undefined) return undefined;
+    const raw = id === undefined ? undefined : scriptText(html, id);
+    if (raw === undefined) return undefined;
+    // parse5, as a browser, reads a CR (alone or before a LF) as a LF: so does this, or the two would differ (review).
+    const text = raw.replace(/\r\n?/g, "\n");
+    if (jsVar !== undefined) {
+      const hit = assignmentOf(text, jsVar);
+      if (hit && !hit.json) return undefined;
+      out[name] = hit ? hit.value : null;
+      continue;
+    }
     try {
-      // parse5, as a browser, reads a CR (alone or before a LF) as a LF: so does this, or the two would differ (review).
-      out[name] = parseInlineJson(text.replace(/\r\n?/g, "\n"));
+      out[name] = parseInlineJson(text);
     } catch {
       return undefined;
     }
@@ -614,8 +634,38 @@ export function selectorProblem(css: string): string | undefined {
 }
 
 /** Whether any element of `html` matches `css` (login.signedOutSelector, SPEC §7). A selector the parser refuses is a ContractError. */
-export function htmlMatches(html: string, css: string): boolean {
-  return compiled(css, () => selectOne<Node, Element>(css, parseHtml(html).children)) !== null;
+export function htmlMatches(html: string | HtmlPage, css: string): boolean {
+  compiled(css, () => selectOne(css, [])); // a refused selector is a ContractError before any shortcut
+  const page = typeof html === "string" ? new HtmlPage(html) : html;
+  if (cannotMatch(page.text, css)) return false;
+  return compiled(css, () => selectOne<Node, Element>(css, page.doc.children)) !== null;
+}
+
+/** Tags, ids, classes, `*` and combinators only. */
+const PLAIN_SELECTOR = /^[A-Za-z0-9_\-#.\s>+~*,]+$/;
+
+/**
+ * Whether no element of the page `text` is parsed from can match `css`, told without parsing it: a plain selector
+ * whose every comma-separated alternative names an id or a class the text nowhere spells. Sound because an id or class
+ * value is one contiguous run in the raw text, written plainly or with character references, and css-select is
+ * case-sensitive (the `i` flag only over-approximates).
+ */
+function cannotMatch(text: string, css: string): boolean {
+  if (!PLAIN_SELECTOR.test(css)) return false;
+  return css.split(",").every((alt) => [...alt.matchAll(/[#.](-?[A-Za-z_][\w-]*)/g)].some((m) => !spelled(m[1]!).test(text)));
+}
+
+/** `name` as HTML text may write it: each character itself or any character reference; `&fjlig;` is the one that spells two. */
+function spelled(name: string): RegExp {
+  const unit = (c: string) => `(?:${c}|&#?[a-z0-9]+;?)`;
+  let source = "";
+  for (let i = 0; i < name.length; i++) {
+    if (/^fj/i.test(name.slice(i, i + 2))) {
+      source += `(?:${unit(name[i]!)}${unit(name[i + 1]!)}|&fjlig;?)`;
+      i++;
+    } else source += unit(name[i]!);
+  }
+  return new RegExp(source, "i");
 }
 
 function isScope(css: string): boolean {

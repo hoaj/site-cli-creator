@@ -1,9 +1,11 @@
 // HTML Operations (#102): a page (or an HTML fragment, or HTML inside JSON) whose values the Contract
 // picks with CSS selectors, then parses with Zod like any other response.
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import * as DomUtils from "domutils";
+import * as parse5 from "parse5";
 import { z } from "zod";
 import { buildRequest, decodeBody } from "../src/runtime/call";
-import { extractHtml, fastScriptJson, type HtmlFields } from "../src/runtime/html";
+import { extractHtml, fastScriptJson, htmlMatches, HtmlPage, type HtmlFields } from "../src/runtime/html";
 import { ContractError } from "../src/runtime/envelope";
 import { defineOperation } from "../src/runtime/operation";
 import { client, failure, fakeFetch, html as htmlResponse, makeDeps, makeSite, tempHome } from "./helpers";
@@ -278,6 +280,84 @@ describe("{ css: \"script#<id>\", json: true } without parse5 (#238)", () => {
       expect(fastScriptJson(html, fields), JSON.stringify(fields)).toBeUndefined();
     }
   });
+
+  test("a jsVar in script#<id> is read without parse5, as parse5 reads it (#295)", () => {
+    const html = page(`<script>window.total = 1</script><script id="cfg">var other = 1; window.total = 83; let items = [{"a":1}];</script><script id="__NEXT_DATA__" type="application/json">${DATA}</script>`);
+    const fields: HtmlFields = {
+      total: { css: "script#cfg", jsVar: "total" },
+      items: { css: "script#cfg", jsVar: "items" },
+      gone: { css: "script#cfg", jsVar: "missing" },
+      data: FIELDS.data,
+    };
+    const viaTree = extractHtml(html, { ...fields, off: "p" });
+    if (viaTree.ok) delete viaTree.value.off;
+    const fast = fastScriptJson(html, fields);
+    expect(fast).toBeDefined();
+    expect(viaTree).toEqual({ ok: true, value: fast! });
+    const spies = [spyOn(parse5, "parse"), spyOn(parse5, "parseFragment")];
+    try {
+      expect(extractHtml(html, fields)).toEqual(viaTree);
+      for (const spy of spies) expect(spy).toHaveBeenCalledTimes(0);
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+  });
+
+  test("a jsVar left to parse5: a literal that is no JSON, a name that is no identifier, a field with another option (#295)", () => {
+    const notJson = page(`<script id="cfg">let items = [{a: 1}]</script>`);
+    const fields: HtmlFields = { items: { css: "script#cfg", jsVar: "items" } };
+    expect(fastScriptJson(notJson, fields)).toBeUndefined();
+    expect(extractHtml(notJson, fields)).toEqual({ ok: false, path: "items", code: "invalid_json" });
+    const bad: HtmlFields = { v: { css: "script#cfg", jsVar: "not-a-name" } };
+    expect(fastScriptJson(notJson, bad)).toBeUndefined();
+    expect(() => extractHtml(notJson, bad)).toThrow(/jsVar/);
+  });
+});
+
+describe("an HTML answer is parsed at most once (#295)", () => {
+  const doc = (body: string) => `<!doctype html><html><body>${body}</body></html>`;
+  const parses = (run: () => void) => {
+    const spies = [spyOn(parse5, "parse"), spyOn(parse5, "parseFragment")];
+    try {
+      run();
+      return spies[0]!.mock.calls.length + spies[1]!.mock.calls.length;
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+  };
+
+  test("htmlMatches and extractHtml share one HtmlPage's tree", () => {
+    const page = new HtmlPage(doc('<h1>Planted</h1>'));
+    expect(
+      parses(() => {
+        expect(htmlMatches(page, 'form[action="/login"]')).toBe(false);
+        expect(extractHtml(page, { t: "h1" })).toEqual({ ok: true, value: { t: "Planted" } });
+      }),
+    ).toBe(1);
+    DomUtils.removeElement(DomUtils.findOne((el) => el.name === "h1", page.doc.children, true)!);
+    expect(extractHtml(page, { t: "h1" })).toEqual({ ok: true, value: { t: null } });
+  });
+
+  test("htmlMatches skips the parse when a plain selector names an id or class the page's text lacks, however it is written", () => {
+    const plain = doc("<p>x</p><div>y</div>");
+    expect(
+      parses(() => {
+        expect(htmlMatches(plain, "div.sign-in-wall")).toBe(false);
+        expect(htmlMatches(plain, "div.no-a, #no-b")).toBe(false);
+      }),
+    ).toBe(0);
+    for (const [body, css] of [
+      ['<div class="sign&#45;in&#x2D;wall">', "div.sign-in-wall"],
+      ['<div class="a&lowbar;b">', ".a_b"],
+      ['<div class="&fjlig;x">', ".fjx"],
+      ['<div id="&#102;oo">', "#foo"],
+    ] as const) {
+      expect(htmlMatches(doc(body), css), css).toBe(true);
+    }
+    expect(htmlMatches(plain, "div.absent, p")).toBe(true);
+    for (const css of ["div[data-wall]", "form:has(.x)"]) expect(parses(() => htmlMatches(plain, css)), css).toBe(1);
+    expect(() => htmlMatches(plain, ".zz-absent,")).toThrow(ContractError);
+  });
 });
 
 describe("jsVar: the JSON literal an inline script assigns to a variable (#112)", () => {
@@ -545,6 +625,30 @@ describe("an HTML Operation through the Client", () => {
     const f = await failure(client(makeSite(), makeDeps(fetch, home.dir).deps).call(product, {}));
     expect(f.fingerprint).toBe("acme:shop:GET /<path>:html:product:no_match");
     expect(JSON.stringify({ message: f.message, diff: f.diff, fingerprint: f.fingerprint })).not.toContain("Planted");
+  });
+
+  test("one parse per answer: signInWall.selector and html.fields share the page; a fast-path Operation with a plain sign-in selector parses none (#295)", async () => {
+    const data = defineOperation({
+      name: "GET /data",
+      effect: "read",
+      rest: { method: "GET", path: "/data" },
+      html: { fields: { data: { css: "script#__NEXT_DATA__", json: true } } },
+      variables: z.object({}),
+      response: z.object({ data: z.object({ a: z.number() }) }),
+    });
+    const parses = async (selector: string, op: typeof data | typeof listEvents, body: string) => {
+      const spies = [spyOn(parse5, "parse"), spyOn(parse5, "parseFragment")];
+      try {
+        const { fetch } = fakeFetch(() => htmlResponse(body));
+        const site = makeSite({ signInWall: { paths: ["/login"], selector } });
+        await client(site, makeDeps(fetch, home.dir).deps).call(op as typeof listEvents, { categories: [] });
+        return spies[0]!.mock.calls.length + spies[1]!.mock.calls.length;
+      } finally {
+        for (const spy of spies) spy.mockRestore();
+      }
+    };
+    expect(await parses('form[action="/login"]', listEvents, PAGE)).toBe(1);
+    expect(await parses("div.sign-in-wall", data, `<!doctype html><html><body><script id="__NEXT_DATA__">{"a":1}</script></body></html>`)).toBe(0);
   });
 
   test("an empty answer from a fragment endpoint is an empty fragment: no results, not Drift (review)", async () => {

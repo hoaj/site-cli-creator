@@ -38,7 +38,7 @@ import { PAGE_REQUEST_TIMEOUT_MS, type PageSeen } from "./chrome-context";
 import { decodeBody, parsedBody, readBody } from "./decode-body";
 import { gqlCode, gqlErrors, gqlMessage, gqlPath, gqlServerError, hasRootData, INPUT_CODES, isPersistedMiss, isValidation, unauthenticated, wantsPersisted } from "./graphql-answer";
 import { onSiteDomain, siteDomain } from "./hosts";
-import { extractHtml, htmlMatches, isHtmlType, type HtmlContract } from "./html";
+import { extractHtml, HtmlPage, htmlMatches, isHtmlType, type HtmlContract } from "./html";
 import { driftFingerprint, errorName, fieldPath, zodDiff, type BreakType } from "./fingerprint";
 import { withSiteHeaders } from "./browser-headers";
 import { forbiddenOperation, forbiddenRequest, guardFetch, hopDrops, NeverSent } from "./never";
@@ -134,8 +134,14 @@ export type Request = { method: string; url: string; headers: Record<string, str
  * `bytes` and `contentType`: the raw answer, for an HTML Operation, which decodes its page by the page's own charset
  * (`decodeBody`) and reads an HTML text that happens to parse as JSON as HTML.
  * `end`: an answer that is none of the request's own (AnswerEnd).
+ * `page`: an HTML answer decoded by its charset once and parsed at most once, for every reader (`pageOf`, #295).
  */
-type Answer = { status: number; body: unknown; bytes?: Uint8Array; contentType?: string; end?: AnswerEnd };
+type Answer = { status: number; body: unknown; bytes?: Uint8Array; contentType?: string; end?: AnswerEnd; page?: HtmlPage };
+
+/** The answer's page: decoded once (`decodeBody`), its tree built once, whoever reads it first (#295). */
+function pageOf(answer: Answer): HtmlPage {
+  return (answer.page ??= new HtmlPage(decodeBody(answer.bytes!, answer.contentType)));
+}
 
 /**
  * What the site answered with instead:
@@ -1110,11 +1116,11 @@ export class Client {
         if (blocked) answer.end = { kind: "blocked", by: blocked };
         // site.signInWall: a signed-out site answered a read with its sign-in page in place (a redirect to one is the
         // branch below). Never a write: it may have run, and "try again in a few hours" would send it twice.
-        else if (read && this.shows(signInWallSelector(this.site), r.status, contentType, bytes)) answer.end = { kind: "blocked", by: SIGN_IN_WALL };
+        else if (read && this.shows(signInWallSelector(this.site), answer)) answer.end = { kind: "blocked", by: SIGN_IN_WALL };
         // The answer's own page is the site's sign-in page: signed out, whatever it holds (a read that was sent there).
         else if (hop > 0 && signInPage(url) === "path") answer.end = { kind: "signed-out", by: "path" };
         // login.signedOutSelector: a 2xx that renders the sign-in form in place. An HTML answer only, never a JSON one.
-        else if (this.shows(signedOutSelector(this.site), r.status, contentType, bytes)) answer.end = { kind: "signed-out", by: "selector" };
+        else if (this.shows(signedOutSelector(this.site), answer)) answer.end = { kind: "signed-out", by: "selector" };
         return answer;
       }
       const next = new URL(location, url);
@@ -1140,9 +1146,10 @@ export class Client {
   }
 
   /** Whether a 2xx HTML answer shows `selector`'s element (login.signedOutSelector, signInWall.selector). */
-  private shows(selector: string | undefined, status: number, contentType: string | undefined, bytes: Uint8Array): boolean {
-    if (!selector || status < 200 || status >= 300 || !isHtmlType(contentType)) return false;
-    return htmlMatches(decodeBody(bytes, contentType), selector);
+  private shows(selector: string | undefined, answer: Answer): boolean {
+    const { status, contentType, bytes } = answer;
+    if (!selector || status < 200 || status >= 300 || !isHtmlType(contentType) || bytes === undefined) return false;
+    return htmlMatches(pageOf(answer), selector);
   }
 
   private classify(op: Operation, res: Answer): unknown {
@@ -1317,7 +1324,7 @@ export class Client {
   }
 
   /** The HTML an HTML Operation reads: what html.from finds in the JSON, or the answer's own text; else Drift. */
-  private htmlOf(op: Operation, html: HtmlContract, res: Answer): string {
+  private htmlOf(op: Operation, html: HtmlContract, res: Answer): HtmlPage {
     if (html.from) {
       let found: unknown;
       try {
@@ -1326,14 +1333,14 @@ export class Client {
         found = undefined;
       }
       if (typeof found !== "string") return this.fail(op, "html", "from", "not_html", "the answer no longer carries HTML where html.from looks");
-      return found;
+      return new HtmlPage(found);
     }
     // An answer that is not JSON by its content-type is the text it is (`3` is a fragment, not a number), decoded by the
     // page's own charset (#108).
     const jsonType = /json/i.test(res.contentType ?? "");
-    if (res.bytes !== undefined && !jsonType && (res.contentType !== undefined || typeof res.body === "string")) return decodeBody(res.bytes, res.contentType);
-    if (res.body === undefined) return ""; // an empty answer (a fragment endpoint with no results): an empty fragment
-    if (typeof res.body === "string") return res.body; // a JSON string of HTML, unescaped by JSON.parse
+    if (res.bytes !== undefined && !jsonType && (res.contentType !== undefined || typeof res.body === "string")) return pageOf(res);
+    if (res.body === undefined) return new HtmlPage(""); // an empty answer (a fragment endpoint with no results): an empty fragment
+    if (typeof res.body === "string") return new HtmlPage(res.body); // a JSON string of HTML, unescaped by JSON.parse
     return this.fail(op, "html", "", "not_html", "the site no longer answers this request with HTML (JSON)");
   }
 
