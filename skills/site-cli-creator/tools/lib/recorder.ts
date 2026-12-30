@@ -25,6 +25,9 @@ const HEADER_VALUE_ALLOWLIST = new Set([
   "x-apollo-operation-name",
 ]);
 
+/** A version string, which names the app's build in a client-identification header: `4.2.0`, `2026.12.4`, `v1.2.3-beta`. */
+const VERSION = /^v?\d+(?:\.\d+)+(?:[-+][0-9A-Za-z.-]+)?$/i;
+
 const RECORDED_RESOURCE_TYPES = new Set(["fetch", "xhr", "document", "eventsource"]);
 const READ_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
@@ -91,7 +94,8 @@ const whereOf = (url: URL) => [`${url.hostname}${redactPath(url.pathname)}`, `${
 /**
  * Header names, with values only for the allowlist and, in a request (`request`), for the client-identification
  * headers (#250): they name the frontend app and its version, never the user, and a site that wants them needs their
- * values in site.ts `headers`. One whose value the Capture saw elsewhere is still redacted, in operations().
+ * values in site.ts `headers`. One whose value the Capture saw elsewhere or that looks like an id is still redacted, in
+ * operations() (isClientValue).
  */
 function headerShape(headers: Record<string, string>, skip: (name: string) => boolean = () => false, request = false): Record<string, string | null> {
   const lower = new Map(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v]));
@@ -665,17 +669,18 @@ export class CaptureRecorder {
     });
   }
 
-  /** Whether the Capture sent or received `text` as a value (a body's string, a query or form value, variables, another header's value or a cookie). */
   /**
-   * Whether a client-identification header's value is a value rather than the app's name: one the site answered with,
-   * or another header or a cookie carried, or one a request sent that looks like an id. An app name a request also sent
-   * (an OAuth client_id) stays (#250).
+   * Whether a client-identification header's value is a value rather than the app's name or build: one the site answered
+   * with, or another header or a cookie carried, or one that looks like an id (a per-device or install id sent nowhere
+   * else), unless it is a version string (`2026.12.4`, `v1.2.3-beta`). An app name a request also sent (an OAuth
+   * client_id) stays (#250).
    */
   private isClientValue(text: string): boolean {
     const v = text.trim();
-    return this.receivedValues.has(v) || this.headerValues.has(v) || (this.values.has(v) && isIdLike(v));
+    return this.receivedValues.has(v) || this.headerValues.has(v) || (isIdLike(v) && !VERSION.test(v));
   }
 
+  /** Whether the Capture sent or received `text` as a value (a body's string, a query or form value, variables, another header's value or a cookie). */
   private isValue(text: string): boolean {
     return this.values.has(text.trim()) || this.headerValues.has(text.trim());
   }

@@ -41,7 +41,7 @@ export type CaptureFacts = {
 /**
  * A request header that names the app calling (#250): `apollographql-client-name`, `x-shop-client`, `x-client-version`.
  * Not one with a value per request or per device (`x-client-transaction-id`, `x-client-uuid`, MSAL's `x-client-sku`), nor Chrome's own `x-client-data`.
- * The recorder keeps their values in a shape file's `request.headers`: they name the app, not the user.
+ * The recorder keeps their values in a shape file's `request.headers`: they name the app, not the user (CaptureRecorder.isClientValue redacts one that is a value).
  */
 export const isClientHeader = (name: string) => /^apollographql-client-(?:name|version)$|^x-(?:[a-z0-9]+-)+client$|^x-(?:[a-z0-9]+-)*client-(?:name|version|platform|app)$/.test(name);
 
@@ -161,7 +161,7 @@ export function captureHints(c: CaptureFacts): string[] {
   const client = c.origin ? clientHeaders(c.operations, c.origin, c.siteHeaders) : [];
   if (client.length > 0) {
     hints.push(
-      `The frontend sent client-identification headers (${client.join(", ")}). An API that wants them often answers a request without them 403 with an empty body, which looks like a bot wall: put them in site.ts headers with the values the shape files' request.headers hold (they name the app, not the user; one that is null matched a value the Capture saw elsewhere: read it in DevTools, Network, the same request) before climbing the bot-block ladder (reference/fix.md#2c-a-bot-block).`,
+      `The frontend sent client-identification headers (${client.join(", ")}). An API that wants them often answers a request without them 403 with an empty body, which looks like a bot wall: put them in site.ts headers with the values the shape files' request.headers hold (they name the app, not the user; one that is null matched a value the Capture saw elsewhere or looked like an id: read it in DevTools, Network, the same request) before climbing the bot-block ladder (reference/fix.md#2c-a-bot-block).`,
     );
   }
   if (c.operations.some((op) => op.serverAction || op.rsc)) {

@@ -1476,7 +1476,7 @@ describe("persisted queries and client headers, cold read 1 (#249, #250)", () =>
     expect(hints[0]).toContain("www.shop.example/graphql (GraphQL getAccount)");
   });
 
-  test("(d) a persisted query's shape records its hash and version; client-identification header values are recorded unless the Capture saw the value elsewhere", () => {
+  test("(d) a persisted query's shape records its hash and version; client-identification header values are recorded unless the Capture saw the value elsewhere or it looks like an id", () => {
     const r = new CaptureRecorder({ origin, allowRead: ["getAccount"] });
     const headers = {
       "content-type": "application/json",
@@ -1530,6 +1530,35 @@ describe("persisted queries and client headers, cold read 1 (#249, #250)", () =>
     r.record(r.plan(info)!, { headers, response: { status: 200, headers: { "content-type": "application/json" }, body: json({ ok: true }) } });
     const op = r.operations().find((o) => o.operation.includes("/api/me"))!;
     expect(op.request.headers).toMatchObject({ "apollographql-client-name": "shop-web", "x-shop-client": null });
+  });
+
+  test("#250: a per-device or install id sent only in a client-identification header is never written; a version string and an app name stay", () => {
+    const r = new CaptureRecorder({ origin });
+    // Planted: a device UUID and an install token that appear nowhere else in the traffic.
+    const device = "5b0e7c2d-4a19-4f3e-8c6d-2e9f1a7b3c40";
+    const install = "Zk8pQ2rT7vXw3yLm9nB4cD6fGh1jK5s";
+    const headers = {
+      "content-type": "application/json",
+      "x-device-client": device,
+      "x-shop-client": install,
+      "apollographql-client-name": "shop-web",
+      "apollographql-client-version": "2026.12.4",
+      "x-app-client-version": "v1.2.3-beta",
+      "x-web-client-version": "4.2.0",
+    };
+    r.record(r.plan(req({ url: `${origin}/api/me`, headers }))!, { headers, response: { status: 200, headers: { "content-type": "application/json" }, body: json({ ok: true }) } });
+    const [op] = r.operations();
+    const shape = JSON.stringify(op);
+    expect(shape).not.toContain(device);
+    expect(shape).not.toContain(install);
+    expect(op!.request.headers).toMatchObject({
+      "x-device-client": null,
+      "x-shop-client": null,
+      "apollographql-client-name": "shop-web",
+      "apollographql-client-version": "2026.12.4",
+      "x-app-client-version": "v1.2.3-beta",
+      "x-web-client-version": "4.2.0",
+    });
   });
 
   test("(e) the persisted-query hint says a page may send more of them once these answer", () => {
