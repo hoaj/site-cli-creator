@@ -252,6 +252,11 @@ function noteLines(op: OperationShape): string[] {
     lines.push("  // Next.js: a server action or an RSC stream is never an Operation. Use the JSON route the page also");
     lines.push("  // calls (often /api/...) instead; see reference/add-task.md, Next.js sites.");
   }
+  if (op.kind === "rest" && op.path.startsWith("/_next/data/")) {
+    lines.push("  // Next.js: the segment after /_next/data/ is the build id, which changes with every deploy, so never hardcode");
+    lines.push("  // it. Prefer the page's own __NEXT_DATA__ (an HTML Operation), or take buildId from it through needs; see");
+    lines.push("  // reference/add-task.md, Next.js sites.");
+  }
   if (op.navigation) {
     lines.push("  // A page load (a document request), not an API call: an HTML Operation only when the page itself carries");
     lines.push("  // the data (a site with no JSON calls). Drop it when a JSON call carries the same data.");

@@ -92,6 +92,11 @@ A Next.js App Router site sends two kinds of call that can never be Operations:
 
 Keep the plain JSON routes the same page calls (usually `/api/…`). When the data only arrives through a server action or an RSC stream, read the page's JavaScript (the chunk that renders the component, in DevTools' Sources) for the API it calls, and capture a page that calls it, or tell the user the Task has no usable API.
 
+A Pages Router site's data route (`GET /_next/data/:id/en-US/:id2/events.json` as drafted: the JSON its page fetches when the user moves to it in the site) starts with the site's build id, which changes with every deploy of the site. A Contract must never hardcode it, as a path segment or as a `needs` constant: the next deploy would turn it into a 404.
+
+- **Prefer the page itself.** Its HTML carries the same props in `<script id="__NEXT_DATA__">`: make the page load an [HTML Operation](contracts.md#html-operations) that reads `{ css: "script#__NEXT_DATA__", json: true }`, and drop the data route.
+- **Or chain the data route to the page.** An HTML Operation on the page reads `__NEXT_DATA__` (`html: { fields: { nextData: { css: "script#__NEXT_DATA__", json: true } } }`, `response: z.object({ nextData: z.object({ buildId: z.string().min(1), locale: z.string().min(1) }) })`; leave `locale` out when the paths hold none), and the data route takes the build id from it through `needs`: `needs: { buildId: { from: "GET /events", pick: (r) => r.nextData.buildId } }`. Rename the build id's `:id` to `:buildId` in the data route's `name`, `rest.path` and `variables` together, and a locale segment to `:locale` the same way, picked from `r.nextData.locale`, when the site has more than one locale.
+
 Show the result as two lists, kept and dropped, with a one-line reason per Operation.
 
 ## 4. Card

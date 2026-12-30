@@ -159,6 +159,14 @@ describe("draftOperation", () => {
     expect(op.name).toBe(name);
   });
 
+  test("a Next.js data route's draft says its build id changes with every deploy and where to read it (cold read)", () => {
+    const [data] = capture([{ req: { url: `${ORIGIN}/_next/data/AbC123xyz/en-US/events.json` }, body: { pageProps: {} } }]) as [OperationShape];
+    const { source } = draftOperation(data);
+    expect(source).toContain("the build id, which changes with every deploy");
+    expect(source).toContain("__NEXT_DATA__");
+    expect(draftOperation(restOp).source).not.toContain("__NEXT_DATA__");
+  });
+
   test("a drafted REST write passes check --writes against a page that sends exactly the captured body", async () => {
     const page = { note: "n", flags: { pinned: true } };
     const [write] = capture([
