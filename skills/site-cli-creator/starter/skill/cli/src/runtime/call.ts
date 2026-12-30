@@ -16,6 +16,8 @@
 // | a GraphQL write that ran (root data) with UNAUTHENTICATED | drift auth, not sent again, no renew (no login step) |
 // | 404/405                                                | drift http (code = status)           |
 // | GraphQL validation error                               | drift graphql                        |
+// | GraphQL: a persisted query's hash unknown (with persistedQuery) | drift graphql PERSISTED_QUERY_NOT_FOUND |
+// | GraphQL: query text refused, persisted queries only (no persistedQuery), any status | drift graphql PERSISTED_QUERY_REQUIRED |
 // | 400/422 or GraphQL input error                         | drift input-rejected                 |
 // | other non-2xx                                          | drift http                           |
 // | html: no HTML where expected, a container gone, bad inline JSON | drift html (path, not_html/no_match/invalid_json) |
@@ -30,7 +32,7 @@ import { ContractError, DryRun, Failure, NeverConflict, ProfileUnavailable, notR
 import { blockHost, blockSignal } from "./bot-wall";
 import { PAGE_REQUEST_TIMEOUT_MS, type PageSeen } from "./chrome-context";
 import { decodeBody, parsedBody, readBody } from "./decode-body";
-import { gqlCode, gqlErrors, gqlMessage, gqlPath, gqlServerError, hasRootData, INPUT_CODES, isPersistedMiss, isValidation, unauthenticated } from "./graphql-answer";
+import { gqlCode, gqlErrors, gqlMessage, gqlPath, gqlServerError, hasRootData, INPUT_CODES, isPersistedMiss, isValidation, unauthenticated, wantsPersisted } from "./graphql-answer";
 import { onSiteDomain, siteDomain } from "./hosts";
 import { extractHtml, htmlMatches, isHtmlType, type HtmlContract } from "./html";
 import { driftFingerprint, errorName, fieldPath, zodDiff, type BreakType } from "./fingerprint";
@@ -1126,6 +1128,8 @@ export class Client {
       const errors = gqlErrors(body);
       if (op.persistedQuery && errors.some(isPersistedMiss))
         return this.fail(op, "graphql", "", "PERSISTED_QUERY_NOT_FOUND", "the site no longer knows this persisted query's hash: its frontend now sends another one");
+      if (!op.persistedQuery && errors.some(wantsPersisted))
+        return this.fail(op, "graphql", "", "PERSISTED_QUERY_REQUIRED", "the site runs only persisted queries and refuses query text: send this one by its hash (persistedQuery in the Contract; site-cli-creator's contracts.md, Persisted queries)");
       const invalid = errors.find(isValidation);
       if (invalid) {
         const path = gqlPath(gqlMessage(invalid));

@@ -351,6 +351,7 @@ Decided in [Drift classification vs other failures](https://github.com/hoaj/site
   - a Zod parse failure;
   - a command's result that no longer matches its `output` schema (breakType `output`, §8);
   - a GraphQL validation error;
+  - a persisted query the server no longer knows by its hash (code `PERSISTED_QUERY_NOT_FOUND`), or query text refused by a server that runs only persisted queries (code `PERSISTED_QUERY_REQUIRED`, at any status: a safelist, an allowlist, trusted documents) ([#250](https://github.com/hoaj/site-cli-creator/issues/250));
   - a 404 or 405 on a known REST path;
   - a redirect off the skill's origin. A site that serves an item from one of its own other domains (its country domain) names those hosts in `site.redirectHosts`, a pattern matched against the whole host name, never part of one ([#238](https://github.com/hoaj/site-cli-creator/issues/238)): a read (GET, HEAD) follows a redirect to such a host over https, and a write, an http target and every other host stay Drift. `site.never` applies there as on the origin, and the hop goes without the session's `authorization`, and without its cookie off the origin's domain, as fetch drops them (under `transport: "browser"`, from a tab on that host, §7);
   - a write request whose shape changed, or a `trigger(page)` that can't find its element;

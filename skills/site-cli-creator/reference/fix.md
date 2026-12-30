@@ -74,7 +74,7 @@ The Fingerprint names the skill, the Operation (for break type `output`, the com
    | breakType | Change |
    |---|---|
    | `zod` | the field's type, nullability or presence in `response`, and the command if it reads the field (a type change: below). Leave the query as the new Capture's `request` shows it: the site answers it, only the response changed |
-   | `graphql` | the trimmed query: a renamed or moved field, a new required argument |
+   | `graphql` | the trimmed query: a renamed or moved field, a new required argument. Code `PERSISTED_QUERY_NOT_FOUND`: the frontend sends a new hash, taken from the page with the query as [contracts.md](contracts.md#persisted-queries) step 4 says; code `PERSISTED_QUERY_REQUIRED`: the site now runs only persisted queries and refuses the query text, so add `persistedQuery` with the frontend's hash (the same step 4) |
    | `http` (404/405) | `rest.path` or `rest.method`, from the new Capture |
    | `http` (a 3xx: a redirect off the origin) | a read the site now sends to one of its own other https hosts (its country domain, seen with `curl -s -o /dev/null -w '%{http_code} %{redirect_url}'`): that host in `redirectHosts` ([contracts.md](contracts.md#sitets)); any other redirect: `rest.path`, from the new Capture |
    | `input-rejected` | `variables` and how the command builds them. A REST 400/422 Drift's `diff` and message name the rejected fields (`rejected`; a name the Contract does not declare is `{}`); `diff: []` means the site's body named none |

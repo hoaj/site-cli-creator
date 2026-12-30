@@ -1144,6 +1144,53 @@ describe("drift", () => {
     }
   });
 
+  test("a persisted query's hash missing from the server's list (#250) → the same drift, by Apollo Router's and GraphQL Yoga's PERSISTED_QUERY_NOT_IN_LIST", async () => {
+    const persisted = defineOperation({ ...listProducts, persistedQuery: { sha256Hash: "b".repeat(64) } });
+    for (const error of [{ message: "Persisted query 'Q-PLANTED-1' not found in the persisted query list", extensions: { code: "PERSISTED_QUERY_NOT_IN_LIST" } }, { message: "PersistedQueryNotFound", extensions: { code: "PERSISTED_QUERY_NOT_IN_LIST" } }]) {
+      const { fetch } = fakeFetch(() => json({ errors: [error] }, 400));
+      const f = await failure(client(makeSite(), makeDeps(fetch, home.dir).deps).call(persisted, { customerId: "C" }));
+      expect(f.fingerprint).toBe("acme:shop:listProducts:graphql::PERSISTED_QUERY_NOT_FOUND");
+      expect(f.message).not.toContain("Q-PLANTED-1");
+    }
+  });
+
+  test("a server that runs only persisted queries refuses the query text (#250) → drift graphql PERSISTED_QUERY_REQUIRED, at any status, no server text kept", async () => {
+    const refusals = [
+      { message: "This server runs only the operations on its safelist (S-PLANTED-1)", extensions: { code: "PERSISTED_QUERY_ID_REQUIRED" } }, // Apollo Router require_id, GraphQL Yoga
+      { message: "S-PLANTED-1", extensions: { code: "QUERY_NOT_IN_SAFELIST" } }, // Apollo Router safelist
+      { message: "PersistedQueryOnly", extensions: { code: "CANNOT_SEND_PQ_ID_AND_BODY" } }, // GraphQL Yoga, Hive Gateway
+      { message: "query is not allowed", extensions: { path: "$", code: "validation-failed" } }, // Hasura allowlist
+      { message: "query is not in any of the allowlists", extensions: { code: "validation-failed" } }, // Hasura allowlist, per role
+      { message: "Must provide operation id" }, // Envelop onlyPersisted
+      { message: "S-PLANTED-1: only persisted queries are accepted here" },
+      { message: "Send a trusted document (S-PLANTED-1)", extensions: { code: "S_PLANTED_CODE" } },
+    ];
+    for (const status of [200, 400]) {
+      for (const error of refusals) {
+        const { fetch } = fakeFetch(() => json({ errors: [error] }, status));
+        const f = await failure(client(makeSite(), makeDeps(fetch, home.dir).deps).call(listProducts, { customerId: "C" }));
+        expect(f.kind).toBe("drift");
+        expect(f.fingerprint).toBe("acme:shop:listProducts:graphql::PERSISTED_QUERY_REQUIRED");
+        expect(f.diff).toEqual([]);
+        expect(f.message).toContain("persisted quer");
+        expect(f.message).toContain("hash");
+        expect(JSON.stringify({ m: f.message, d: f.details, fp: f.fingerprint })).not.toContain("PLANTED");
+      }
+    }
+  });
+
+  test("a validation or input error naming an allowlist stays what it is, not PERSISTED_QUERY_REQUIRED (#250)", async () => {
+    const answers: [unknown, string][] = [
+      [{ message: 'Cannot query field "allowlist" on type "Product".', extensions: { code: "GRAPHQL_VALIDATION_FAILED" } }, "graphql:Product.allowlist:GRAPHQL_VALIDATION_FAILED"],
+      [{ message: "The address is not on the allowlist", extensions: { code: "BAD_USER_INPUT" } }, "input-rejected::BAD_USER_INPUT"],
+    ];
+    for (const [error, rest] of answers) {
+      const { fetch } = fakeFetch(() => json({ errors: [error] }, 400));
+      const f = await failure(client(makeSite(), makeDeps(fetch, home.dir).deps).call(listProducts, { customerId: "C" }));
+      expect(f.fingerprint).toBe(`acme:shop:listProducts:${rest}`);
+    }
+  });
+
   test("GraphQL BAD_USER_INPUT → drift input-rejected, message keeps no server text", async () => {
     const { fetch } = fakeFetch(() => json({ errors: [{ message: 'Variable "$customerId" got invalid value "C-777"', extensions: { code: "BAD_USER_INPUT" } }] }));
     const f = await failure(client(makeSite(), makeDeps(fetch, home.dir).deps).call(listProducts, { customerId: "C" }));

@@ -45,6 +45,27 @@ export function gqlServerError(body: unknown): string | undefined {
   return codes.find((c) => SERVER_CODES.has(c) || c.startsWith("INTERNAL"));
 }
 
-/** A persisted query's hash the server does not know (Apollo's code or message): the frontend changed and sends another hash now (#250). */
-export const isPersistedMiss = (e: GqlError) => gqlCode(e) === "PERSISTED_QUERY_NOT_FOUND" || gqlMessage(e) === "PersistedQueryNotFound";
+/**
+ * A persisted query's hash the server does not know (Apollo Server's code or message, Apollo Router's and GraphQL Yoga's
+ * code for a hash missing from its list): the frontend changed and sends another hash now (#250).
+ */
+export const isPersistedMiss = (e: GqlError) => PERSISTED_MISS_CODES.has(gqlCode(e)) || gqlMessage(e) === "PersistedQueryNotFound";
+const PERSISTED_MISS_CODES = new Set(["PERSISTED_QUERY_NOT_FOUND", "PERSISTED_QUERY_NOT_IN_LIST"]);
 export const isValidation = (e: GqlError) => VALIDATION_CODES.has(gqlCode(e)) || VALIDATION_MESSAGE.test(gqlMessage(e));
+
+/**
+ * The codes a server that runs only persisted queries answers query text with (#250): Apollo Router (safelisting with
+ * require_id, or a document not in its safelist), GraphQL Yoga and Hive Gateway (allowArbitraryOperations false).
+ */
+const PERSISTED_ONLY_CODES = new Set(["PERSISTED_QUERY_ID_REQUIRED", "QUERY_NOT_IN_SAFELIST", "CANNOT_SEND_PQ_ID_AND_BODY"]);
+/**
+ * The messages of one without such a code: any naming persisted queries or operations (GraphQL Yoga's PersistedQueryOnly),
+ * a safelist, an allowlist (Hasura's per-role refusal) or trusted documents; Hasura's and Envelop's own refusals.
+ */
+const PERSISTED_ONLY_MESSAGE = /persisted.?(quer|operation|document)|safe.?list|allow.?list|trusted.?document|^query is not allowed$|^must provide operation id$/i;
+/**
+ * Query text refused because the server runs only persisted queries: a code above, or such a message on an error that is
+ * neither a schema validation error nor an input error (a value not on some allowlist of the site's).
+ */
+export const wantsPersisted = (e: GqlError) =>
+  PERSISTED_ONLY_CODES.has(gqlCode(e)) || (!isValidation(e) && !INPUT_CODES.has(gqlCode(e)) && PERSISTED_ONLY_MESSAGE.test(gqlMessage(e)));
