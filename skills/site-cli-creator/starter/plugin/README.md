@@ -93,6 +93,8 @@ To check whether the site changed or the problem is on your side, ask your agent
 #@standalone
 #@standalone A CI login with several accounts is checked for the one in the secret `ACCOUNT_<PLUGIN>_<SKILL>` (an id as `--account` takes it); without it, `check` stops at the account choice and the run opens a `check: … (input)` issue.
 #@standalone
+#@standalone A site that refuses the runner's address (a datacenter's) can still be checked through a proxy of your own: store it as the secret `SITE_CLI_PROXY` (`gh secret set SITE_CLI_PROXY --repo __REPO__`, which asks for the value: a comma-separated list of `http://user:password@host:port`, `https://…` or `socks5://…`, one picked per run), which `drift-check.yml` passes to every skill's check. Unset, the check uses the runner's own address. The CLI names only the proxy's host:port, never its sign-in.
+#@standalone
 #@standalone A site that shows signed-out visitors its sign-in page now and then (`signInWall` in `site.ts`) is only in the run's summary on such a day; when the check has seen that page on every run for a day, it opens a `check: … (sign-in-wall)` issue: the site may now want a sign-in for that content. A site whose Imunify360 refuses the runner's address is handled the same way, but opens its `check: … (blocked)` issue only after three days.
 #@standalone
 #@standalone A run that could not check a skill at all (no released binary to install, a crash) is red, so GitHub tells you. GitHub turns a scheduled workflow off after 60 days with no activity in the repo; turn it back on with `gh workflow enable drift-check.yml --repo __REPO__`.

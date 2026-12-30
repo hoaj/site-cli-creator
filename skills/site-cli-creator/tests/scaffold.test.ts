@@ -427,6 +427,9 @@ describe.skipIf(!realStarterReady)("against the real Starter code", () => {
     // GitHub holds a run that hands a job every secret for approval, so the check never ran (#184): each login skill's by name.
     expect(driftCheck).not.toMatch(/\$\{\{\s*toJSON\(secrets\)/);
     expect(sessionLines(driftCheck)).toEqual(["ACCOUNT_SHOP_SHOP: ${{ secrets.ACCOUNT_SHOP_SHOP }}", "SESSION_SHOP_SHOP: ${{ secrets.SESSION_SHOP_SHOP }}"]);
+    // The proxy the CLI uses (SITE_CLI_PROXY) reaches the check from a repository secret, "" when unset (#245).
+    const checkStep = (Bun.YAML.parse(driftCheck) as { jobs: { check: { steps: { name?: string; env?: Record<string, string> }[] } } }).jobs.check.steps.find((s) => s.name === "Check every CLI skill");
+    expect(checkStep?.env?.SITE_CLI_PROXY).toBe("${{ secrets.SITE_CLI_PROXY }}");
     expect(readFileSync(join(dir, "README.md"), "utf8")).toContain("gh secret set SESSION_<PLUGIN>_<SKILL> --repo acme/shop-plugin");
     expect(findTokens(dir)).toEqual([]);
     expect(readFileSync(join(dir, "skills/shop/Dockerfile"), "utf8")).toContain("/out/shop");

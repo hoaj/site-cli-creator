@@ -275,13 +275,18 @@ describe("upgrade, a CLI skill with Starter code newer than the plugin's", () =>
     const past = join(work, "wired-past");
     const old = join(past, OLD);
     cpSync(REAL_STARTER, old, { recursive: true, filter: (src) => !src.split(sep).includes("node_modules") });
-    edit(join(old, "plugin/.github/workflows/__PREFIX__drift-check.yml"), "timeout-minutes:", "timeout-minutes: 1 #");
+    const starterWorkflow = join(old, "plugin/.github/workflows/__PREFIX__drift-check.yml");
+    edit(starterWorkflow, "timeout-minutes:", "timeout-minutes: 1 #");
+    // A Starter code from before the check got SITE_CLI_PROXY: upgrade brings the line (#245).
+    writeFileSync(starterWorkflow, read(starterWorkflow).replace(/^ +# A site that blocks the runner's address.*\n.*\n +SITE_CLI_PROXY: .*\n/m, ""));
     const dir = makePlugin({ dir: join(work, "wired-old") }, old);
     setGeneratedWith(dir, OLD);
     initRepo(dir);
+    expect(read(join(dir, ".github/workflows/drift-check.yml"))).not.toContain("SITE_CLI_PROXY");
     const result = run(UPGRADE, ["--dir", dir, "--starters", past], REAL_STARTER);
     expect(result.out.updated).toContain(".github/workflows/drift-check.yml");
     expect(read(join(dir, ".github/workflows/drift-check.yml"))).toContain("SESSION_DEMO_BANK: ${{ secrets.SESSION_DEMO_BANK }}");
+    expect(read(join(dir, ".github/workflows/drift-check.yml"))).toContain("SITE_CLI_PROXY: ${{ secrets.SITE_CLI_PROXY }}");
   }, 60_000);
 
   test("session lines the maintainer put elsewhere are not added twice, and lost ones come back (review of #184)", () => {
