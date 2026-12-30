@@ -257,13 +257,19 @@ function earlierOperations(dir: string): (Answered & EarlierOperation)[] {
     });
 }
 
-/** The write the earlier Capture let through (its index.json `wrote`), by name; none when it has none or does not parse. */
-function earlierWrote(dir: string): string[] {
+/**
+ * What the earlier Capture's index.json says for allowReadLost: the write it let through (`wrote`), by name, and the
+ * --allow-read flags it was given (`allowRead`, undefined for an older Capture); nothing when it does not parse.
+ */
+function earlierIndex(dir: string): { wrote: string[]; allowRead?: string[] } {
   try {
-    const wrote = JSON.parse(readFileSync(join(dir, "index.json"), "utf8"))?.wrote;
-    return typeof wrote === "string" ? wrote.split(", ") : [];
+    const { wrote, allowRead } = JSON.parse(readFileSync(join(dir, "index.json"), "utf8")) ?? {};
+    return {
+      wrote: typeof wrote === "string" ? wrote.split(", ") : [],
+      ...(Array.isArray(allowRead) && allowRead.every((a) => typeof a === "string") ? { allowRead } : {}),
+    };
   } catch {
-    return [];
+    return { wrote: [] };
   }
 }
 
@@ -700,7 +706,8 @@ await runTool(async () => {
   const dir = join(skillDir, "captures", task);
   // Reads the earlier Capture of the Task let through with --allow-read that this one aborted without it: it would
   // replace that Capture with one that lacks them and every call they lead to, so it is kept (cold read 1, #249).
-  const dropped = captureFiles(dir).length > 0 ? allowReadLost(operations, earlierOperations(dir), earlierWrote(dir)) : { lost: [], flags: [] };
+  const dropped =
+    captureFiles(dir).length > 0 ? allowReadLost(operations, earlierOperations(dir), (op, flag) => recorder.allowReadMatches(op, flag), earlierIndex(dir)) : { lost: [], flags: [] };
   // A read Capture that aborted persisted queries (#249), or reads the earlier one let through: this same Capture
   // again, with one --allow-read for each. Never for --write: running it again would send the Task's write again.
   const persisted = options.write ? [] : persistedAborted(operations);
@@ -747,7 +754,7 @@ await runTool(async () => {
       : keptFor === "lost"
         ? `${lost.map((l) => l.operation).join(", ")} answered with data in it and now ${lost.length === 1 ? "answers" : "answer"} ${[...new Set(lost.map((l) => l.status))].sort().join(" or ")}, and this Capture's data calls answered only ${denials!.join(" or ")} (sign-in steps aside), so it never replaces an earlier one. If the Task's data is in the page's HTML and you are signed out, sign in and capture again`
         : keptFor === "allow-read"
-          ? `${dropped.lost.join(", ")} went through with --allow-read in it and this Capture aborted ${dropped.lost.length === 1 ? "it" : "them"} without that flag, so it never replaces an earlier one: it would lack ${dropped.lost.length === 1 ? "it" : "them"} and every call the page sends once ${dropped.lost.length === 1 ? "it answers" : "they answer"}. Capture again with ${allowReadFlags(dropped.flags)}, the --allow-read of every allowedRead entry of the earlier Capture's index.json${again ? " (next is that command)" : ""}`
+          ? `${dropped.lost.join(", ")} went through with --allow-read in it and this Capture aborted ${dropped.lost.length === 1 ? "it" : "them"} without that flag, so it never replaces an earlier one: it would lack ${dropped.lost.length === 1 ? "it" : "them"} and every call the page sends once ${dropped.lost.length === 1 ? "it answers" : "they answer"}. Capture again with ${allowReadFlags(dropped.flags)}, which let the earlier Capture's reads through${again ? " (next is that command)" : ""}`
           : "its --script failed, and a failed Capture never replaces an earlier one: it may have stopped before some of the Task's calls";
   const keptNext = keptFor === "allow-read" && again ? { next: again } : undefined;
   if (kept) fail(`${why}the earlier Capture in ${dir} was kept as it was: ${because}.${suspectNote}${refusedNote}${deniedNote}${blockNote}${keptNext ? "" : persistedNote}`, { ...blocked, ...keptNext });
@@ -779,6 +786,8 @@ await runTool(async () => {
     startPath: recorder.redactValues(redactPath(new URL(startUrl).pathname), true),
     write: options.write,
     ...(recorder.wrote ? { wrote: recorder.wrote } : {}),
+    // The flags as given, so a re-capture names the ones that let these reads through (allowReadLost, #249).
+    ...(options.allowRead.length ? { allowRead: options.allowRead } : {}),
     ...(signInHosts.length ? { loginHosts: signInHosts } : {}),
     ...(pages ? { pages } : {}),
     ...(sockets.length ? { sockets } : {}),

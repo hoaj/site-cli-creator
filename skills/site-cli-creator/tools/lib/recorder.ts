@@ -85,6 +85,9 @@ type Sent = {
 
 const noOutcome = () => ({ responses: [], seen: 0, aborted: 0 });
 
+/** `host/path` with the path redacted and as sent: what --allow-read and --write-op match a part of. In memory only. */
+const whereOf = (url: URL) => [`${url.hostname}${redactPath(url.pathname)}`, `${url.hostname}${url.pathname}`];
+
 /**
  * Header names, with values only for the allowlist and, in a request (`request`), for the client-identification
  * headers (#250): they name the frontend app and its version, never the user, and a site that wants them needs their
@@ -306,6 +309,17 @@ export class CaptureRecorder {
     return this.allowRead.some((p) => where.some((w) => w.includes(p)));
   }
 
+  /**
+   * Whether `--allow-read <flag>` lets an Operation operations() returned through, as plan() matches it: a GraphQL one by
+   * its operationName, a REST one by a part of `host/path` of the URL it was first sent to (sentUrl), whose path may hold
+   * a value the Operation's path redacted (allowReadLost, #249).
+   */
+  allowReadMatches(op: OperationShape, flag: string): boolean {
+    if (op.kind === "graphql") return op.operation === flag;
+    const sent = this.sentUrl(op);
+    return (sent ? whereOf(new URL(sent)) : [`${op.host}${op.path}`]).some((w) => w.includes(flag));
+  }
+
   /** Splits a request into the Operations it carries, or null when it is out of scope. */
   plan(req: RequestInfo): Planned | null {
     if (!this.inScope(req.url) || blockedBy(req.url, this.block)) return null;
@@ -345,7 +359,7 @@ export class CaptureRecorder {
       url,
       host,
       path,
-      where: [`${host}${path}`, `${host}${url.pathname}`],
+      where: whereOf(url),
       base: { resourceType: req.resourceType, host, method, path, ...(pages.length ? { pages } : {}) },
       request: (extra) => ({ headers, ...extra, ...(claims ? { bearerClaims: claims } : {}) }),
       declaredLoginHost,
@@ -444,9 +458,9 @@ export class CaptureRecorder {
       if (req.resourceType === "document" && isLoginHostName(host)) this.noteSignInHost(host);
       return true;
     }
-    const raw = new URL(req.url).pathname;
-    const path = redactPath(raw);
-    if (this.matchesAllowRead([`${host}${path}`, `${host}${raw}`])) return true;
+    const url = new URL(req.url);
+    const path = redactPath(url.pathname);
+    if (this.matchesAllowRead(whereOf(url))) return true;
     const contentType = header(req.headers ?? {}, "content-type");
     if (isSignInRequest({ method, host, path, resourceType: req.resourceType, postData: req.postData, contentType })) {
       this.noteSignInHost(host);

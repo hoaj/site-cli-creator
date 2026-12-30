@@ -152,5 +152,5 @@ export function slugHint(operations: OperationShape[], files: string[], listed: 
     return holds ? [`${op.operation} (${files[i]})`] : [];
   });
   if (suspect.length === 0) return undefined;
-  return `A path segment may be a title's slug, which is a value: ${suspect.join(", ")}. If it is (a route or an API method named in words is not), rename it to :id before committing: the shape file's operation and path, the shape file's name (id there), and in index.json the entry's operation, path and file, every pages that holds it, startPath and wrote. grep -r for the segment in captures/ must then find nothing.`;
+  return `A path segment may be a title's slug, which is a value: ${suspect.join(", ")}. If it is (a route or an API method named in words is not), rename it to :id before committing: the shape file's operation and path, the shape file's name (id there), and in index.json the entry's operation, path and file, every pages that holds it, startPath, wrote and allowRead. grep -r for the segment in captures/ must then find nothing.`;
 }

@@ -881,6 +881,8 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
     const allow = ["--allow-read", "searchEvents", "--allow-read", "listCategories"];
     const first = await capture(skill, ["--script", join(work, "loaded.ts"), ...allow], "/persisted");
     expect(first.code, JSON.stringify(first.out) + first.stderr).toBe(0);
+    // The flags as given, which a re-capture names first.
+    expect(JSON.parse(readFileSync(join(first.dir, "index.json"), "utf8")).allowRead).toEqual(["searchEvents", "listCategories"]);
     const before = Object.fromEntries(first.files.map((f) => [f, readFileSync(join(first.dir, f), "utf8")]));
     writesReceived = [];
     const again = await capture(skill, ["--script", join(work, "loaded.ts")], "/persisted");

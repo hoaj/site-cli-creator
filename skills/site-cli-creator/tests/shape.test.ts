@@ -1542,23 +1542,49 @@ describe("persisted queries and client headers, cold read 1 (#249, #250)", () =>
     expect(r.shouldAbort(plan)).toBe(true);
     r.record(plan, { aborted: true });
     const now = r.operations();
+    const m = (op: OperationShape, flag: string) => r.allowReadMatches(op, flag);
     const ok = [{ status: 200 }];
     const earlier = [
       { operation: "getAccount", kind: "graphql" as const, path: "/graphql", effectUnknown: true as const, allowedRead: true as const, responses: ok },
       { operation: "listSubscriptions", kind: "graphql" as const, path: "/graphql", effectUnknown: true as const, allowedRead: true as const, responses: ok },
       { operation: "POST /api/search", kind: "rest" as const, path: "/api/search", allowedRead: true as const, responses: ok },
     ];
-    expect(allowReadLost(now, earlier)).toEqual({ lost: ["getAccount"], flags: ["getAccount", "listSubscriptions", "/api/search"] });
+    expect(allowReadLost(now, earlier, m)).toEqual({ lost: ["getAccount"], flags: ["getAccount", "listSubscriptions", "/api/search"] });
     // An answer shape without the marker (an older Capture) counts for a persisted query, but not when it was that Capture's write.
     const answered = [{ operation: "getAccount", kind: "graphql" as const, path: "/graphql", effectUnknown: true as const, responses: ok }];
-    expect(allowReadLost(now, answered)).toEqual({ lost: ["getAccount"], flags: ["getAccount"] });
-    expect(allowReadLost(now, answered, ["getAccount"]).lost).toEqual([]);
+    expect(allowReadLost(now, answered, m)).toEqual({ lost: ["getAccount"], flags: ["getAccount"] });
+    expect(allowReadLost(now, answered, m, { wrote: ["getAccount"] }).lost).toEqual([]);
     // Nothing earlier, an earlier denial, or this run let it through: nothing lost.
-    expect(allowReadLost(now, []).lost).toEqual([]);
-    expect(allowReadLost(now, [{ ...answered[0]!, responses: [{ status: 401 }] }]).lost).toEqual([]);
+    expect(allowReadLost(now, [], m).lost).toEqual([]);
+    expect(allowReadLost(now, [{ ...answered[0]!, responses: [{ status: 401 }] }], m).lost).toEqual([]);
     const through = new CaptureRecorder({ origin, allowRead: ["getAccount"] });
     const passed = through.plan(persisted("getAccount"))!;
     through.record(passed, { response: { status: 200, headers: { "content-type": "application/json" }, body: json({ data: {} }) } });
-    expect(allowReadLost(through.operations(), earlier).lost).toEqual([]);
+    expect(allowReadLost(through.operations(), earlier, (op, flag) => through.allowReadMatches(op, flag)).lost).toEqual([]);
+  });
+
+  test("#249: a re-capture names the --allow-read the earlier Capture was given (index.json allowRead), so following it lets a REST read through even when the shape's path redacted a value", () => {
+    // The page first gets its sections, then POSTs a search to one: the shape's path has :id where the request has the section's word.
+    const run = (allowRead: string[]) => {
+      const r = new CaptureRecorder({ origin, allowRead });
+      r.record(r.plan(req({ url: `${origin}/api/sections` }))!, { response: { status: 200, headers: { "content-type": "application/json" }, body: json({ sections: ["events"] }) } });
+      const plan = r.plan(req({ url: `${origin}/api/search/events`, method: "POST", headers: { "content-type": "application/json" }, postData: json({ page: 1 }) }))!;
+      const aborted = r.shouldAbort(plan);
+      r.record(plan, aborted ? { aborted: true } : { response: { status: 200, headers: { "content-type": "application/json" }, body: json({ hits: [] }) } });
+      return { r, aborted, ops: r.operations() };
+    };
+    const earlier = run(["/api/search"]);
+    expect(earlier.aborted).toBe(false);
+    expect(earlier.ops[1]).toMatchObject({ path: "/api/search/:id", allowedRead: true });
+    const now = run([]);
+    expect(now.aborted).toBe(true);
+    const matches = (op: OperationShape, flag: string) => now.r.allowReadMatches(op, flag);
+    const dropped = allowReadLost(now.ops, earlier.ops, matches, { allowRead: ["/api/search"] });
+    expect(dropped).toEqual({ lost: ["POST /api/search/:id"], flags: ["/api/search"] });
+    // Following the flags lets the read through: no Capture kept for the same reason again.
+    expect(run(dropped.flags).aborted).toBe(false);
+    // An older index.json records no flags: the shape's path is named only where it would match. Here it cannot, so the
+    // read does not keep the earlier Capture (a flag that never matches would keep it on every run).
+    expect(allowReadLost(now.ops, earlier.ops, matches)).toEqual({ lost: [], flags: [] });
   });
 });

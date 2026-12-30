@@ -93,21 +93,35 @@ const allowReadValue = (op: { operation: string; kind?: string; path?: string })
 /**
  * Reads the Task's earlier Capture got through --allow-read that this one aborted for want of it: `lost`, this run's
  * aborted Operations that the earlier Capture marks `allowedRead`, or that answered 2xx there while their effect is
- * unknown (a persisted query, a server action) and were not its write (`earlierWrote`). Such a run never replaces the
- * earlier Capture; `flags` is every --allow-read to pass again: each lost one, then each `allowedRead` of the earlier Capture.
+ * unknown (a persisted query, a server action) and were not its write (`earlierIndex.wrote`). Such a run never replaces
+ * the earlier Capture; `flags` is every --allow-read to pass again: the earlier Capture's own (`earlierIndex.allowRead`,
+ * its index.json `allowRead`), then, for a lost one none of them lets through, its name or path, and, when the earlier
+ * index.json records none (an older Capture), each `allowedRead` of the earlier Capture. A shape file's path may have
+ * redacted a value the request's path holds (redactValues), so a path is named only when `matches` (as plan() matches,
+ * against the URL this run sent: CaptureRecorder.allowReadMatches) says it lets the read through; a lost one no flag
+ * lets through does not keep the earlier Capture, which would be kept again on every run (#249).
  */
-export function allowReadLost(operations: OperationShape[], earlier: EarlierOperation[], earlierWrote: string[] = []): { lost: string[]; flags: string[] } {
+export function allowReadLost(
+  operations: OperationShape[],
+  earlier: EarlierOperation[],
+  matches: (op: OperationShape, flag: string) => boolean,
+  earlierIndex: { wrote?: string[]; allowRead?: string[] } = {},
+): { lost: string[]; flags: string[] } {
+  const { wrote = [], allowRead } = earlierIndex;
   const byName = new Map(earlier.map((e) => [e.operation, e]));
-  const lost = operations.filter((op) => {
+  const lost = operations.flatMap((op): { op: OperationShape; flag?: string }[] => {
     const before = byName.get(op.operation);
-    if (!before || op.aborted === 0 || op.allowedRead || op.loginFlow) return false;
-    const answered = op.effectUnknown && before.responses.some((r) => r.status >= 200 && r.status < 300) && !earlierWrote.includes(op.operation);
-    return before.allowedRead || answered;
+    if (!before || op.aborted === 0 || op.allowedRead || op.loginFlow) return [];
+    const answered = op.effectUnknown && before.responses.some((r) => r.status >= 200 && r.status < 300) && !wrote.includes(op.operation);
+    if (!before.allowedRead && !answered) return [];
+    if (allowRead?.some((flag) => matches(op, flag))) return [{ op }];
+    const own = allowReadValue(op);
+    return matches(op, own) ? [{ op, flag: own }] : [];
   });
   if (lost.length === 0) return { lost: [], flags: [] };
-  // The lost ones first, in the order this Capture sent them.
-  const flags = [...lost, ...earlier.filter((e) => e.allowedRead)].map(allowReadValue);
-  return { lost: lost.map((op) => op.operation), flags: [...new Set(flags)] };
+  // The lost ones in the order this Capture sent them.
+  const flags = [...(allowRead ?? []), ...lost.flatMap((l) => (l.flag ? [l.flag] : [])), ...(allowRead ? [] : earlier.filter((e) => e.allowedRead).map(allowReadValue))];
+  return { lost: lost.map((l) => l.op.operation), flags: [...new Set(flags)] };
 }
 
 /** `--allow-read <a> --allow-read <b>`. */
