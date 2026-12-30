@@ -40,25 +40,26 @@ function filesUnder(dir: string): string[] {
     .sort();
 }
 
-/** What installing, building and running leave under cli/: not the old skill's to carry. */
-const BUILD_OUTPUT = /^(dist|bin)\/|(^|\/)(bun\.lock|\.DS_Store|[^/]*\.log)$/;
+/** What installing, building and running leave in a skill: not the old skill's to carry. */
+const BUILD_OUTPUT = /^(bin|cli\/bin|cli\/dist)\/|(^|\/)(bun\.lock|\.DS_Store|[^/]*\.log)$/;
 
-/** A file's content as far as a move compares it: package.json without the name and version add-skill sets. */
+/** A file's content as far as a move compares it: without what add-skill itself sets for the plugin. */
 function compared(path: string): string {
-  if (basename(path) !== "package.json") return readText(path);
-  return JSON.stringify({ ...readJson<object>(path), name: undefined, version: undefined });
+  if (basename(path) === "package.json") return JSON.stringify({ ...readJson<object>(path), name: undefined, version: undefined });
+  const text = readText(path);
+  // install.sh names the plugin's repo, owner and release tags.
+  return basename(path) === "install.sh" ? text.replace(/^(#   4\. download |REPO=|TAG_PREFIX=|OWNER=).*$/gm, "") : text;
 }
 
-/** The old skill's files under cli/ that the move replaced with this generator's Starter code, or dropped. */
+/** The old skill's files that the move replaced with this generator's Starter code, or dropped. */
 function uncarried(moved: MovedSkill, skillDir: string): string[] {
-  // The site's folders are copied whole, and site.ts is carried over line by line.
-  const carried = (rel: string) => rel === "cli/src/site.ts" || SITE_DIRS.some((dir) => rel.startsWith(`${dir}/`));
+  // The site's folders are copied whole, site.ts is carried over line by line, and carrySkillMd warns of SKILL.md.
+  const carried = (rel: string) => rel === "SKILL.md" || rel === "cli/src/site.ts" || SITE_DIRS.some((dir) => rel.startsWith(`${dir}/`));
   const missing: string[] = [];
   const differ: string[] = [];
-  for (const file of filesUnder(join(moved.dir, "cli")).filter((f) => !BUILD_OUTPUT.test(f))) {
-    const rel = `cli/${file}`;
+  for (const rel of filesUnder(moved.dir).filter((f) => !BUILD_OUTPUT.test(f) && !carried(f))) {
     if (!existsSync(join(skillDir, rel))) missing.push(`not carried: ${rel}: copy it by hand if the skill needs it`);
-    else if (!carried(rel) && compared(join(moved.dir, rel)) !== compared(join(skillDir, rel))) differ.push(rel);
+    else if (compared(join(moved.dir, rel)) !== compared(join(skillDir, rel))) differ.push(rel);
   }
   if (!differ.length) return missing;
   return [

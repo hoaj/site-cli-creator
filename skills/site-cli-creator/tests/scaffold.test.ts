@@ -683,6 +683,20 @@ describe.skipIf(!realStarterReady)("against the real Starter code", () => {
     for (const rel of ["cli/src/site.ts", "cli/package.json"]) expect(differ[0]).not.toContain(rel);
   }, 60_000);
 
+  test("--from warns of each file outside cli/ that it replaced or dropped (#282)", () => {
+    const { src, move } = movable("move-root");
+    write(join(src, "references/ordering.md"), "the site's own notes\n");
+    const dockerfile = join(src, "Dockerfile");
+    writeFileSync(dockerfile, `${readFileSync(dockerfile, "utf8")}# a local fix\n`);
+    for (const rel of ["bin/shop", "references/run.log", "references/.DS_Store"]) write(join(src, rel), "built\n");
+    const warnings = move();
+    expect(warnings.filter((w) => w.startsWith("not carried: "))).toEqual(["not carried: references/ordering.md: copy it by hand if the skill needs it"]);
+    const differ = warnings.filter((w) => w.includes("differ from this generator's Starter code"));
+    expect(differ.length).toBe(1);
+    // install.sh names the old plugin's repo and nothing else differs in it.
+    expect(differ[0]).toEndWith(": Dockerfile");
+  }, 60_000);
+
   test("--from warns that a SKILL.md without never markers kept its When NOT to use lines (#282)", () => {
     const { src, move } = movable("move-markers");
     const path = join(src, "SKILL.md");
