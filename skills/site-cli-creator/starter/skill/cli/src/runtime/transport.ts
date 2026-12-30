@@ -9,7 +9,7 @@ import type { BrowserContext, Page, Response as PlaywrightResponse } from "playw
 import { Failure } from "./envelope";
 import { closeContext, launchInMemory, runsHeadless } from "./chrome-context";
 import { onSiteDomain, siteDomain } from "./hosts";
-import { effectiveOrigin, type Env, type Fetch, type Site } from "./site";
+import { effectiveOrigin, isRedirectHost, type Env, type Fetch, type Site } from "./site";
 
 /** `cookies()`: what Chrome holds for the origin, by name, the tab opened first (SiteCtx.cookies). */
 export type BrowserTransport = { fetch: Fetch; cookies(cookieHeader?: string): Promise<Record<string, string>>; close(): Promise<void> };
@@ -44,42 +44,60 @@ export function browserTransport(site: Site, options: { env: Env; note(message: 
   const { env } = options;
   const origin = effectiveOrigin(site, env);
   let context: BrowserContext | null = null;
-  let opening: Promise<Page> | null = null;
+  /**
+   * The open tabs, by origin: the site's, and one on each site.redirectHosts host a read went to (#246), so that read
+   * is same-origin there, as a fetch from the site's tab is not (a host that sends no CORS headers refuses it).
+   */
+  const tabs = new Map<string, Promise<Page>>();
 
   async function close(): Promise<void> {
     const c = context;
     context = null;
-    opening = null;
+    tabs.clear();
     if (c) await closeContext(c);
   }
 
-  async function open(cookieHeader: string | undefined): Promise<Page> {
+  /** A tab on `at` (an origin), its front page loaded and the cookies of `cookieHeader` set there. Chrome opens with the site's. */
+  async function open(at: string, cookieHeader: string | undefined): Promise<Page> {
     const headless = runsHeadless(site, env);
-    context = await launchInMemory(site, headless, env, undefined, { blockServiceWorkers: true });
-    await setCookies(context, origin, cookieHeader);
-    const page = await context.newPage();
-    options.note(`opening ${origin} in Chrome${headless ? " (headless)" : ""}; requests go from that tab`);
-    await page.goto(`${origin}/`, { waitUntil: "commit", timeout: PAGE_TIMEOUT_MS });
-    await loaded(page);
-    // A challenge page often sets its cookie and reloads after `load`: let it finish first.
-    await page.waitForLoadState("networkidle", { timeout: SETTLE_MS }).catch(() => {});
-    if (new URL(page.url()).origin !== new URL(origin).origin) {
-      // The front page led elsewhere (a login host): fetch still needs a page on the origin, so this
-      // one is answered locally and reaches no one.
-      await page.route(`${origin}/`, (route) => route.fulfill({ contentType: "text/html", body: "<!doctype html><title></title>" }), { times: 1 });
-      await page.goto(`${origin}/`, { timeout: PAGE_TIMEOUT_MS });
+    if (at === origin) context = await launchInMemory(site, headless, env, undefined, { blockServiceWorkers: true });
+    else await tab(origin, undefined);
+    const browser = context!;
+    await setCookies(browser, at, cookieHeader);
+    const page = await browser.newPage();
+    try {
+      options.note(`opening ${at} in Chrome${headless ? " (headless)" : ""}; requests ${at === origin ? "go" : "to it go"} from that tab`);
+      await page.goto(`${at}/`, { waitUntil: "commit", timeout: PAGE_TIMEOUT_MS });
+      await loaded(page);
+      // A challenge page often sets its cookie and reloads after `load`: let it finish first.
+      await page.waitForLoadState("networkidle", { timeout: SETTLE_MS }).catch(() => {});
+      if (new URL(page.url()).origin !== new URL(at).origin) {
+        // The front page led elsewhere (a login host): fetch still needs a page on the origin, so this
+        // one is answered locally and reaches no one.
+        await page.route(`${at}/`, (route) => route.fulfill({ contentType: "text/html", body: "<!doctype html><title></title>" }), { times: 1 });
+        await page.goto(`${at}/`, { timeout: PAGE_TIMEOUT_MS });
+      }
+      // The session's cookies win over what the front page set, as they do with plain fetch.
+      await setCookies(browser, at, cookieHeader);
+      return page;
+    } catch (e) {
+      if (at !== origin) await page.close().catch(() => {}); // the site's tab stays; on the site's own, tab() closes Chrome
+      throw e;
     }
-    // The session's cookies win over what the front page set, as they do with plain fetch.
-    await setCookies(context, origin, cookieHeader);
-    return page;
   }
 
-  /** The open tab, or a new one with the session's cookies. Throws the Failure when Chrome is missing, else transportError("page"). */
-  async function tab(cookieHeader: string | undefined): Promise<Page> {
+  /**
+   * The open tab on `at`, or a new one with the session's cookies. Throws the Failure when Chrome is missing, else
+   * transportError("page"). A redirectHosts host's tab that fails to open is dropped alone: the site's tab stays.
+   */
+  async function tab(at: string, cookieHeader: string | undefined): Promise<Page> {
+    let page = tabs.get(at);
+    if (!page) tabs.set(at, (page = open(at, cookieHeader)));
     try {
-      return await (opening ??= open(cookieHeader));
+      return await page;
     } catch (e) {
-      await close();
+      if (at === origin) await close();
+      else if (tabs.get(at) === page) tabs.delete(at);
       throw e instanceof Failure ? e : transportError("page");
     }
   }
@@ -94,7 +112,12 @@ export function browserTransport(site: Site, options: { env: Env; note(message: 
     const body = requestBody(raw, sent);
     const redirect = init.redirect ?? "follow";
 
-    const page = await tab(sent.get("cookie") ?? undefined);
+    // A read of a site.redirectHosts host (fetchFollowing's hop, whose cookie header is the one plain fetch would send
+    // there) goes from a tab on that host; any other request from the site's tab, as the site's own pages send it.
+    const target = new URL(url);
+    const read = method === "GET" || method === "HEAD";
+    const at = read && target.origin !== new URL(origin).origin && isRedirectHost(site, target) ? target.origin : origin;
+    const page = await tab(at, sent.get("cookie") ?? undefined);
     const headers: Record<string, string> = {};
     sent.forEach((v, k) => {
       if (!BROWSER_OWNED.test(k)) headers[k] = v;
@@ -163,7 +186,7 @@ export function browserTransport(site: Site, options: { env: Env; note(message: 
 
   const cookies = async (cookieHeader?: string): Promise<Record<string, string>> => {
     try {
-      await tab(cookieHeader); // with the session's cookies, as an Operation's first request would
+      await tab(origin, cookieHeader); // with the session's cookies, as an Operation's first request would
     } catch (e) {
       if (e instanceof Failure) throw e; // Chrome is missing
       // The site did not load in Chrome: the hook cannot read its cookies, so it stops as a fetch would.
