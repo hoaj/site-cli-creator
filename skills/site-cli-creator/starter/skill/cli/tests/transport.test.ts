@@ -133,9 +133,9 @@ test("an answer's raw headers that Chrome reports before the request's first eve
   const cdp = { on: (name: string, listener: (event: object) => void) => (on[name] = listener), send: async () => ({}) };
   const requests = await chromeRequests({ newCDPSession: async () => cdp } as never, {} as never);
   const own = requests.follow("#tag");
-  on["Network.responseReceivedExtraInfo"]!({ requestId: "1", headers: { "set-cookie": "a=1\nb=2" } });
+  on["Network.responseReceivedExtraInfo"]!({ requestId: "1", statusCode: 200, headers: { "set-cookie": "a=1\nb=2" } });
   on["Network.requestWillBeSent"]!({ requestId: "1", type: "Fetch", request: { urlFragment: "#tag" } });
-  on["Network.responseReceived"]!({ requestId: "1", hasExtraInfo: true });
+  on["Network.responseReceived"]!({ requestId: "1", hasExtraInfo: true, response: { status: 200 } });
   expect(await own.headers(100)).toEqual([["set-cookie", "a=1"], ["set-cookie", "b=2"]]);
   own.end();
 });

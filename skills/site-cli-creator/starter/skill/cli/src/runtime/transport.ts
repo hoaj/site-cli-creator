@@ -230,6 +230,8 @@ export function browserTransport(site: Site, options: { env: Env; note(message: 
 }
 
 type Hop = { status: number; location: string | undefined };
+/** One `Network.responseReceivedExtraInfo`: an answer's status and headers as Chrome got them. */
+type RawAnswer = { status: number; headers: [string, string][] };
 /**
  * One request of a tab, followed through Chrome's network events by its own CDP requestId, which its redirects keep:
  * `hop(ms)` its manual redirect's status and Location, `headers(ms)` its final answer's headers as Chrome got them
@@ -239,6 +241,12 @@ type Hop = { status: number; location: string | undefined };
 type Followed = { hop(ms: number): Promise<Hop | undefined>; headers(ms: number): Promise<[string, string][] | undefined>; end(): void };
 /** `follow(tag)`: the request whose URL has the fragment `tag`, sent after this call. */
 type Requests = { follow(tag: string): Followed };
+
+/**
+ * The final answer's raw headers among a request's ExtraInfo events: the last with its status. A redirect's have a 3xx of
+ * their own, and Chrome's internal redirects (HSTS's http to https) have none, so hops are never counted.
+ */
+const finalHeaders = (answers: RawAnswer[], status: number) => answers.findLast((a) => a.status === status)?.headers;
 
 /** `url` with `tag` as its fragment: fetch never sends a fragment, and Chrome reports it as the request's `urlFragment`. */
 function tagged(url: string, tag: string): string {
@@ -252,12 +260,12 @@ const headerPairs = (headers: Record<string, string>): [string, string][] => Obj
 
 /** The requests `page` sends, read from Chrome's network events over a CDP session of its own (#276, #285). */
 export async function chromeRequests(context: BrowserContext, page: Page): Promise<Requests> {
-  /** `answered`: whether Chrome sent the final answer's raw headers (`hasExtraInfo`), once it reported that answer. */
-  type Entry = { requestId?: string; hops: Hop[]; answered?: boolean; changed(): void };
+  /** `answered`: the final answer, once Chrome reported it: its status, and whether its raw headers come (`hasExtraInfo`). */
+  type Entry = { requestId?: string; hops: Hop[]; answered?: { status: number; raw: boolean }; changed(): void };
   const byTag = new Map<string, Entry>();
   const byId = new Map<string, Entry>();
   /** Each request's raw headers, kept from its ExtraInfo events whether or not its first event has come: CDP orders neither. */
-  const raw = new Map<string, [string, string][][]>();
+  const raw = new Map<string, RawAnswer[]>();
   const cdp = await context.newCDPSession(page);
   cdp.on("Network.requestWillBeSent", ({ requestId, type, request, redirectResponse: r }) => {
     if (!r) {
@@ -274,17 +282,17 @@ export async function chromeRequests(context: BrowserContext, page: Page): Promi
     entry.hops.push({ status: r.status, location: Object.entries(r.headers).find(([k]) => k.toLowerCase() === "location")?.[1] });
     entry.changed();
   });
-  cdp.on("Network.responseReceived", ({ requestId, hasExtraInfo }) => {
+  cdp.on("Network.responseReceived", ({ requestId, hasExtraInfo, response }) => {
     const entry = byId.get(requestId);
     if (!entry) return;
-    entry.answered = hasExtraInfo;
+    entry.answered = { status: response.status, raw: hasExtraInfo };
     entry.changed();
   });
-  // One per answer, a redirect's included, in order: the final answer's comes after one for each redirect.
-  cdp.on("Network.responseReceivedExtraInfo", ({ requestId, headers }) => {
+  // One per answer from the network, a redirect's included.
+  cdp.on("Network.responseReceivedExtraInfo", ({ requestId, statusCode, headers }) => {
     const answers = raw.get(requestId) ?? [];
     raw.set(requestId, answers);
-    answers.push(headerPairs(headers));
+    answers.push({ status: statusCode, headers: headerPairs(headers) });
     byId.get(requestId)?.changed();
   });
   await cdp.send("Network.enable");
@@ -312,8 +320,9 @@ export async function chromeRequests(context: BrowserContext, page: Page): Promi
         headers: async (ms) =>
           (
             await wait(entry, ms, () => {
-              if (entry.answered === false) return { final: undefined };
-              const final = entry.answered ? raw.get(entry.requestId!)?.[entry.hops.length] : undefined;
+              if (!entry.answered) return undefined;
+              if (!entry.answered.raw) return { final: undefined };
+              const final = finalHeaders(raw.get(entry.requestId!) ?? [], entry.answered.status);
               return final && { final };
             })
           )?.final,
