@@ -13,8 +13,6 @@ const TOKEN_NAMES = [
   "GENERATOR_VERSION",
   "ORIGIN",
   "SITE",
-  "SITE",
-  "SITE",
   "AUTH",
   "PREFIX",
   "PLUGIN_DIR",
