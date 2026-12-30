@@ -384,7 +384,7 @@ describe("SPEC behaviours in the skills", () => {
 
   test("add-task step 5 compares totals per filter flag and per pair, and contracts.md's Commands warns an API can ignore a filter beside another (#297)", () => {
     const generate = read(join(GEN, "reference/add-task.md")).split("## 5. Generate")[1]!.split("## 6.")[0]!;
-    for (const s of ["once per pair of flags", "inputFailure", "never the values", "narrow differently"]) expect(generate).toContain(s);
+    for (const s of ["once per pair of flags", "inputFailure", "never the values", "narrow differently", "no total and the first page is full", "Never drop a flag only because a full page gave the same count"]) expect(generate).toContain(s);
     const commands = read(join(GEN, "reference/contracts.md")).split("## Commands")[1]!.split("## site.ts")[0]!;
     expect(commands).toContain("ignore one filter when another");
   });
