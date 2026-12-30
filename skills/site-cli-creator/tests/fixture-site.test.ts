@@ -15,10 +15,11 @@ import { findChrome } from "../starter/skill/cli/src/runtime/chrome";
 import { extractHtml } from "../starter/skill/cli/src/runtime/html";
 import { ACCOUNT, CALENDAR_EVENTS, EVENTS, GROUP_EVENTS, GROUPS, INVOICES, NEXT_BUILD_ID, NOTICES, PLACES, SEARCH_KEY, USER } from "../fixtures/site/data";
 import { loginOriginFor } from "../fixtures/site/hosts";
-import { calendarPage, frontendQueries, GRAPHQL_CLIENT, NOTE_FORM, noticesPage, QUERIES } from "../fixtures/site/pages";
+import { calendarPage, frontendQueries, GRAPHQL_CLIENT, NOTE_FORM, noticesPage, QUERIES, WEBMCP_TOOLS } from "../fixtures/site/pages";
 import { DRIFTS, startFixtureSite, whileDrifted, type Drift, type FixtureSite } from "../fixtures/site/server";
 import { Client } from "../starter/skill/cli/src/runtime/call";
 import type { Site } from "../starter/skill/cli/src/runtime/site";
+import { schemaDiff, webmcpTransport } from "../starter/skill/cli/src/runtime/webmcp";
 
 const PLUGIN_ROOT = resolve(import.meta.dir, "../../..");
 const STARTER_CLI = resolve(import.meta.dir, "../starter/skill/cli");
@@ -644,7 +645,7 @@ describe("drift switches", () => {
     const site = startFixtureSite({ auth: "none" });
     sites.push(site);
     expect(() => site.setDrift("nope" as Drift)).toThrow(/unknown drift/);
-    expect(DRIFTS.length).toBe(18);
+    expect(DRIFTS.length).toBe(19);
   });
 });
 
@@ -770,6 +771,21 @@ describe("opt-in patterns: persisted queries, a client-header wall, a Next.js ar
     // Off by default: the area is not served.
     expect((await fetch(`${start({}).url}/${group.urlname}/events`)).status).toBe(404);
   });
+
+  test("--webmcp: only with the flag does the account page register list_invoices and add_note; the webmcp-schema drift renames add_note's input to note (#247)", async () => {
+    const plain = start({});
+    for (const drift of [null, "webmcp-schema"] as const) {
+      plain.setDrift(drift);
+      expect(await (await fetch(`${plain.url}/`)).text()).not.toContain("registerTool");
+    }
+    const site = start({ webmcp: true });
+    const page = await (await fetch(`${site.url}/`)).text();
+    for (const name of WEBMCP_TOOLS) expect(page).toContain(`name: "${name}"`);
+    expect(page).toContain('required: ["text"]');
+    const drifted = await whileDrifted(site, "webmcp-schema", async () => (await fetch(`${site.url}/`)).text());
+    expect(drifted).toContain('required: ["note"]');
+    expect(drifted).not.toContain('required: ["text"]');
+  });
 });
 
 describe("server.ts as a script", () => {
@@ -796,6 +812,20 @@ describe("server.ts as a script", () => {
       expect(info).toMatchObject({ persisted: "safelist", clientHeader: true, next: true });
       expect((await fetch(`${info.url}/${GROUPS[0]!.urlname}/events`)).status).toBe(200);
       expect((await fetch(`${info.url}/graphql`, { method: "POST", body: "{}" })).status).toBe(403);
+    } finally {
+      proc.kill();
+    }
+  });
+
+  test("opt-in flag --webmcp is printed, and the account page registers the tools, with a drift switched on (#247)", async () => {
+    const proc = Bun.spawn(["bun", SERVER, "--auth", "none", "--port", "0", "--webmcp", "--drift", "webmcp-schema"], { stdout: "pipe", stderr: "pipe" });
+    try {
+      const { value } = await proc.stdout.getReader().read();
+      const info = JSON.parse(new TextDecoder().decode(value).trim().split("\n")[0]!) as { url: string };
+      expect(info).toMatchObject({ webmcp: true, drift: "webmcp-schema" });
+      const page = await (await fetch(`${info.url}/`)).text();
+      expect(page).toContain('name: "add_note"');
+      expect(page).toContain('required: ["note"]');
     } finally {
       proc.kill();
     }
@@ -1550,4 +1580,52 @@ describe.skipIf(!HAS_CHROME)("frontend in headless Chrome", () => {
       expect(await page.locator("#subscriptions tr").count()).toBe(0);
       await context.close();
     }), 30_000);
+});
+
+describe.skipIf(!HAS_CHROME)("opt-in --webmcp: the account page's tools through the Starter's WebMCP transport (#247)", () => {
+  const home = mkdtempSync(join(tmpdir(), "fixture-webmcp-"));
+  afterAll(() => rmSync(home, { recursive: true, force: true }));
+  const SUMMARIES = INVOICES.map(({ lines: _lines, ...summary }) => summary);
+
+  for (const auth of ["none", "login"] as const) {
+    test(`--webmcp (auth ${auth}): list_invoices and add_note run with the page's own session; webmcp-schema renames add_note's input`, async () => {
+      const site = startFixtureSite({ auth, webmcp: true });
+      // The transport needs only the origin and the session's cookies: login's shop_sid, from which the page gets its
+      // bearer; none's page sets its own CSRF cookie.
+      const s: Site = { plugin: "shop", skill: `shop-${auth}`, repo: "acme/shop-plugin", version: "0.1.0", generatedWith: "0.1.0", origin: site.url, auth: "none", needsChrome: true };
+      const cookie = auth === "login" ? (await loginHeaders(site)).cookie : undefined;
+      const tools = webmcpTransport(s, { env: { SITE_CLI_TEST: "1", SITE_CLI_HOME: join(home, auth), SITE_CLI_CHROME: CHROME! } });
+      try {
+        expect(await tools.find("/", "list_invoices", cookie)).toMatchObject({ kind: "tool", tool: { inputSchema: { properties: { limit: { type: "integer" } } }, annotations: { readOnly: true, consequential: false } } });
+        const added = await tools.find("/", "add_note", cookie);
+        expect(added).toMatchObject({ kind: "tool", tool: { inputSchema: { properties: { text: { type: "string" } }, required: ["text"] }, annotations: { readOnly: false, consequential: true } } });
+        const schema = (added as { tool: { inputSchema: unknown } }).tool.inputSchema;
+
+        expect(await tools.invoke("/", "list_invoices", {}, cookie)).toEqual({ kind: "done", output: { invoices: SUMMARIES, total: INVOICES.length } });
+        expect(await tools.invoke("/", "list_invoices", { limit: 1 }, cookie)).toEqual({ kind: "done", output: { invoices: SUMMARIES.slice(0, 1), total: INVOICES.length } });
+        const note = await tools.invoke("/", "add_note", { text: "Ring efter kl. 17" }, cookie);
+        expect(note).toMatchObject({ kind: "done", output: { text: "Ring efter kl. 17" } });
+        expect(Object.keys((note as { output: object }).output).sort()).toEqual(["createdAt", "id", "text"]);
+        expect(site.notes().at(-1)!.text).toBe("Ring efter kl. 17");
+
+        await whileDrifted(site, "webmcp-schema", async () => {
+          await tools.close(); // a fresh tab, so the page registers its tools anew
+          const now = await tools.find("/", "add_note", cookie);
+          const live = (now as { tool: { inputSchema: unknown } }).tool.inputSchema;
+          expect(schemaDiff(schema, live, "inputSchema").map((d) => `${d.path}:${d.code}`).sort()).toEqual([
+            "inputSchema.properties.note:added",
+            "inputSchema.properties.text:removed",
+            "inputSchema.required:changed",
+          ]);
+          const count = site.notes().length;
+          // Called with the old input, the tool throws and adds nothing.
+          expect(await tools.invoke("/", "add_note", { text: "x" }, cookie)).toEqual({ kind: "error" });
+          expect(site.notes().length).toBe(count);
+        });
+      } finally {
+        await tools.close();
+        site.stop();
+      }
+    }, 90_000);
+  }
 });

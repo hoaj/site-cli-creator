@@ -64,8 +64,46 @@ const addNoteQuery = (arg: NoteForm["arg"]) => `mutation addNote($accountId: ID!
  *   and hashes it in the browser, as Apollo's automatic persisted queries do; `safelist` ships only the hashes.
  * - `clientHeader`: GRAPHQL_CLIENT's headers on every GraphQL call.
  * - `rebuilt` (the persisted-hash drift): a newer build whose queries no longer ask for __typename, so every hash differs.
+ * - `webmcp` (#247): once the account has loaded, the page registers WEBMCP_TOOLS for agents
+ *   (`document.modelContext.registerTool`), which call the same API as the page, with its own session.
+ * - `toolInput` (the webmcp-schema drift): the input add_note's inputSchema names the note's text (default `text`).
  */
-export type Frontend = { persisted?: "apq" | "safelist"; clientHeader?: boolean; rebuilt?: boolean };
+export type Frontend = { persisted?: "apq" | "safelist"; clientHeader?: boolean; rebuilt?: boolean; webmcp?: boolean; toolInput?: "text" | "note" };
+
+/**
+ * The WebMCP tools of the account page (server.ts --webmcp, #247): list_invoices, a read, takes `{ limit? }` (an integer
+ * of at least 1) and returns what GET /api/invoices does, `{ invoices: [...], total }`, the list cut to `limit`; add_note,
+ * a write (annotations consequentialHint), takes `{ text }` (`{ note }` under the webmcp-schema drift), adds the note
+ * through the page's addNote mutation and returns `{ id, text, createdAt }`.
+ */
+export const WEBMCP_TOOLS = ["list_invoices", "add_note"] as const;
+
+const toolsScript = (input: "text" | "note") => `
+function registerTools() {
+  if (!document.modelContext) return;
+  document.modelContext.registerTool({
+    name: "list_invoices",
+    description: "Lists the invoices of the signed-in account, newest first, as the page shows them: number, amount, status and dates.",
+    inputSchema: { type: "object", properties: { limit: { type: "integer", minimum: 1, description: "At most this many invoices." } } },
+    annotations: { readOnlyHint: true },
+    async execute({ limit } = {}) {
+      const { invoices, total } = await api("/api/invoices?accountId=" + encodeURIComponent(accountId));
+      return { invoices: limit ? invoices.slice(0, limit) : invoices, total };
+    },
+  });
+  document.modelContext.registerTool({
+    name: "add_note",
+    description: "Adds a note to the signed-in account and returns it: id, text and createdAt.",
+    inputSchema: { type: "object", properties: { ${input}: { type: "string", description: "The note's text." } }, required: ["${input}"] },
+    annotations: { consequentialHint: true },
+    async execute(input) {
+      const { addNote } = await gql("addNote", { accountId, [NOTE_ARG]: input.${input} });
+      renderNote(addNote);
+      return { id: addNote.id, text: addNote.text, createdAt: addNote.createdAt };
+    },
+  });
+}
+`;
 
 /** The frontend's GraphQL documents by operation name: its queries and the note mutation. */
 export function frontendQueries(form: NoteForm, rebuilt = false): Record<string, string> {
@@ -99,6 +137,7 @@ const sha256 = async (text) =>
   [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)))].map((b) => b.toString(16).padStart(2, "0")).join("");
 `
       : "";
+  const tools = frontend.webmcp ? toolsScript(frontend.toolInput ?? "text") : "";
   return `
 const AUTH = ${JSON.stringify(auth)};
 const CLIENT_ID = ${JSON.stringify(OAUTH_CLIENT_ID)};
@@ -129,7 +168,7 @@ async function api(path, init) {
 ${hasher}
 const gql = async (operationName, variables) =>
   (await api("/graphql", { method: "POST", body: JSON.stringify(${send}) })).data;
-
+${tools}
 function decodeClaims(token) {
   const part = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
   return JSON.parse(atob(part + "=".repeat((4 - (part.length % 4)) % 4)));
@@ -226,7 +265,7 @@ async function start() {
   }
   if (invoices.length) await api("/api/invoices/" + encodeURIComponent(invoices[0].id));
 
-  $("add-note").disabled = false;
+  ${frontend.webmcp ? "registerTools();\n  " : ""}$("add-note").disabled = false;
   $("status").textContent = "Klar";
   document.body.dataset.state = "loaded";
 }
