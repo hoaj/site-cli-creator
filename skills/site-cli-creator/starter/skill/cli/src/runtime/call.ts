@@ -197,6 +197,21 @@ function requestHeaders(op: Pick<Operation, "html">, session: Record<string, str
   return headers;
 }
 
+/** A segment no path variable may fill: `new URL` would resolve it to a path the Contract does not name (#265). */
+const OFF_PATH = new Set(["", ".", ".."]);
+
+/** `rest.path` with its variables filled: `:name` one segment, `:name+` one or more (the value split on `/`), each segment encoded on its own. */
+function restPath(op: Operation, vars: unknown): string {
+  const v = (vars ?? {}) as Record<string, unknown>;
+  return op.rest!.path.replace(/(?<=\/):([A-Za-z_]\w*)(\+?)/g, (_, key: string, many: string) => {
+    const value = v[key];
+    if (value === undefined || value === null) throw new ContractError(`${op.name}: no variable for :${key}`);
+    const segments = many ? String(value).split("/") : [String(value)];
+    if (segments.some((s) => OFF_PATH.has(s))) throw new Failure("input", many ? `${op.name}: :${key}+ takes one or more path segments joined by /, none of them empty, "." or ".."` : `${op.name}: :${key} must not be empty, "." or ".."`);
+    return segments.map(encodeURIComponent).join("/");
+  });
+}
+
 export function buildRequest(op: Operation, vars: unknown, base: { origin: string; graphqlPath?: string; headers: Record<string, string> }): Request {
   const headers = requestHeaders(op, base.headers);
   if (op.persistedQuery !== undefined) {
@@ -213,12 +228,7 @@ export function buildRequest(op: Operation, vars: unknown, base: { origin: strin
     return { method: "POST", url: base.origin + base.graphqlPath, headers, body: JSON.stringify(doc) };
   }
   if (!op.rest) throw new ContractError(`${op.name} declares neither graphql nor rest`);
-  const v = (vars ?? {}) as Record<string, unknown>;
-  const path = op.rest.path.replace(/(?<=\/):([A-Za-z_]\w*)/g, (_, key: string) => {
-    const value = v[key];
-    if (value === undefined || value === null) throw new ContractError(`${op.name}: no variable for :${key}`);
-    return encodeURIComponent(String(value));
-  });
+  const path = restPath(op, vars);
   const url = new URL(base.origin + path);
   for (const [k, val] of Object.entries(op.rest.query?.(vars) ?? {})) {
     for (const item of Array.isArray(val) ? val : [val]) {
@@ -792,6 +802,8 @@ export class Client {
       const issues = v.error.issues.map((i) => `${fieldPath(i.path, op.variables) || "(variables)"}: ${i.message}`).join("; ");
       throw new Failure("input", `${op.name}: ${issues}`);
     }
+    // A path variable that would leave the Contract's path is input, before the dry run (#265).
+    if (op.rest) restPath(op, v.data);
     // Before the dry run too: a request the CLI never sends is no dry run to confirm.
     const built = this.prebuild(op, v.data);
     const never = forbiddenOperation(this.site, op) ?? built?.rule;
