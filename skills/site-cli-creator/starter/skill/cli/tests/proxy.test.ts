@@ -156,14 +156,17 @@ describe("SITE_CLI_PROXY on plain fetch", () => {
         const site = makeSite({ origin: "http://site.test" });
         const own: Partial<Deps> = { env: { SITE_CLI_HOME: home.dir, SITE_CLI_PROXY: entry }, sleep: async () => {}, retryDelays: [0, 0], note: () => {} };
         const deps = defaultDeps({ site, operations: [getOrder], commands: [], deps: own }, 200);
-        const started = Date.now();
+        // Attempts are counted where they are sent: under load a 200 ms attempt may time out before it connects (#275).
+        const sent = spyOn(globalThis, "fetch");
         try {
           const f = await failure(new Client(site, deps).call(getOrder, { orderId: "o-1" }));
           expect(f.kind).toBe("network");
           expect(f.message).toContain("connection failed: TimeoutError");
-          expect(sockets.size).toBeGreaterThan(0); // it went to the proxy
-          expect(Date.now() - started).toBeLessThan(3_000);
+          const attempts = sent.mock.calls.filter(([input]) => String(input instanceof Request ? input.url : input).startsWith("http://site.test"));
+          expect(attempts).toHaveLength(3); // each read attempt timed out
+          for (const [, init] of attempts) expect(new URL(String((init as { proxy?: string }).proxy)).hostname).toBe("127.0.0.1"); // it went to the proxy (a socks5 entry through the relay)
         } finally {
+          sent.mockRestore();
           await deps.release?.();
         }
       }
@@ -172,7 +175,7 @@ describe("SITE_CLI_PROXY on plain fetch", () => {
       server.close();
       home.cleanup();
     }
-  });
+  }, 30_000);
 
   test("unset or blank: plain fetch is called with no proxy option, as before", async () => {
     const sent = spyOn(globalThis, "fetch").mockImplementation((async () => Response.json(ORDER)) as unknown as typeof fetch);
