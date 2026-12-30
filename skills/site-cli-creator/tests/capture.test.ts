@@ -382,6 +382,11 @@ fetch("http://localhost:PORT/data/profile").then((r) => r.json()).then(() => fet
 // A cookie banner that covers the page (#291): a click under it times out. Its text is personal data.
 const COVERED_PAGE = `<!doctype html><html><body><label id="filter">Filter</label><div id="consent" class="cookie-banner" style="position:fixed;inset:0;background:#fff">${SECRETS[2]}</div><script>fetch("/data/profile").then((r) => r.json()).then(() => (window.loaded = true));</script></body></html>`;
 
+// A page whose data is there when the script starts, and a call that never answers (#269).
+const UNANSWERED_PAGE = `<!doctype html><html><body><script>
+fetch("/data/profile").then((r) => r.json()).then(() => { fetch("/never-answers").catch(() => {}); window.loaded = true; });
+</script></body></html>`;
+
 function json(body: unknown, init: ResponseInit = {}) {
   return new Response(JSON.stringify(body), {
     ...init,
@@ -451,6 +456,7 @@ beforeAll(() => {
   writeFileSync(join(work, "loaded.ts"), "export default async (page) => {\n  await page.waitForFunction(() => window.loaded === true);\n};\n");
   writeFileSync(join(work, "broken-late.ts"), "export default async (page) => {\n  await page.waitForFunction(() => window.loaded === true);\n  throw new Error('nope after the calls');\n};\n");
   writeFileSync(join(work, "covered-click.ts"), "export default async (page) => {\n  await page.waitForFunction(() => window.loaded === true);\n  await page.click(\"#filter\", { timeout: 1_500 });\n};\n");
+  writeFileSync(join(work, "late-wait.ts"), "export default async (page) => {\n  await page.waitForFunction(() => window.loaded === true);\n  await page.waitForResponse((r) => r.url().includes(\"/data/profile\"), { timeout: 1_500 });\n};\n");
   writeFileSync(join(work, "side-effect.ts"), "export default async (page) => {\n  await page.waitForFunction(() => window.loaded === true);\n  await page.click('#save');\n  await page.waitForFunction(() => !!window.saved);\n};\n");
   writeFileSync(join(work, "explore.ts"), "export default async (page) => {\n  await page.waitForFunction(() => window.loaded === true);\n  await page.click('#bills');\n  await page.waitForFunction(() => window.bills === true);\n  await page.click('#street');\n  await page.waitForFunction(() => window.street === true);\n};\n");
   writeFileSync(join(work, "events.ts"), "export default async (page) => {\n  await page.waitForFunction(() => window.loaded === true);\n  await page.click('#detail');\n  await page.waitForLoadState();\n};\n");
@@ -537,6 +543,7 @@ beforeAll(() => {
         return json({ ok: true });
       }
       if (url.pathname === "/shop") return new Response("<!doctype html><title>shop</title>", { headers: { "content-type": "text/html" } });
+      if (url.pathname === "/unanswered") return new Response(UNANSWERED_PAGE, { headers: { "content-type": "text/html" } });
       if (url.pathname === "/covered") return new Response(COVERED_PAGE, { headers: { "content-type": "text/html" } });
       if (url.pathname === "/api-origin") return new Response(API_ORIGIN_PAGE.replace("PORT", String(server.port)), { headers: { "content-type": "text/html" } });
       if (url.pathname === "/tab") return new Response(TAB_PAGE, { headers: { "content-type": "text/html" } });
@@ -1329,6 +1336,20 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
       assertNoValues(r.everything);
     }
   }, 180_000);
+
+  test("#269: a --script whose waitForResponse waits for a call the start page made before the script started fails with a note saying so, and the error names a call recorded without its answer", async () => {
+    const r = await capture(join(work, "late-wait-skill"), ["--script", join(work, "late-wait.ts")], "/unanswered");
+    expect(r.code, r.stderr).toBe(1);
+    const message: string = r.out.error.message;
+    expect(message).toContain('--script failed: waitForResponse: Timeout 1500ms exceeded while waiting for event "response"');
+    expect(message).toContain("before the --script starts");
+    expect(message).toContain("only after an action the script takes itself");
+    expect(message).toContain("GET /never-answers was recorded without its answer");
+    expect(message).toContain("shapes so far written to");
+    const index = JSON.parse(readFileSync(join(r.dir, "index.json"), "utf8"));
+    const lost = index.operations.find((o: { operation: string }) => o.operation === "GET /never-answers");
+    expect(lost).toMatchObject({ seen: 1, aborted: 0 });
+  }, 120_000);
 
   test("a refused --explore keeps the earlier explore Capture (#158)", async () => {
     const skill = join(work, "walled-explore-skill");

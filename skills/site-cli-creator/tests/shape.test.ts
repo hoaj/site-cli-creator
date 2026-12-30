@@ -1370,6 +1370,32 @@ describe("a failed --script's error and calls without an answer (#269, #291)", (
     expect(scriptFailure(`click: Timeout\n  - <section id="${SECRETS.uuid}"> intercepts pointer events`)).toContain('<section id=":id"> intercepts');
     expect(scriptFailure("nope\n  at x")).toBe("nope");
   });
+
+  test("scriptFailure adds a note for a request or response wait that timed out (#269)", () => {
+    const line = 'waitForResponse: Timeout 30000ms exceeded while waiting for event "response"';
+    const out = scriptFailure(line);
+    expect(out.startsWith(line)).toBe(true);
+    expect(out).toContain("before the --script starts");
+    expect(out).toContain("only after an action the script takes itself");
+    expect(scriptFailure('waitForEvent: Timeout 500ms exceeded while waiting for event "request"\n=== logs ===')).toContain("before the --script starts");
+    expect(scriptFailure("page.waitForSelector: Timeout 3000ms exceeded.")).not.toContain("before the --script starts");
+  });
+
+  test("an Operation recorded without its answer gets a hint naming it; an answered, aborted or event-stream one does not (#269)", () => {
+    const origin = "https://www.shop.example";
+    const r = new CaptureRecorder({ origin });
+    r.record(r.plan(req({ url: `${origin}/api/profile` }))!, { response: { status: 200, headers: { "content-type": "application/json" }, body: json({ ok: true }) } });
+    r.record(r.plan(req({ url: `${origin}/api/search` }))!, { headers: {} });
+    r.record(r.plan(req({ url: `${origin}/api/collect`, method: "POST", postData: json({}) }))!, { aborted: true });
+    r.record(r.plan(req({ url: `${origin}/api/live`, resourceType: "eventsource" }))!, { headers: {} });
+    const facts = { write: false, loginHosts: [], signInHosts: [], suspects: [], blockedElsewhere: [], blockedRequests: [], blockedRedirects: [], sockets: [], explore: false };
+    const lost = () => captureHints({ ...facts, operations: r.operations() }).filter((h) => h.includes("recorded without"));
+    expect(lost()).toHaveLength(1);
+    expect(lost()[0]).toContain("GET /api/search was recorded without its answer (still loading, or cancelled, when the Capture ended): its shape file has no responses");
+    for (const answered of ["/api/profile", "/api/collect", "/api/live"]) expect(lost()[0]).not.toContain(answered);
+    r.record(r.plan(req({ url: `${origin}/api/next` }))!, { headers: {} });
+    expect(lost()[0]).toContain("GET /api/search, GET /api/next were recorded without their answers");
+  });
 });
 
 describe("the data-is-in-the-HTML hint (#102, #221)", () => {

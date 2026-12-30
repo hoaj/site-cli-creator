@@ -15,7 +15,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { BrowserContext, Page, Request, WebSocketRoute } from "playwright-core";
 import { parseFlags, requireKebab } from "./lib/args";
-import { allowReadFlags, allowReadLost, BLOCKED_HINT, captureHints, persistedAborted, persistedHint, scriptFailure, type EarlierOperation } from "./lib/capture-hints";
+import { allowReadFlags, allowReadLost, BLOCKED_HINT, captureHints, persistedAborted, persistedHint, scriptFailure, unanswered, unansweredHint, type EarlierOperation } from "./lib/capture-hints";
 import { writeJson } from "./lib/manifests";
 import { slugHint } from "./lib/linked-slugs";
 import { EXPLORE, markers, shapeFileNames, type CaptureEntry } from "./lib/operation-shape";
@@ -32,7 +32,7 @@ const USAGE =
   "bun tools/capture.ts --skill-dir <dir> --task <slug> | --explore --url <start> [--write] [--write-op <op>] [--allow-read <op>] [--block <part>] [--script <file.ts>] [--profile <dir>] [--headless] [--origin <url>] [--login-host <host>]";
 
 const NOTES = [
-  "--script <file.ts> must `export default async (page) => { ... }` (page is a Playwright Page). The tool has already opened --url (and followed its redirects, to a login host too) when the function is called; the Capture stops when it resolves. Drive the page with real input (page.click, page.fill, page.press, locators), not element.click() inside page.evaluate: --write counts only real clicks, key presses and submits. A guard the page needs from its first load on (URLs it must never request) is --block, not a page.route in the script. A blocked URL the page's own scripts need can be answered inside the page: page.route(<url>, (r) => r.fulfill(...)), then page.reload(); the request never reaches the site.",
+  "--script <file.ts> must `export default async (page) => { ... }` (page is a Playwright Page). The tool has already opened --url (and followed its redirects, to a login host too) when the function is called; the calls the page makes while it loads have usually answered by then, so start by waiting for an element, not a response; the Capture stops when it resolves. Drive the page with real input (page.click, page.fill, page.press, locators), not element.click() inside page.evaluate: --write counts only real clicks, key presses and submits. A guard the page needs from its first load on (URLs it must never request) is --block, not a page.route in the script. A blocked URL the page's own scripts need can be answered inside the page: page.route(<url>, (r) => r.fulfill(...)), then page.reload(); the request never reaches the site.",
   "Without --script, Chrome opens headed: the user performs the Task, then closes the Task window or presses Enter in the terminal. The Capture ends when no window on the site is left open (windows on other sites, such as a shop the page opened, close with it); a tab the site opened on its own hosts keeps it going. SIGINT or SIGTERM (kill -INT <pid>; stderr prints the pid) is a clean stop that still writes the Capture: use it to end a Capture you run in the background.",
   "--explore records no Task: the user walks through every page worth a command (submitting a form only to show a write; every write is aborted), and the Capture goes to <skill-dir>/captures/explore/ with the Operations each page called (pages). split-capture.ts then copies each chosen read Task's Operations into its own captures/<task>/.",
   "Hosts are host names without scheme or port (login.example.com).",
@@ -850,7 +850,8 @@ await runTool(async () => {
   };
   writeJson(join(dir, "index.json"), index);
 
-  if (scriptError) fail(`--script failed: ${scriptFailure(scriptError.message)} (shapes so far written to ${dir}).${suspectNote}${refusedNote}${deniedNote}${blockNote}${persistedNote}`, blocked);
+  const unansweredNote = scriptError ? unanswered(operations) : [];
+  if (scriptError) fail(`--script failed: ${scriptFailure(scriptError.message)} (shapes so far written to ${dir}).${suspectNote}${refusedNote}${deniedNote}${blockNote}${unansweredNote.length ? ` ${unansweredHint(unansweredNote)}` : ""}${persistedNote}`, blocked);
   const hints = captureHints({
     origin,
     refused,

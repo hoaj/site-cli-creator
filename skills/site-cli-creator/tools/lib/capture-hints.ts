@@ -148,12 +148,25 @@ function elementOutline(startTag: string): string {
   return `<${tag}${id ? ` id="${value(id)}"` : ""}${classes.length ? ` class="${classes.join(" ")}"` : ""}>`;
 }
 
+const WAIT_NOTE = "the calls the start page makes while it loads are sent before the --script starts (the tool waits up to 10 s for its load event), so a waitForResponse or waitForRequest at the script's start may wait for a call that has already answered: start by waiting for an element the Task needs, and wait for a response only after an action the script takes itself (reference/add-task.md, --script)";
+
+/** The Operations recorded without an answer (#269): not a sign-in step, not an event stream (which answers only when it closes), seen more often than aborted, no response (finished with none, failed without the Capture aborting it, or still under way when settle() gave up). */
+export function unanswered(operations: OperationShape[]): string[] {
+  return operations.filter((op) => !op.loginFlow && op.resourceType !== "eventsource" && op.seen > op.aborted && op.responses.length === 0).map((op) => op.operation);
+}
+
+export function unansweredHint(ops: string[]): string {
+  const one = ops.length === 1;
+  return `${ops.join(", ")} ${one ? "was" : "were"} recorded without ${one ? "its answer" : "their answers"} (still loading, or cancelled, when the Capture ended): ${one ? "its shape file has" : "their shape files have"} no responses, so draft-contract has nothing to draft a response from. Capture again and let the data show before the --script ends or navigates (wait for an element that shows it).`;
+}
+
 /** A failed --script's error, for every message that describes it (capture.ts): the first line, ANSI codes stripped, then a note in parentheses for what Playwright's call log shows (#291). */
 export function scriptFailure(message: string): string {
   const text = message.replace(ANSI, "");
   const notes: string[] = [];
   const tag = text.split("\n").find((l) => l.includes(" intercepts pointer events"))?.match(/<[a-zA-Z][^>]*>/)?.[0];
   if (tag) notes.push(`${elementOutline(tag)} intercepts pointer events: something covers the target, such as a cookie banner; accept or close it in the script first (reference/add-task.md, --script)`);
+  if (/exceeded while waiting for event "(?:request|response)/.test(text)) notes.push(WAIT_NOTE);
   return firstLine(text) + notes.map((n) => ` (${n})`).join("");
 }
 
@@ -182,6 +195,8 @@ export function captureHints(c: CaptureFacts): string[] {
         ". Check the aborted writes below and capture again (with --write-op <operation> to name the Task's write).",
     );
   }
+  const lost = unanswered(c.operations);
+  if (lost.length > 0) hints.push(unansweredHint(lost));
   const persisted = persistedAborted(c.operations);
   if (persisted.length > 0) hints.push(persistedHint(persisted, c.write ? "" : " (next is that command)"));
   const client = c.origin ? clientHeaders(c.operations, c.origin, c.siteHeaders) : [];
