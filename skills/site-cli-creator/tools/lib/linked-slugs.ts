@@ -3,7 +3,7 @@
 // slug a value. Links in memory only. A menu's links are the site's routes, and so are short names (`/nyheder/indland`)
 // and what a front page links to at the root, so they never count; what stays in doubt is a hint (slugHint).
 import type { AnyNode, Element } from "domhandler";
-import { parseHtml } from "../../starter/skill/cli/src/runtime/html";
+import { parseHtml, parseInlineJson } from "../../starter/skill/cli/src/runtime/html";
 import { isChromeElement, isMenuElement } from "./html-outline";
 import type { OperationShape } from "./operation-shape";
 import { collectStrings, isNextData, mapSegments, safeDecode } from "./shape";
@@ -87,7 +87,7 @@ export class PageData {
       if (!JSON_TYPE.test(attrs!)) continue;
       let data: unknown;
       try {
-        data = JSON.parse(text!);
+        data = parseInlineJson(text!);
       } catch {
         continue;
       }

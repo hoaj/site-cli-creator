@@ -5,7 +5,7 @@
 // marked `many`, so a page of 500 events is one item's outline.
 import type { AnyNode, Element } from "domhandler";
 import * as DomUtils from "domutils";
-import { jsAssignments, parseHtml } from "../../starter/skill/cli/src/runtime/html";
+import { jsAssignments, parseHtml, parseInlineJson } from "../../starter/skill/cli/src/runtime/html";
 import { isIdLike, isValueLikeKey, mergeOptional, shapeOf, type Shape } from "./shape";
 
 export type HtmlNode = {
@@ -215,7 +215,7 @@ function scriptNode(el: Element, assigned: Map<string, number>): HtmlNode | null
   }
   const node: HtmlNode = { tag: "script", ...describe(el) };
   try {
-    const value: unknown = JSON.parse(DomUtils.textContent(el));
+    const value: unknown = parseInlineJson(DomUtils.textContent(el));
     node.json = shapeOf(value);
   } catch {
     node.text = true;

@@ -23,9 +23,12 @@ import { ContractError } from "./envelope";
  * - `{ css, jsVar }`: the JSON literal (`[…]` or `{…}`) that the first matching script assigns to that variable
  *   (`var|let|const <name> =`, `window.<name> =`), parsed, for data a CMS plugin writes into a script among other
  *   code (`let events = [{…}]`); null when no matching script assigns it one (`jsAssignments`);
- * - `{ each, in?, fields }`: a list, one object per element matching `each`, its `fields` picked inside
+ * - `{ each, in?, empty?, fields }`: a list, one object per element matching `each`, its `fields` picked inside
  *   that element. `in` names the list's container, which must be on the page even when the list is
- *   empty: without it a changed layout would read as an empty list instead of Drift.
+ *   empty: without it a changed layout would read as an empty list instead of Drift. `empty` names what the
+ *   site shows for no results (`div.no-results`): with it, a list whose `each` finds nothing is `[]` only when
+ *   `empty` matches (in the list's scope: the page, or the item a nested list sits in), and Drift otherwise,
+ *   whether or not `in` matched (a site that swaps the list for that box; items a stray end tag put outside `in`).
  *
  * `css: ":scope"` is the list item itself (`{ css: ":scope", attr: "data-id" }`).
  */
@@ -34,7 +37,7 @@ export type HtmlField =
   | { css: string; attr?: string; all?: boolean; json?: boolean; lines?: never; jsVar?: never }
   | { css: string; lines: true; attr?: never; all?: never; json?: never; jsVar?: never }
   | { css: string; jsVar: string; attr?: never; all?: never; json?: never; lines?: never }
-  | { each: string; in?: string; fields: HtmlFields };
+  | { each: string; in?: string; empty?: string; fields: HtmlFields };
 
 export type HtmlFields = Record<string, HtmlField>;
 
@@ -79,9 +82,20 @@ export function parseHtml(html: string): Doc {
   const doc = /<(?:!doctype\s+html|html[\s>])/i.test(html.slice(0, 4096))
     ? parse(html, { treeAdapter: adapter })
     : parseFragment(html, { treeAdapter: adapter });
-  // A <template>'s content is inert: a browser's selectors never match inside it, so neither do ours.
-  for (const t of DomUtils.findAll((el) => el.name === "template", doc.children)) DomUtils.removeElement(t);
+  // A declarative shadow root (<template shadowrootmode="open|closed">) is rendered in its host: its content is read
+  // in place, as if the page had no shadow root (#255). Any other <template>'s content is inert: a browser's selectors
+  // never match inside it, so neither do ours. In document order, so a shadow root inside a shadow root is found too.
+  for (const t of DomUtils.findAll((el) => el.name === "template", doc.children)) {
+    if (isShadowRoot(t)) for (const child of t.children.flatMap((c) => (c.type === "root" ? (c as Document).children : [c]))) DomUtils.prepend(t, child);
+    DomUtils.removeElement(t);
+  }
   return doc;
+}
+
+/** A `<template>` the browser turns into its parent's shadow root: `shadowrootmode` open or closed (any other value leaves it a template). */
+function isShadowRoot(t: Element): boolean {
+  const mode = t.attribs.shadowrootmode?.toLowerCase();
+  return mode === "open" || mode === "closed";
 }
 
 class Mismatch {
@@ -122,7 +136,7 @@ export function fastScriptJson(html: string, fields: HtmlFields): Record<string,
     const text = id === undefined ? undefined : scriptText(html, id);
     if (text === undefined) return undefined;
     try {
-      out[name] = JSON.parse(text);
+      out[name] = parseInlineJson(text);
     } catch {
       return undefined;
     }
@@ -269,14 +283,15 @@ function pick(scope: Doc | Element, fields: HtmlFields, prefix: string): Record<
   return out;
 }
 
-function list(scope: Doc | Element, field: { each: string; in?: string; fields: HtmlFields }, path: string): Record<string, unknown>[] {
-  let within: Doc | Element = scope;
-  if (field.in !== undefined) {
-    const container = first(scope, field.in);
-    if (!container) throw new Mismatch(path, "no_match");
-    within = container;
+function list(scope: Doc | Element, field: { each: string; in?: string; empty?: string; fields: HtmlFields }, path: string): Record<string, unknown>[] {
+  const within = field.in === undefined ? scope : first(scope, field.in);
+  const items = within ? all(within, field.each) : [];
+  if (items.length === 0 && field.empty !== undefined) {
+    if (!first(scope, field.empty)) throw new Mismatch(path, "no_match");
+    return [];
   }
-  return all(within, field.each).map((item) => pick(item, field.fields, `${path}[]`));
+  if (!within) throw new Mismatch(path, "no_match");
+  return items.map((item) => pick(item, field.fields, `${path}[]`));
 }
 
 function value(scope: Doc | Element, field: { css: string; attr?: string; all?: boolean; json?: boolean }, path: string): unknown {
@@ -285,13 +300,49 @@ function value(scope: Doc | Element, field: { css: string; attr?: string; all?: 
     if (field.attr !== undefined) return DomUtils.getAttributeValue(el, field.attr) ?? null;
     if (!field.json) return textOf(el);
     try {
-      return JSON.parse(DomUtils.textContent(el));
+      return parseInlineJson(DomUtils.textContent(el));
     } catch {
       throw new Mismatch(path, "invalid_json");
     }
   };
   if (field.all) return all(scope, field.css).map(read);
   return read(first(scope, field.css));
+}
+
+/**
+ * A page's inline JSON (`json: true`), parsed as a browser's structured-data parser reads it (#267): when strict
+ * `JSON.parse` fails, once more with each raw control character inside a string (a template's line break in a
+ * description) escaped. Throws when that fails too, so JSON broken in any other way is still `invalid_json`.
+ */
+export function parseInlineJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch (e) {
+    const escaped = escapeControlsInStrings(text);
+    if (escaped === text) throw e;
+    return JSON.parse(escaped);
+  }
+}
+
+/** `text` with each control character (U+0000-U+001F) inside a JSON string written as its escape; the rest untouched. */
+function escapeControlsInStrings(text: string): string {
+  let out = "";
+  let inString = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]!;
+    if (!inString) {
+      if (c === '"') inString = true;
+      out += c;
+    } else if (c === "\\") {
+      out += c + (text[i + 1] ?? "");
+      i++;
+    } else if (c === '"') {
+      inString = false;
+      out += c;
+    } else if (c < " ") out += c === "\n" ? "\\n" : c === "\r" ? "\\r" : c === "\t" ? "\\t" : `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`;
+    else out += c;
+  }
+  return out;
 }
 
 const JS_NAME = /^[A-Za-z_$][\w$]*$/;

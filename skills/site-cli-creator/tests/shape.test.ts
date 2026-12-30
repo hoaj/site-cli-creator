@@ -806,6 +806,16 @@ describe("Capture safety", () => {
 });
 
 describe("HTML outlines (#102)", () => {
+  test("a declarative shadow root's content is outlined in place; JSON-LD with a raw line break in a string gets its Shape (#255, #267)", () => {
+    const { outline } = htmlOutline(`<!doctype html><html><head><script type="application/ld+json">{"description":"${SECRETS.name}
+${SECRETS.street}"}</script></head><body><div id="app"><template shadowrootmode="open"><h1 class="title">${SECRETS.name}</h1></template></div></body></html>`);
+    assertNoSecrets(JSON.stringify(outline));
+    expect(outline).toEqual([
+      { tag: "script", attrs: ["type"], type: "application/ld+json", json: { type: "object", fields: { description: { type: "string" } } } },
+      { tag: "div", id: "app", children: [{ tag: "h1", classes: ["title"], text: true }] },
+    ]);
+  });
+
   // A server-rendered list as a CGI script writes it (no </li>), with the planted values in text,
   // attribute values, a data-carrying id and class, and inline JSON.
   const page = `<!doctype html><html><head><title>${SECRETS.name}</title><meta name="x" content="${SECRETS.email}">

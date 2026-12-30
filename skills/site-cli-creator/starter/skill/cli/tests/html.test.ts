@@ -137,6 +137,51 @@ two</a> and <a href="/b"><em>Name</em> three</a><br>Name four<br></p></div><div 
     expect(extractHtml("<script id='s'>{not json</script>", { s: { css: "#s", json: true } })).toEqual({ ok: false, path: "s", code: "invalid_json" });
     expect(() => extractHtml(PAGE, { bad: "li[" })).toThrow(/selector/);
   });
+
+  test("a list with `empty` is [] only when the site's no-results element is there; items that left the container are Drift (#268)", () => {
+    const items = { each: "div.item", in: "div.product-list", empty: "div.no-results", fields: { t: ":scope" } };
+    const page = (body: string) => `<!doctype html><html><body>${body}</body></html>`;
+    // Found items read as always, whether or not a no-results element is there too.
+    expect(extractHtml(page(`<div class="product-list"><div class="item">a</div><div class="item">b</div></div>`), { items })).toEqual({ ok: true, value: { items: [{ t: "a" }, { t: "b" }] } });
+    // The site swaps the list for a no-results box: an empty result, though the container is gone.
+    expect(extractHtml(page(`<div class="no-results">Ingen resultater</div>`), { items })).toEqual({ ok: true, value: { items: [] } });
+    // A stray </div> closes the container early, so the items are its siblings: Drift, not a silently empty list.
+    const stray = page(`<div class="product-list"><div class="filters"></div></div><div class="item">a</div><div class="item">b</div>`);
+    expect(extractHtml(stray, { items })).toEqual({ ok: false, path: "items", code: "no_match" });
+    // Neither items nor the no-results element: Drift, in a nested list too (looked for inside the item).
+    expect(extractHtml(page(`<div class="product-list"></div>`), { items })).toEqual({ ok: false, path: "items", code: "no_match" });
+    const nested = { cards: { each: "li", fields: { tags: { each: "b", in: "p.tags", empty: "p.no-tags", fields: { t: ":scope" } } } } };
+    expect(extractHtml(`<ul><li><p class="tags"><b>x</b></p></li><li><p class="no-tags">-</p></li></ul>`, nested)).toEqual({
+      ok: true,
+      value: { cards: [{ tags: [{ t: "x" }] }, { tags: [] }] },
+    });
+    expect(extractHtml(`<ul><li><p class="tags"></p></li></ul>`, nested)).toEqual({ ok: false, path: "cards[].tags", code: "no_match" });
+  });
+
+  test("a declarative shadow root's content is read in place, as a browser renders it; a plain <template> stays inert (#255)", () => {
+    const page = `<!doctype html><html><body><div id="app"><template shadowrootmode="open"><h1 class="title">Planted Title</h1>
+<div class="inner"><template shadowrootmode="closed"><p class="price">Planted Price</p></template></div></template><span class="light">Light</span></div>
+<template><h1 class="title">Inert</h1></template><div><template shadowrootmode="nope"><p class="price">Inert</p></template></div></body></html>`;
+    expect(extractHtml(page, { title: "h1.title", price: { css: "p.price", all: true }, light: "#app span.light", app: "#app" })).toEqual({
+      ok: true,
+      value: { title: "Planted Title", price: ["Planted Price"], light: "Light", app: "Planted Title Planted Price Light" },
+    });
+  });
+
+  test("JSON-LD with a raw line break or tab inside a string reads as a browser's structured-data parser reads it (#267)", () => {
+    const page = `<!doctype html><html><body><script type="application/ld+json">{"@type":"Product","description":"line one
+line two\tand\r\nthree","name":"a \\"quoted\\" word"}</script></body></html>`;
+    expect(extractHtml(page, { ld: { css: 'script[type="application/ld+json"]', json: true } })).toEqual({
+      ok: true,
+      // The HTML parser makes \r\n a \n first, as a browser does.
+      value: { ld: { "@type": "Product", description: "line one\nline two\tand\nthree", name: 'a "quoted" word' } },
+    });
+    // The fast path for script#<id> reads it too; JSON broken in any other way is still Drift.
+    expect(extractHtml(`<script id="__NEXT_DATA__" type="application/json">{"a":"x\ny"}</script>`, { d: { css: "script#__NEXT_DATA__", json: true } })).toEqual({ ok: true, value: { d: { a: "x\ny" } } });
+    expect(extractHtml(`<script id="s">{"a":"x\ny",}</script>`, { s: { css: "#s", json: true } })).toEqual({ ok: false, path: "s", code: "invalid_json" });
+    // A line break between tokens was always valid JSON; it stays as it was.
+    expect(extractHtml(`<script id="s">{\n"a":\n1}</script>`, { s: { css: "#s", json: true } })).toEqual({ ok: true, value: { s: { a: 1 } } });
+  });
 });
 
 describe("{ css: \"script#<id>\", json: true } without parse5 (#238)", () => {
