@@ -542,6 +542,11 @@ describe.skipIf(skip)("WebMCP Operations: what the site says on the tool's page 
 });`;
   const html = (script: string, status = 200) => new Response(`<!doctype html><script>${script}</script>`, { status, headers: { "content-type": "text/html" } });
   const signedIn = (req: Request) => cookieOf(req, "sid") === "new";
+  const challenge = (script: string, status: number) => {
+    const res = html(script, status);
+    res.headers.set("x-amzn-waf-action", "challenge");
+    return res;
+  };
   const site = Bun.serve({
     port: 0,
     fetch(req) {
@@ -556,6 +561,14 @@ describe.skipIf(skip)("WebMCP Operations: what the site says on the tool's page 
       if (path === "/spa-401") return html(`fetch("/api/me").then((r) => { if (r.ok) { ${tool("/api/notes")} } });`);
       if (path === "/api/me") return signedIn(req) ? Response.json({ id: "u-1" }) : new Response("", { status: 401 });
       if (path === "/api/notes") return Response.json({ notes: [] });
+      // A bot protection's challenge in place of the page: its script fetches a token, sets it as a cookie and reloads.
+      if (path === "/waf" || path === "/waf-403-gone") {
+        if (cookieOf(req, "waf") === "solved") return html(path === "/waf" ? tool("/api/notes") : "");
+        const solve = `setTimeout(() => fetch("/api/token", { method: "POST" }).then(() => { document.cookie = "waf=solved; path=/"; location.reload(); }), 200);`;
+        return challenge(solve, path === "/waf" ? 202 : 403);
+      }
+      if (path === "/waf-stuck") return challenge("", 202);
+      if (path === "/api/token") return Response.json({});
       return new Response("not found", { status: 404 });
     },
   });
@@ -587,6 +600,32 @@ describe.skipIf(skip)("WebMCP Operations: what the site says on the tool's page 
       } finally {
         await tools.close();
       }
+    }
+  }, 120_000);
+
+  test("a challenge the tool's page solves and reloads past is no block: the tool is called; one it stays on is blocked aws-waf", async () => {
+    const solved = toolClient(makeSite({ origin: site.url.origin, needsChrome: true }));
+    try {
+      expect(await solved.c.call(findOn("/waf"), { word: "planted" })).toEqual({ notes: [] });
+    } finally {
+      await solved.tools.close();
+    }
+    const stuck = toolClient(makeSite({ origin: site.url.origin, needsChrome: true }));
+    try {
+      const e = await failureOf(stuck.c.call(findOn("/waf-stuck"), { word: "planted" }));
+      expect([e.kind, e.details.blocked]).toEqual(["network", "aws-waf"]);
+    } finally {
+      await stuck.tools.close();
+    }
+  }, 120_000);
+
+  test("a solved challenge's 403 is not held against the page it reloaded to: a tool that page lacks is webmcp Drift (missing), not blocked", async () => {
+    const { c, tools } = toolClient(makeSite({ origin: site.url.origin, needsChrome: true }));
+    try {
+      const e = await failureOf(c.call(findOn("/waf-403-gone"), { word: "planted" }));
+      expect([e.kind, e.details.blocked]).toEqual(["drift", undefined]);
+    } finally {
+      await tools.close();
     }
   }, 120_000);
 
