@@ -28,7 +28,8 @@ import { ContractError } from "./envelope";
  *   empty: without it a changed layout would read as an empty list instead of Drift. `empty` names what the
  *   site shows for no results (`div.no-results`): with it, a list whose `each` finds nothing is `[]` only when
  *   `empty` matches (in the list's scope: the page, or the item a nested list sits in), and Drift otherwise,
- *   whether or not `in` matched (a site that swaps the list for that box; items a stray end tag put outside `in`).
+ *   whether or not `in` matched (a site that swaps the list for that box; items a stray end tag put outside `in`);
+ *   items with `empty` beside them are Drift too, so an element the page always has (hidden) is caught at `check`.
  *
  * `css: ":scope"` is the list item itself (`{ css: ":scope", attr: "data-id" }`).
  */
@@ -136,7 +137,8 @@ export function fastScriptJson(html: string, fields: HtmlFields): Record<string,
     const text = id === undefined ? undefined : scriptText(html, id);
     if (text === undefined) return undefined;
     try {
-      out[name] = parseInlineJson(text);
+      // parse5, as a browser, reads a CR (alone or before a LF) as a LF: so does this, or the two would differ (review).
+      out[name] = parseInlineJson(text.replace(/\r\n?/g, "\n"));
     } catch {
       return undefined;
     }
@@ -286,9 +288,11 @@ function pick(scope: Doc | Element, fields: HtmlFields, prefix: string): Record<
 function list(scope: Doc | Element, field: { each: string; in?: string; empty?: string; fields: HtmlFields }, path: string): Record<string, unknown>[] {
   const within = field.in === undefined ? scope : first(scope, field.in);
   const items = within ? all(within, field.each) : [];
-  if (items.length === 0 && field.empty !== undefined) {
-    if (!first(scope, field.empty)) throw new Mismatch(path, "no_match");
-    return [];
+  if (field.empty !== undefined) {
+    // `empty` is there exactly when nothing is: beside items it is an element the page always has (shown or hidden),
+    // which would let a gone container read as an empty list (review).
+    if ((items.length === 0) !== (first(scope, field.empty) !== null)) throw new Mismatch(path, "no_match");
+    if (items.length === 0) return [];
   }
   if (!within) throw new Mismatch(path, "no_match");
   return items.map((item) => pick(item, field.fields, `${path}[]`));

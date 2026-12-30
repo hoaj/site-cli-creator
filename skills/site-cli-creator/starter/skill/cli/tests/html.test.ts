@@ -148,6 +148,10 @@ two</a> and <a href="/b"><em>Name</em> three</a><br>Name four<br></p></div><div 
     // A stray </div> closes the container early, so the items are its siblings: Drift, not a silently empty list.
     const stray = page(`<div class="product-list"><div class="filters"></div></div><div class="item">a</div><div class="item">b</div>`);
     expect(extractHtml(stray, { items })).toEqual({ ok: false, path: "items", code: "no_match" });
+    // An `empty` element beside found items is no no-results element (one the page always has, shown or hidden): Drift,
+    // so `check` on a page with results catches it, and a gone container never reads as an empty list through it (review).
+    const always = page(`<div class="product-list"><div class="item">a</div></div><div class="no-results" hidden>Ingen</div>`);
+    expect(extractHtml(always, { items })).toEqual({ ok: false, path: "items", code: "no_match" });
     // Neither items nor the no-results element: Drift, in a nested list too (looked for inside the item).
     expect(extractHtml(page(`<div class="product-list"></div>`), { items })).toEqual({ ok: false, path: "items", code: "no_match" });
     const nested = { cards: { each: "li", fields: { tags: { each: "b", in: "p.tags", empty: "p.no-tags", fields: { t: ":scope" } } } } };
@@ -179,6 +183,12 @@ line two\tand\r\nthree","name":"a \\"quoted\\" word"}</script></body></html>`;
     // The fast path for script#<id> reads it too; JSON broken in any other way is still Drift.
     expect(extractHtml(`<script id="__NEXT_DATA__" type="application/json">{"a":"x\ny"}</script>`, { d: { css: "script#__NEXT_DATA__", json: true } })).toEqual({ ok: true, value: { d: { a: "x\ny" } } });
     expect(extractHtml(`<script id="s">{"a":"x\ny",}</script>`, { s: { css: "#s", json: true } })).toEqual({ ok: false, path: "s", code: "invalid_json" });
+    // A CR in the page is a \n to parse5, as to a browser: the fast path reads it the same, CRLF or a lone CR (review).
+    for (const nl of ["\r\n", "\r"]) {
+      const crPage = `<script id="__NEXT_DATA__" type="application/json">{"a":"x${nl}y"}</script>`;
+      expect(extractHtml(crPage, { d: { css: "script#__NEXT_DATA__", json: true } })).toEqual({ ok: true, value: { d: { a: "x\ny" } } });
+      expect(fastScriptJson(crPage, { d: { css: "script#__NEXT_DATA__", json: true } })).toEqual({ d: { a: "x\ny" } });
+    }
     // A line break between tokens was always valid JSON; it stays as it was.
     expect(extractHtml(`<script id="s">{\n"a":\n1}</script>`, { s: { css: "#s", json: true } })).toEqual({ ok: true, value: { s: { a: 1 } } });
   });
