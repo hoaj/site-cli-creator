@@ -1191,6 +1191,15 @@ describe("drift", () => {
     }
   });
 
+  test("a field's error naming an allowlist beside data that answers, or an allowlist of no query, is no PERSISTED_QUERY_REQUIRED (#250)", async () => {
+    const products = { listProducts: [{ id: "P1", status: "active" }] };
+    const field = fakeFetch(() => json({ data: products, errors: [{ message: "This query field is not on your plan's allowlist", path: ["listProducts", 0, "price"], extensions: { code: "FORBIDDEN" } }] }));
+    expect(await client(makeSite(), makeDeps(field.fetch, home.dir).deps).call(listProducts, { customerId: "C" })).toMatchObject({ data: products });
+    const origin = fakeFetch(() => json({ errors: [{ message: "This origin is not on the allowlist", extensions: { code: "FORBIDDEN" } }] }));
+    const f = await failure(client(makeSite(), makeDeps(origin.fetch, home.dir).deps).call(listProducts, { customerId: "C" }));
+    expect(f.fingerprint).not.toContain("PERSISTED_QUERY_REQUIRED");
+  });
+
   test("GraphQL BAD_USER_INPUT → drift input-rejected, message keeps no server text", async () => {
     const { fetch } = fakeFetch(() => json({ errors: [{ message: 'Variable "$customerId" got invalid value "C-777"', extensions: { code: "BAD_USER_INPUT" } }] }));
     const f = await failure(client(makeSite(), makeDeps(fetch, home.dir).deps).call(listProducts, { customerId: "C" }));

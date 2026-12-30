@@ -59,13 +59,16 @@ export const isValidation = (e: GqlError) => VALIDATION_CODES.has(gqlCode(e)) ||
  */
 const PERSISTED_ONLY_CODES = new Set(["PERSISTED_QUERY_ID_REQUIRED", "QUERY_NOT_IN_SAFELIST", "CANNOT_SEND_PQ_ID_AND_BODY"]);
 /**
- * The messages of one without such a code: any naming persisted queries or operations (GraphQL Yoga's PersistedQueryOnly),
- * a safelist, an allowlist (Hasura's per-role refusal) or trusted documents; Hasura's and Envelop's own refusals.
+ * The messages of one without such a code: any naming persisted queries or operations (GraphQL Yoga's PersistedQueryOnly)
+ * or trusted documents, or a query, operation or document with a safelist or an allowlist (Hasura's per-role refusal);
+ * Hasura's and Envelop's own refusals. A safelist or allowlist alone is often of origins, addresses or values, not queries.
  */
-const PERSISTED_ONLY_MESSAGE = /persisted.?(quer|operation|document)|safe.?list|allow.?list|trusted.?document|^query is not allowed$|^must provide operation id$/i;
+const PERSISTED_ONLY_MESSAGE = /persisted.?(quer|operation|document)|trusted.?document|(quer|operation|document).*(safe|allow).?list|(safe|allow).?list.*(quer|operation|document)|^query is not allowed$|^must provide operation id$/i;
 /**
- * Query text refused because the server runs only persisted queries: a code above, or such a message on an error that is
- * neither a schema validation error nor an input error (a value not on some allowlist of the site's).
+ * Query text refused because the server runs only persisted queries: a code above, or such a message on an error raised
+ * before execution (no `path`: a field's error is not the document's refusal) that is neither a schema validation error
+ * nor an input error (a value not on some allowlist of the site's).
  */
 export const wantsPersisted = (e: GqlError) =>
-  PERSISTED_ONLY_CODES.has(gqlCode(e)) || (!isValidation(e) && !INPUT_CODES.has(gqlCode(e)) && PERSISTED_ONLY_MESSAGE.test(gqlMessage(e)));
+  PERSISTED_ONLY_CODES.has(gqlCode(e)) ||
+  (!("path" in e) && !isValidation(e) && !INPUT_CODES.has(gqlCode(e)) && PERSISTED_ONLY_MESSAGE.test(gqlMessage(e)));
