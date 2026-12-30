@@ -47,6 +47,21 @@ It also copies the skill's deploy files, `Dockerfile` and `.dockerignore`, which
 
 Several `add-skill` runs on one plugin may run at once in one checkout: each holds `<plugin>/.site-cli-creator.lock` while it writes the files they share (the manifests, `generated.json`, `drift-check.yml`), and they share the one branch and PR. Runs in separate worktrees each open a PR whose manifest lines conflict: merge them one after another, rebasing each on the last. A run that finds the lock held for 10 s fails and names it; when no run is going (one was killed), delete it and run again.
 
+### A skill built in another plugin
+
+To move a CLI skill another plugin already has (its Captures, Operations, commands and `site.ts`), scaffold it with `--from` in place of `--origin`, `--site` and `--auth`, still asking **daily check** (step 1):
+
+```sh
+bun <gen>/tools/add-skill.ts --dir <plugin> --skill <name> --from <other plugin>/skills/<name> --daily-check on|off
+cd <plugin>/skills/<name>/cli && bun install
+```
+
+It keeps the skill's name and gives it this generator's Starter code, with the moved skill's `origin` and `auth` (its `site.ts`) and the site its SKILL.md names. It copies `captures/`, `cli/src/operations/`, `cli/src/commands/` and `cli/src/lib/`, carries `site.ts` over with `plugin`, `skill`, `repo`, `version` and `generatedWith` set for this plugin, and keeps the SKILL.md `description` and the hand-written lines of `## When NOT to use`. Its `warnings` name what it left to you: text that still names the old plugin (its repo in a `user-agent` header or a URL, `<old plugin>-feedback`), the skill's own tests in `cli/tests/` and dependencies in `cli/package.json`, and Starter code newer than this generator's. Then run its `next` (`regen.ts --skill-dir <skill>`), `bun run typecheck` and `bun run test` in `cli/`, sign in once (step 4) and run `check --writes`; skip step 3, and the Captures of Tasks it already has. The move leaves to you:
+
+- **A new sign-in.** The state dir follows the plugin (`~/.site-cli-creator/clis/<plugin>-<skill>/`), so the old session is not found.
+- **The CI session.** The daily drift check reads `SESSION_<PLUGIN>_<SKILL>` and `ACCOUNT_<PLUGIN>_<SKILL>` with this plugin's name: store it again under that name (the README's "Daily drift check").
+- **The old plugin.** Remove the skill there, or retire that plugin, in its own PR, so nobody installs it twice.
+
 ## 3. Capture the first Task and confirm `auth`
 
 Run the first Task's Capture (add-task.md step 2), or the explore Capture ([explore.md](explore.md) step 1). Confirm `auth` from it:

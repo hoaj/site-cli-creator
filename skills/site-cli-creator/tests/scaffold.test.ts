@@ -345,7 +345,7 @@ describe("add-skill.ts", () => {
   });
 
   test("--help prints usage and every flag's meaning, exit 0", () => {
-    for (const [tool, flags] of [[NEW, ["--dir", "--into", "--plugin", "--repo", "--description", "--maintainer", "--no-labels", "--skip-checks"]], [ADD_SKILL, ["--dir", "--skill", "--origin", "--site", "--auth", "--daily-check"]]] as const) {
+    for (const [tool, flags] of [[NEW, ["--dir", "--into", "--plugin", "--repo", "--description", "--maintainer", "--no-labels", "--skip-checks"]], [ADD_SKILL, ["--dir", "--skill", "--origin", "--site", "--auth", "--daily-check", "--from"]]] as const) {
       const r = run(tool, ["--help"]);
       expect(r.code).toBe(0);
       expect(Object.keys(r.out.flags)).toEqual([...flags]);
@@ -366,6 +366,7 @@ describe("add-skill.ts", () => {
   test("refuses bad input and existing skills", () => {
     const base = ["--dir", plugin, "--origin", "https://www.shop.example", "--auth", "none", "--daily-check", "on"];
     expect(run(ADD_SKILL, [...base, "--skill", "shop-web"]).out.error.message).toContain("already exists");
+    expect(run(ADD_SKILL, ["--dir", plugin, "--skill", "x", "--auth", "none", "--daily-check", "on"]).out.error.message).toContain("missing --origin");
     expect(run(ADD_SKILL, [...base, "--skill", "shop-feedback"]).out.error.message).toContain("Feedback skill");
     expect(run(ADD_SKILL, [...base, "--skill", "shop-deploy"]).out.error.message).toContain("Deploy skill");
     expect(run(ADD_SKILL, ["--dir", plugin, "--skill", "x", "--origin", "https://a.example", "--auth", "none", "--daily-check", "maybe"]).out.error.message).toContain("--daily-check must be on or off");
@@ -572,6 +573,82 @@ describe.skipIf(!realStarterReady)("against the real Starter code", () => {
     expect(add("bad", ["--origin", "https://api.shop.example", "--site", "not a url", "--auth", "none"]).out.error.message).toContain("--site");
     expect(findTokens(dir)).toEqual([]);
   }, 30_000);
+
+  test("--from moves a CLI skill built in another plugin: its site code, site.ts set for this plugin, its description, and warnings for what still names the old one (#282)", () => {
+    const env = { STARTER_DIR: REAL_STARTER };
+    const old = join(work, "move-from");
+    expect(run(NEW, ["--dir", old, "--plugin", "oldshop", "--repo", "acme/oldshop-plugin", "--description", "Old shop", "--maintainer", "octo", "--skip-checks", "--no-labels"], env).code).toBe(0);
+    expect(run(ADD_SKILL, ["--dir", old, "--skill", "shop", "--origin", "https://api.shop.example", "--site", "https://www.shop.example", "--auth", "login", "--daily-check", "on"], env).code).toBe(0);
+    const src = join(old, "skills/shop");
+    const siteFiles: Record<string, string> = {
+      "captures/list-orders/index.json": '{"operations":[]}\n',
+      "cli/src/operations/list-orders.ts": "// the site's Operation\n",
+      "cli/src/commands/orders-list.ts": "// the site's command\n",
+      "cli/src/lib/ids.ts": "// the site's helper\n",
+    };
+    for (const [rel, text] of Object.entries(siteFiles)) write(join(src, rel), text);
+    write(join(src, "cli/tests/ids.test.ts"), "// the site's own test\n");
+    const change = (path: string, from: string | RegExp, to: string) => {
+      const before = readFileSync(path, "utf8");
+      const after = before.replace(from, () => to);
+      expect(after).not.toBe(before);
+      writeFileSync(path, after);
+    };
+    const originLine = 'origin: "https://api.shop.example",';
+    const userAgent = 'headers: { "user-agent": "oldshop/0.1 (+https://github.com/acme/oldshop-plugin)" },';
+    change(join(src, "cli/src/site.ts"), originLine, `${originLine}\n  ${userAgent}`);
+    const description = 'description: "Use when the user wants their orders on the shop. Ask oldshop-feedback for help."';
+    change(join(src, "SKILL.md"), /^description: .*$/m, description);
+    change(join(src, "SKILL.md"), "<!-- never:start -->", "- Gift cards.\n<!-- never:start -->");
+    const pkgPath = join(src, "cli/package.json");
+    const pkg = readJson(pkgPath);
+    writeFileSync(pkgPath, JSON.stringify({ ...pkg, dependencies: { ...pkg.dependencies, "left-pad": "1.3.0" } }, null, 2));
+    const oldGenerated = readJson(join(old, "generated.json"));
+    writeFileSync(join(old, "generated.json"), JSON.stringify({ ...oldGenerated, skills: { ...oldGenerated.skills, shop: "99.0.0" } }, null, 2));
+
+    const to = join(work, "move-to");
+    expect(run(NEW, newArgs(to, ["--no-labels"]), env).code).toBe(0);
+    const move = (args: string[]) => run(ADD_SKILL, ["--dir", to, ...args], env);
+    for (const [args, message] of [
+      [["--skill", "shop", "--from", src, "--origin", "https://x.example", "--daily-check", "on"], "--from"],
+      [["--skill", "shop2", "--from", src, "--daily-check", "on"], "--skill must be"],
+      [["--skill", "oldshop-feedback", "--from", join(old, "skills/oldshop-feedback"), "--daily-check", "on"], "cli/src/site.ts"],
+    ] as const) {
+      const r = move([...args]);
+      expect(r.code, message).toBe(1);
+      expect(r.out.error.message).toContain(message);
+      expect(existsSync(join(to, "skills/shop"))).toBe(false);
+    }
+
+    const r = move(["--skill", "shop", "--from", src, "--daily-check", "off"]);
+    expect(r.code, JSON.stringify(r.out)).toBe(0);
+    expect(r.out).toMatchObject({ plugin: "shop", skill: "shop", origin: "https://api.shop.example", auth: "login", dailyCheck: false, from: src });
+    const moved = join(to, "skills/shop");
+    for (const [rel, text] of Object.entries(siteFiles)) expect(readFileSync(join(moved, rel), "utf8"), rel).toBe(text);
+    expect(existsSync(join(moved, "cli/tests/ids.test.ts"))).toBe(false);
+    const site = readFileSync(join(moved, "cli/src/site.ts"), "utf8");
+    for (const s of ['plugin: "shop"', 'skill: "shop"', 'repo: "acme/shop-plugin"', 'version: "0.1.0"', `generatedWith: "${generatorVersion()}"`, originLine, "dailyCheck: false,", userAgent]) {
+      expect(site).toContain(s);
+    }
+    const md = readFileSync(join(moved, "SKILL.md"), "utf8");
+    for (const s of ["name: shop", description, "- Gift cards.", "is a CLI for https://www.shop.example;", "`shop-feedback`", "<!-- version: 0.1.0 -->"]) {
+      expect(md).toContain(s);
+    }
+    const warns = (...parts: string[]) => expect(r.out.warnings.some((w: string) => parts.every((p) => w.includes(p))), parts.join(" ")).toBe(true);
+    warns("skills/shop/cli/src/site.ts", "acme/oldshop-plugin");
+    warns("skills/shop/SKILL.md", "oldshop-feedback");
+    warns("99.0.0");
+    warns("cli/tests/ids.test.ts");
+    warns("left-pad");
+    expect(readJson(join(to, ".claude-plugin/plugin.json")).skills).toContain("./skills/shop");
+    expect(readJson(join(to, "generated.json")).skills.shop).toBe(generatorVersion());
+    expect(sessionLines(readFileSync(join(to, ".github/workflows/drift-check.yml"), "utf8"))).toContain("SESSION_SHOP_SHOP: ${{ secrets.SESSION_SHOP_SHOP }}");
+    expect(findTokens(moved)).toEqual([]);
+    expect(r.out.next).toContain("regen.ts --skill-dir");
+
+    const own = move(["--skill", "shop", "--from", moved, "--daily-check", "on"]);
+    expect(own.out.error.message).toContain("this plugin");
+  }, 60_000);
 
   test("the generated skill's runtime tests pass once the placeholders are filled", () => {
     const cli = join(work, "real", "skills", "shop", "cli");

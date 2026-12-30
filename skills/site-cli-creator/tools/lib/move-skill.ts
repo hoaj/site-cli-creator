@@ -1,0 +1,128 @@
+// add-skill --from (SPEC §2 add-skill): a CLI skill built in another plugin, moved into this one on this generator's Starter code.
+import { cpSync, existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, resolve, sep } from "node:path";
+import { readJson } from "./manifests";
+import { fail } from "./output";
+import { generatorVersion } from "./paths";
+import { readGenerated, readManifest, SEMVER } from "./plugin-files";
+import { repoFromManifest, requireDir } from "./scaffold";
+import { isBinary } from "./template";
+import { compareVersions, readSkill } from "./upgrade";
+
+export type MovedSkill = {
+  dir: string;
+  pluginDir: string;
+  plugin: string;
+  repo: string;
+  skill: string;
+  origin: string;
+  auth: "login" | "none";
+  site: string;
+  starterVersion?: string;
+  siteSource: string;
+};
+
+/** The folders of a CLI skill that hold the site's own code and Captures. */
+const SITE_DIRS = ["captures", "cli/src/operations", "cli/src/commands", "cli/src/lib"];
+/** The site.ts lines that name the plugin, set for the one the skill moves to. */
+const PLUGIN_FIELDS = ["plugin", "skill", "repo", "version", "generatedWith"] as const;
+const fieldLine = (field: string) => new RegExp(`^(\\s*${field}:\\s*)(["'])[^"']*\\2`, "m");
+
+/** A text file with LF line endings: a Windows checkout has CRLF. */
+const readText = (path: string) => readFileSync(path, "utf8").replace(/\r\n/g, "\n");
+
+/** The files under `dir`, as paths relative to it with "/"; none when it is missing. */
+function filesUnder(dir: string): string[] {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir, { recursive: true, encoding: "utf8" })
+    .filter((rel) => !rel.split(sep).includes("node_modules") && statSync(join(dir, rel)).isFile())
+    .map((rel) => rel.split(sep).join("/"))
+    .sort();
+}
+
+/** What add-skill needs of the CLI skill at `from`, refusing everything it cannot move before anything is written. */
+export function readMovedSkill(from: string, targetPluginDir: string, skill: string): MovedSkill {
+  requireDir(from, "--from");
+  const sitePath = join(from, "cli/src/site.ts");
+  if (basename(dirname(from)) !== "skills" || !existsSync(sitePath)) fail(`--from must be a CLI skill's folder, <plugin>/skills/<skill>, with cli/src/site.ts: none at ${from}`);
+  const pluginDir = resolve(from, "..", "..");
+  if (pluginDir === resolve(targetPluginDir)) fail(`--from ${from} is a skill of this plugin`);
+  const oldSkill = basename(from);
+  if (skill !== oldSkill) fail(`--skill must be the moved skill's name, "${oldSkill}", with --from: rename it by hand afterwards if needed`);
+  const manifest = readManifest(pluginDir);
+  const repo = repoFromManifest(manifest.repository);
+  const { origin, auth } = readSkill(pluginDir, oldSkill);
+  const siteSource = readText(sitePath);
+  for (const field of PLUGIN_FIELDS) if (!fieldLine(field).test(siteSource)) fail(`${sitePath} has no ${field} line`);
+  if (!/^\s*dailyCheck: (?:true|false),$/m.test(siteSource)) {
+    fail(`${sitePath} has no dailyCheck line (a generator before 0.18.0): add \`dailyCheck: true,\` below its auth line and run again`);
+  }
+  const skillMd = join(from, "SKILL.md");
+  const site = (existsSync(skillMd) ? /is a CLI for (.+?); below,/.exec(readText(skillMd))?.[1] : undefined) ?? origin;
+  const generated = readGenerated(pluginDir);
+  const starterVersion = generated?.skills[oldSkill] ?? generated?.generatedWith;
+  return { dir: from, pluginDir, plugin: manifest.plugin, repo, skill: oldSkill, origin, auth, site, starterVersion, siteSource };
+}
+
+/** Carries the moved skill's own parts over the Starter code in `skillDir`. Returns what is left to the maintainer. */
+export function carrySkill(moved: MovedSkill, skillDir: string, target: { plugin: string; repo: string; version: string; generatedWith: string }): string[] {
+  const copied: string[] = [];
+  for (const rel of SITE_DIRS) {
+    const from = join(moved.dir, rel);
+    if (!existsSync(from)) continue;
+    cpSync(from, join(skillDir, rel), { recursive: true, force: true, filter: (p) => !p.split(sep).includes("node_modules") });
+    copied.push(...filesUnder(from).map((f) => `${rel}/${f}`));
+  }
+
+  const values = { ...target, skill: moved.skill };
+  let siteSource = moved.siteSource;
+  for (const field of PLUGIN_FIELDS) siteSource = siteSource.replace(fieldLine(field), (_line, before: string) => `${before}"${values[field]}"`);
+  writeFileSync(join(skillDir, "cli/src/site.ts"), siteSource);
+  carrySkillMd(join(moved.dir, "SKILL.md"), join(skillDir, "SKILL.md"));
+
+  const warnings: string[] = [];
+  const literals = moved.repo !== target.repo ? [moved.repo] : [];
+  if (moved.plugin !== target.plugin) literals.push(`${moved.plugin}-feedback`, `${moved.plugin}-deploy`);
+  for (const rel of [...copied, "cli/src/site.ts", "SKILL.md"]) {
+    const raw = readFileSync(join(skillDir, rel));
+    if (isBinary(raw)) continue;
+    const found = literals.filter((l) => raw.toString("utf8").includes(l));
+    if (found.length) warnings.push(`skills/${moved.skill}/${rel} still names the old plugin (${found.join(", ")}): change it to this plugin's (${target.repo}, ${target.plugin}-feedback) or remove it`);
+  }
+
+  const starterTests = new Set(filesUnder(join(skillDir, "cli/tests")));
+  const tests = filesUnder(join(moved.dir, "cli/tests"))
+    .filter((f) => !starterTests.has(f))
+    .map((f) => `cli/tests/${f}`);
+  if (tests.length) warnings.push(`the moved skill's cli/tests has files this Starter code lacks, not copied: ${tests.join(", ")}. Copy the skill's own tests by hand`);
+
+  const dependencies = (dir: string): string[] => {
+    const path = join(dir, "cli/package.json");
+    if (!existsSync(path)) return [];
+    const pkg = readJson<{ dependencies?: object; devDependencies?: object }>(path);
+    return Object.keys({ ...pkg.dependencies, ...pkg.devDependencies });
+  };
+  const listed = new Set(dependencies(skillDir));
+  const extra = dependencies(moved.dir).filter((d) => !listed.has(d));
+  if (extra.length) warnings.push(`the moved skill's cli/package.json also lists ${extra.join(", ")}: add those the moved code imports to skills/${moved.skill}/cli/package.json`);
+
+  const sv = moved.starterVersion;
+  const v = generatorVersion();
+  if (sv !== undefined && SEMVER.test(sv) && compareVersions(sv, v) > 0) {
+    warnings.push(`the moved skill's Starter code is at ${sv}, newer than this generator (${v}): it now runs ${v}'s, and its site code may need what ${v} lacks. Update the generator first, remove skills/${moved.skill} and run add-skill again`);
+  }
+  return warnings;
+}
+
+/** The moved SKILL.md's hand-written parts: its description line and the `## When NOT to use` lines above the never list. */
+function carrySkillMd(from: string, to: string): void {
+  if (!existsSync(from)) return;
+  const old = readText(from);
+  let text = readFileSync(to, "utf8");
+  const description = /^description: .*$/m.exec(/^---\n([\s\S]*?)\n---\n/.exec(old)?.[1] ?? "")?.[0];
+  if (description !== undefined) text = text.replace(/^description: .*$/m, () => description);
+  const section = /(## When NOT to use\n)([\s\S]*?)(<!-- never:start -->)/;
+  const lines = section.exec(old)?.[2];
+  if (lines !== undefined) text = text.replace(section, (_m, heading: string, _lines: string, never: string) => heading + lines + never);
+  writeFileSync(to, text);
+}

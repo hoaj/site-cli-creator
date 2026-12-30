@@ -71,7 +71,7 @@ export function localStarters(dir: string): StarterSource {
 }
 
 /** A CLI skill's origin and auth, read back from its site.ts (add-skill wrote them from --origin and --auth). */
-function readSkill(pluginDir: string, name: string): PluginSkill {
+export function readSkill(pluginDir: string, name: string): PluginSkill {
   const path = join(pluginDir, "skills", name, "cli", "src", "site.ts");
   const text = readFileSync(path, "utf8");
   const origin = /^\s*origin:\s*["']([^"']+)["']/m.exec(text)?.[1];
