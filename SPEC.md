@@ -123,7 +123,7 @@ Each `src/operations/<name>.ts` exports:
 
 | Export | Meaning |
 |---|---|
-| `name` | the GraphQL `operationName`, or `METHOD /path` for REST |
+| `name` | the GraphQL `operationName`, or `METHOD /path` for REST. A read the frontend never sends but the site's own API offers (a list it hardcodes, which a flag needs to resolve a name to an id) is named after its root field, its query written by the agent and recorded once by the Capture ([#252](https://github.com/hoaj/site-cli-creator/issues/252)) |
 | `effect` | `read` or `write`, declared and never inferred from the method |
 | `graphql` / `rest` | the trimmed query: only the fields the CLI reads, not the frontend's text |
 | `html` | when the answer is HTML (below): CSS selectors that pick the values the CLI reads, and `from` when the HTML sits inside a JSON answer |

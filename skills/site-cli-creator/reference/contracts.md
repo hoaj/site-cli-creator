@@ -37,7 +37,7 @@ One file per Operation: `cli/src/operations/<file>.ts`, `export default defineOp
 
 | Field | Rule |
 |---|---|
-| `name` | GraphQL: the frontend's `operationName`, unchanged. REST: `"GET /api/invoices/:id"`, with `:name` params filled from `variables`. In a Fingerprint the params are written `{name}`: `shop:shop:GET /api/invoices/{id}:http::404` |
+| `name` | GraphQL: the frontend's `operationName`, unchanged (one the frontend never sends: its root field, [below](#an-operation-the-frontend-never-sends)). REST: `"GET /api/invoices/:id"`, with `:name` params filled from `variables`. In a Fingerprint the params are written `{name}`: `shop:shop:GET /api/invoices/{id}:http::404` |
 | `effect` | `write` when the call changes the user's data on the site, whatever its method; else `read` |
 | `graphql` | the frontend's operation with every selection the command does not read removed; keep its name, arguments and variable definitions |
 | `rest` | `{ method, path, query?: (vars) => ({...}), body?: (vars) => ({...}), bodyType?: "json" \| "form" }`; build the body the Capture shows from `variables` (below). A query value that is an array repeats its key (`categories[]=a&categories[]=b`); undefined is left out |
@@ -92,6 +92,19 @@ Some frontends send a GraphQL read with no query text: only its `operationName`,
 2. **Send it as text under the frontend's `operationName`.** The Contract's `name` stays that name, as for any GraphQL Operation; the runtime sends `{ operationName, query, variables }`, with no hash.
 3. **Check once that the server takes text:** run the command once. Most servers that accept persisted queries (Apollo's included) also take query text. A server that only runs queries it knows by their hash (a safelist) answers every text query with the same error, whatever its fields, naming persisted queries, a safelist or an unknown operation.
 4. **If it refuses text, the CLI must send the hash**, and a Contract cannot carry one: the Starter runtime sends query text only. Stop, tell the maintainer, and offer to file it with `site-cli-creator-feedback` as a feature request (the Operation's shape, the server's error code; never the hash or a value). Build the Task's other Operations meanwhile.
+
+### An Operation the frontend never sends
+
+Sometimes the frontend hardcodes what its API also offers: a list of categories with their ids, which a `--category` flag needs to turn a name or slug into the id the Task's Operation takes. No Capture holds that call, since the page never makes it.
+
+- **When:** only a **read** the site's own API offers, on the skill's origin and with its Session (the same `graphqlPath`, or a REST path there), that a command needs, such as resolving a flag's value. Never a write: `check --writes` can only intercept what the site's own UI sends.
+- **Name:** a GraphQL Contract's `name` is otherwise the frontend's `operationName`; this one has none, so name it after its root field (`categories`, file `categories.ts`), use that name as the query's operation name too (`query categories { categories { id name slug } }`: the runtime sends `name` as `operationName`, and the server runs the definition it names), and mark it as our own in the comment that starts the file (`// From captures/categories/categories.shape.json. Our own Operation: the frontend never sends it (it hardcodes the list).`). A REST one is named `METHOD /path` as always.
+- **Drafting:** record the call once with the Capture, so you draft from shapes as usual and its answer is never written to disk: `capture.ts --task <its name, kebab-case> --url <a page on the site> --script <file.ts> --headless`, whose script sends it from the page, `await page.evaluate(() => fetch("/graphql", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ operationName: "categories", query: "query categories { categories { id name slug } }" }) }))` (add the headers the page's own calls send, such as `site.headers`). It lands in `captures/<its name>/`; run `draft-contract.ts` on its shape file as for any Operation. No script is kept: the Contract holds what it sends.
+- **A Drift on it:** re-capture it the same way, into the same `captures/<its name>/`, with a script that sends what the Contract sends now (its `name` and `graphql` to `graphqlPath`, or its `rest` method and path, with `site.headers`). Never through a Task, nor with [fix.md](fix.md#2a-drift)'s waiting script: no page sends it, so that Capture would not record it, and one written into its folder would replace the Capture that holds it.
+- **The same to the runtime:** nothing in the generated CLI reads `captures/`, so `check` calls it through its `needs` like any read Operation, and a changed answer is Drift with the usual Fingerprint (`<plugin>:<skill>:categories:zod:…`), checked daily like the rest.
+- **The alternative, a constant list in `cli/src/lib/`** (copied from the page's JavaScript): use it only when the API offers no such read. Nothing checks it, so when the site adds, renames or removes an entry there is no Drift: a new value is refused as input (exit 2) and a stale id may quietly match nothing. Say so in the flag's `.describe()`.
+
+The command then checks the user's value against the list before the call that takes the id, as for any value the user supplies that names something on the site ([Commands](#commands)).
 
 ### `needs`: the chain
 
