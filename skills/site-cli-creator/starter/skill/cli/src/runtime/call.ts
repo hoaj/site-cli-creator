@@ -38,7 +38,7 @@ import { PAGE_REQUEST_TIMEOUT_MS, type PageSeen } from "./chrome-context";
 import { decodeBody, parsedBody, readBody } from "./decode-body";
 import { gqlCode, gqlErrors, gqlMessage, gqlPath, gqlServerError, hasRootData, INPUT_CODES, isPersistedMiss, isValidation, unauthenticated, wantsPersisted } from "./graphql-answer";
 import { onSiteDomain, siteDomain } from "./hosts";
-import { extractHtml, HtmlPage, htmlMatches, isHtmlType, type HtmlContract } from "./html";
+import { extractHtml, extraValues, HtmlPage, htmlMatches, isHtmlType, type HtmlContract } from "./html";
 import { driftFingerprint, errorName, fieldPath, zodDiff, type BreakType } from "./fingerprint";
 import { withSiteHeaders } from "./browser-headers";
 import { forbiddenOperation, forbiddenRequest, guardFetch, hopDrops, NeverSent } from "./never";
@@ -1318,7 +1318,12 @@ export class Client {
   /** The values html.fields picks from the page (or from the HTML html.from finds in a JSON answer); a changed layout is Drift. */
   private pickHtml(op: Operation, html: HtmlContract, res: Answer): Record<string, unknown> {
     const out = extractHtml(this.htmlOf(op, html, res), html.fields);
-    if (out.ok) return out.value;
+    if (out.ok) {
+      if (!html.extra) return out.value;
+      const extra = extraValues(html, res.body);
+      if (!extra) return this.fail(op, "html", "extra", "no_match", "the answer no longer carries the values html.extra reads");
+      return { ...out.value, ...extra };
+    }
     const why = out.code === "no_match" ? `the page no longer has the element html.fields looks for at ${out.path}` : `the inline JSON at ${out.path} no longer parses`;
     return this.fail(op, "html", out.path, out.code, why, [{ path: out.path, code: out.code }]);
   }

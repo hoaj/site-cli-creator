@@ -184,10 +184,21 @@ export default defineOperation({
     fields: { titles: { css: "h2.title", all: true } },
   },
   ```
+
+  `extra(body)`, beside `from`, returns an object of the JSON values next to the HTML (a total, a page count): they join the picked object before `response` parses it, so a missing or changed one is `zod` Drift at its name. Read them with plain property access, no Zod, and name each apart from `html.fields`' names (a shared name is a Contract error); `extra` that throws or returns no object is Drift (`html:extra:no_match`). `draft-contract` drafts it from the single values beside the HTML.
+
+  ```ts
+  html: {
+    from: (body: any) => body?.data,
+    extra: (body: any) => ({ total: body?.total, totalPages: body?.total_pages }),
+    fields: { titles: { css: "h2.title", all: true } },
+  },
+  response: z.object({ titles: z.array(z.string()).min(1), total: z.number(), totalPages: z.number() }),
+  ```
 - **Query keys** that are no identifiers are quoted: `query: (v) => ({ "dates[min]": v.from, "categories[]": v.categories })`.
 - **Large pages:** picking parses the page (tens of milliseconds a megabyte), once per answer, shared with `signInWall.selector` and `login.signedOutSelector`. An Operation whose every field is `{ css: "script#<id>", json: true }` or `{ css: "script#<id>", jsVar: "<name>" }` reads the page without parsing it, and a sign-in selector of tags, ids and classes only (`div.sign-in-wall`) skips the parse on a page whose text lacks the id or class it names. For a command that opens many large pages, prefer those.
 - **The request** asks for HTML (`accept: text/html`) and carries the session's headers like any call (with `from`, it asks for JSON). A redirect to a login host is signed out, as for an API.
-- **Drift** has its own Fingerprints: `html:<list>:no_match` (a container gone), `html::not_html` (the answer is no longer HTML), `html:from:not_html`, a `find` or `where` that finds nothing (`html:<field>:no_match`), `html:<field>:invalid_json` (inline JSON, or a `jsVar` literal or `JSON.parse` payload, that no longer parses); a missing or emptied field is ordinary `zod` Drift on the picked object (`zod:notices[].title:invalid_type`), and so is a `jsVar` variable no script assigns any more (null: `zod:<field>:invalid_type`).
+- **Drift** has its own Fingerprints: `html:<list>:no_match` (a container gone), `html::not_html` (the answer is no longer HTML), `html:from:not_html`, `html:extra:no_match` (`html.extra` threw or returned no object), a `find` or `where` that finds nothing (`html:<field>:no_match`), `html:<field>:invalid_json` (inline JSON, or a `jsVar` literal or `JSON.parse` payload, that no longer parses); a missing or emptied field is ordinary `zod` Drift on the picked object (`zod:notices[].title:invalid_type`), and so is a `jsVar` variable no script assigns any more (null: `zod:<field>:invalid_type`).
 - **Out of reach:** values a page's scripts compute with no call, no inline JSON and no JSON literal assigned to a variable; a literal that is no JSON, a bare or member assignment (`events = [...]`, `obj.events = [...]`) and a `JSON.parse` of anything but one quoted string (`JSON.parse(text)`, a template literal); XML feeds; and anything behind a captcha.
 
 ### WebMCP Operations

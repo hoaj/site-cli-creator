@@ -56,10 +56,31 @@ export type HtmlContract = {
    * string from the parsed body. Throwing, or returning anything but a string, is Drift at `from`.
    */
   from?(body: unknown): unknown;
+  /**
+   * With `from`: the JSON values beside the HTML (a total, a page count), as an object whose keys join html.fields'
+   * in the picked object `response` parses (#266). Throwing, or returning anything but an object, is Drift at `extra`;
+   * a key html.fields also has, or `extra` without `from`, is a ContractError.
+   */
+  extra?(body: unknown): Record<string, unknown>;
   fields: HtmlFields;
 };
 
 export type Extracted = { ok: true; value: Record<string, unknown> } | { ok: false; path: string; code: "no_match" | "invalid_json" };
+
+/** What `html.extra` adds to the picked object; undefined when the answer no longer carries it (it threw, or returned no object). */
+export function extraValues(html: HtmlContract, body: unknown): Record<string, unknown> | undefined {
+  if (!html.from) throw new ContractError("html.extra reads the JSON answer the HTML sits in: it needs html.from");
+  let v: unknown;
+  try {
+    v = html.extra!(body);
+  } catch {
+    return undefined;
+  }
+  if (typeof v !== "object" || v === null || Array.isArray(v)) return undefined;
+  const clash = Object.keys(v).find((k) => Object.hasOwn(html.fields, k));
+  if (clash !== undefined) throw new ContractError(`html.extra returns ${JSON.stringify(clash)}, which html.fields picks too: give one of them another name`);
+  return v as Record<string, unknown>;
+}
 
 /** The lists in `fields` with no container (`in`), as paths (`events`, `events[].tags`): regen.ts warns about each. */
 export function listsWithoutContainer(fields: HtmlFields, prefix = ""): string[] {

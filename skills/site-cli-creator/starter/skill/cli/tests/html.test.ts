@@ -651,6 +651,61 @@ describe("an HTML Operation through the Client", () => {
     expect(await parses("div.sign-in-wall", data, `<!doctype html><html><body><script id="__NEXT_DATA__">{"a":1}</script></body></html>`)).toBe(0);
   });
 
+  const search = (html: Record<string, unknown>) =>
+    defineOperation({
+      name: "GET /search",
+      effect: "read",
+      rest: { method: "GET", path: "/search" },
+      html: html as never,
+      variables: z.object({}),
+      response: z.object({ titles: z.array(z.string()).min(1), total: z.number(), totalPages: z.number() }),
+    });
+  const titles = { titles: { css: "h2.title", all: true } };
+  const from = (b: any) => b?.data;
+  const sums = (b: any) => ({ total: b?.total, totalPages: b?.total_pages });
+  const found = (op: ReturnType<typeof search>, body: unknown) => {
+    const { fetch } = fakeFetch(() => new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } }));
+    return client(makeSite(), makeDeps(fetch, home.dir).deps).call(op, {});
+  };
+  const searched = { data: PAGE, total: 987654, total_pages: 3 };
+
+  test("html.extra adds the JSON values beside the HTML to the picked object; a changed one is zod Drift naming it (#266)", async () => {
+    const op = search({ from, extra: sums, fields: titles });
+    expect(await found(op, searched)).toEqual({ titles: ["Koncert i parken", "Foredrag"], total: 987654, totalPages: 3 });
+    const text = await failure(found(op, { ...searched, total: "987654" }));
+    expect(text.fingerprint).toBe("acme:shop:GET /search:zod:total:invalid_type");
+    const gone = await failure(found(op, { data: PAGE, total: 987654 }));
+    expect(gone.fingerprint).toBe("acme:shop:GET /search:zod:totalPages:invalid_type");
+    for (const e of [text, gone]) {
+      const envelope = JSON.stringify({ message: e.message, diff: e.diff, fingerprint: e.fingerprint });
+      for (const planted of ["987654", "Planted"]) expect(envelope).not.toContain(planted);
+    }
+  });
+
+  test("html.extra that throws or returns no object is Drift at extra (#266)", async () => {
+    for (const extra of [
+      () => {
+        throw new Error("Planted");
+      },
+      () => null,
+      () => [1],
+      () => "x",
+    ]) {
+      const f = await failure(found(search({ from, extra, fields: titles }), searched));
+      expect(f.fingerprint).toBe("acme:shop:GET /search:html:extra:no_match");
+      expect(JSON.stringify({ message: f.message, diff: f.diff })).not.toContain("Planted");
+    }
+  });
+
+  test("html.extra naming a field html.fields picks, or without html.from, is a Contract bug (#266)", async () => {
+    const clash = found(search({ from, extra: () => ({ titles: 1 }), fields: titles }), searched);
+    await expect(clash).rejects.toThrow(/html.extra/);
+    await expect(clash).rejects.toBeInstanceOf(ContractError);
+    const { fetch } = fakeFetch(() => htmlResponse(PAGE));
+    const noFrom = client(makeSite(), makeDeps(fetch, home.dir).deps).call(search({ extra: sums, fields: titles }), {});
+    await expect(noFrom).rejects.toBeInstanceOf(ContractError);
+  });
+
   test("an empty answer from a fragment endpoint is an empty fragment: no results, not Drift (review)", async () => {
     const fragment = defineOperation({
       name: "GET /search",

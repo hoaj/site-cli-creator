@@ -101,7 +101,7 @@ async function importDraft(file: string, source: string) {
     effect: string;
     graphql?: string;
     rest?: { method: string; path: string; query?: (v: any) => unknown; body?: (v: any) => unknown };
-    html?: { from?: (body: unknown) => unknown; fields: Parameters<typeof extractHtml>[1] };
+    html?: { from?: (body: unknown) => unknown; extra?: (body: unknown) => Record<string, unknown>; fields: Parameters<typeof extractHtml>[1] };
     variables: import("zod").ZodType;
     response: import("zod").ZodType;
   };
@@ -449,6 +449,27 @@ describe("draftOperation", () => {
     const body = { messages: '<div class="msg">ok</div>', content: `<ul class="results">${rows}</ul>` };
     const { source } = draftOperation(htmlCapture(`${ORIGIN}/search`, JSON.stringify(body), "application/json", "xhr"));
     expect(source).toContain("from: (body: any) => body?.content");
+  });
+
+  test("HTML inside JSON drafts html.extra from the single values beside the HTML (#266)", async () => {
+    const rows = Array.from({ length: 8 }, (_, i) => `<li class="r"><h3>T${i}</h3></li>`).join("");
+    const data = `<ul class="results">${rows}</ul>`;
+    const body = { data, total: 8, total_pages: 1, filters: { a: 1 }, messages: '<div class="msg">ok</div>' };
+    const { source } = draftOperation(htmlCapture(`${ORIGIN}/extra`, JSON.stringify(body), "application/json", "xhr"));
+    expect(source).toContain("extra: (body: any) => ({ total: body?.total, total_pages: body?.total_pages }),");
+    expect(source).toContain("total: z.number()");
+    expect(source).not.toContain("body?.filters");
+    expect(source).not.toContain("body?.messages");
+    const op = await importDraft("getExtra.ts", source);
+    const picked = extractHtml(op.html!.from!(body) as string, op.html!.fields) as { ok: true; value: Record<string, unknown> };
+    expect(picked.ok).toBe(true);
+    expect(op.response.safeParse({ ...picked.value, ...op.html!.extra!(body) }).success, source).toBe(true);
+
+    const nested = { view: { rendered: data, count: 3 } };
+    expect(draftOperation(htmlCapture(`${ORIGIN}/nestedExtra`, JSON.stringify(nested), "application/json", "xhr")).source).toContain("extra: (body: any) => ({ count: body?.view?.count }),");
+
+    const commands = [{ command: "insert", data, count: 3 }];
+    expect(draftOperation(htmlCapture(`${ORIGIN}/commands`, JSON.stringify(commands), "application/json", "xhr")).source).not.toContain("extra:");
   });
 
   test("html.from for a JSON answer that is one HTML string, and for keys that are no identifiers (review)", () => {
