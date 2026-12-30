@@ -1,7 +1,7 @@
 import { mergeBodies, type BodyShape } from "./body-shape";
 import { draftHtml, fromSource } from "./draft-html";
 import { sizeOf } from "./html-outline";
-import type { OperationShape } from "./operation-shape";
+import type { Effect, OperationShape } from "./operation-shape";
 import { mergeShapes, type Shape } from "./shape";
 import { camelCase, IDENT, propertyKey, zodSource } from "./zod-source";
 
@@ -26,8 +26,9 @@ function singular(noun: string): string {
  * `GET /api/invoices` → `listInvoices`, `GET /api/invoices/:id` → `getInvoice`,
  * `POST /api/notes` → `createNote`, `PATCH /api/notes/:id` → `updateNote`. The Contract's
  * `name` stays `METHOD /path`; only the file is named this way.
+ * With `effect` read (a call --allow-read let through), any method gets a read's verb: `POST /api/search` → `getSearch`.
  */
-export function operationFileName(name: string): string {
+export function operationFileName(name: string, effect?: Effect): string {
   if (IDENT.test(name)) return name;
   const rest = REST_NAME.exec(name);
   if (rest) {
@@ -37,8 +38,9 @@ export function operationFileName(name: string): string {
     const nouns = segments.filter((s) => !s.startsWith(":") && !NOISE_SEGMENT.test(s));
     const noun = (nouns.at(-1) ?? "root").split(/[^A-Za-z0-9]+/).filter(Boolean).map((w, i) => (i === 0 ? w : capitalise(w))).join("");
     const plural = /[^s]s$/i.test(noun) || /ies$/i.test(noun);
+    const reads = method === "GET" || method === "HEAD" || effect === "read";
     const verb =
-      method === "GET" || method === "HEAD"
+      reads
         ? byId || !plural
           ? "get"
           : "list"
@@ -264,10 +266,15 @@ function noteLines(op: OperationShape): string[] {
   if (op.loginFlow) {
     lines.push("  // The Capture let this through as a sign-in step: it usually belongs in site.ts (login.tokenRequest,");
     lines.push("  // postLogin or bootstrap) rather than here. If it stays an Operation, decide its effect yourself.");
-  } else if (op.effect === "write" && !op.effectUnknown) {
+  } else if (op.effect === "write" && !op.effectUnknown && !op.allowedRead) {
     lines.push("  // A write needs trigger(page): drive the UI up to this request so `check --writes` can intercept it.");
   }
   return lines;
+}
+
+/** The effect a draft declares: a call the Capture let through with --allow-read reads, whatever its method (#259). */
+export function draftedEffect(op: OperationShape): Effect {
+  return op.allowedRead ? "read" : op.effect;
 }
 
 /**
@@ -290,12 +297,15 @@ export function draftOperation(
   lines.push("");
   lines.push("export default defineOperation({");
   lines.push(`  name: ${JSON.stringify(name)},`);
-  if (op.effectUnknown) {
+  if (op.allowedRead) {
+    lines.push("  // Let through by --allow-read, so drafted as a read. If it changes the user's data on the site after all,");
+    lines.push('  // declare effect "write" and add trigger(page) (reference/contracts.md, Writes and `trigger`).');
+  } else if (op.effectUnknown) {
     lines.push("  // A persisted query (hash only) sent by POST: nothing in the Capture says whether it writes, so it");
     lines.push("  // was treated as a write. Declare its effect from what it does to the user's data; a write's rebuilt");
     lines.push("  // graphql below starts with `mutation`, not `query`.");
   }
-  lines.push(`  effect: ${JSON.stringify(op.effect)},`);
+  lines.push(`  effect: ${JSON.stringify(draftedEffect(op))},`);
   lines.push(...(op.kind === "graphql" ? graphqlLines(op, name) : restLines(op)), ...responseLines(op), ...noteLines(op));
   lines.push("});");
   return { name, source: `${lines.join("\n")}\n` };

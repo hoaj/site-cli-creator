@@ -31,8 +31,8 @@ const accountBody = {
   },
 };
 
-function capture(requests: { req: Partial<RequestInfo> & { url: string }; status?: number; body?: unknown; aborted?: boolean }[]) {
-  const r = new CaptureRecorder({ origin: ORIGIN });
+function capture(requests: { req: Partial<RequestInfo> & { url: string }; status?: number; body?: unknown; aborted?: boolean }[], opts: { allowRead?: string[] } = {}) {
+  const r = new CaptureRecorder({ origin: ORIGIN, ...opts });
   for (const { req, status = 200, body, aborted } of requests) {
     const plan = r.plan({ method: "GET", headers: {}, postData: null, resourceType: "fetch", ...req })!;
     r.record(plan, aborted ? { aborted } : { response: { status, headers: { "content-type": "application/json" }, body: json(body) } });
@@ -235,6 +235,27 @@ describe("draftOperation", () => {
     const { source } = draftOperation(token!);
     expect(source).toContain("sign-in step");
     expect(source).not.toContain("trigger(page)");
+  });
+
+  test("a POST --allow-read let through drafts as a read, with no trigger(page) note (#259)", async () => {
+    const [search] = capture([{ req: { url: `${ORIGIN}/rest/search`, method: "POST", headers: { "content-type": "application/json" }, postData: json({ q: "x", page: 1 }) }, body: { total: 1, hits: [{ id: "1" }] } }], { allowRead: ["/rest/search"] }) as [OperationShape];
+    expect(search).toMatchObject({ effect: "write", allowedRead: true });
+    const { source } = draftOperation(search);
+    expect(source).toContain('  effect: "read",');
+    expect(source).toContain("Let through by --allow-read, so drafted as a read");
+    expect(source).not.toContain("A write needs trigger(page)");
+    expect((await importDraft("getSearch.ts", source)).effect).toBe("read");
+  });
+
+  test("a persisted query --allow-read let through drafts as a read, without the treated-as-a-write comment (#259)", async () => {
+    const [apq] = capture([{ req: { url: `${ORIGIN}/graphql`, method: "POST", postData: json({ operationName: "getPlan", variables: {}, extensions: { persistedQuery: { sha256Hash: "ab" } } }) }, body: { data: { getPlan: { name: "x" } } } }], { allowRead: ["getPlan"] }) as [OperationShape];
+    expect(apq).toMatchObject({ effect: "write", effectUnknown: true, allowedRead: true });
+    const { source } = draftOperation(apq);
+    expect(source).toContain('  effect: "read",');
+    expect(source).toContain("Let through by --allow-read");
+    expect(source).not.toContain("was treated as a write");
+    expect(source).not.toContain("A write needs trigger(page)");
+    expect((await importDraft("getPlanAllowed.ts", source)).effect).toBe("read");
   });
 
   // A server-rendered page (#102): no </li>, inline JSON, a link and a date per item, a data id.
@@ -619,6 +640,9 @@ describe("draftOperation", () => {
     ]) {
       expect(operationFileName(name!), name).toBe(file!);
     }
+    expect(operationFileName("POST /api/search", "read")).toBe("getSearch");
+    expect(operationFileName("POST /api/listings", "read")).toBe("listListings");
+    expect(operationFileName("POST /api/search")).toBe("createSearch");
     expect(namePathParams("/a/:id/b/:id/c")).toEqual({ path: "/a/:id/b/:id2/c", params: ["id", "id2"] });
     // A Next.js data path ends in `:id.json` (#251): the param is `id`, `.json` stays after it.
     expect(namePathParams("/_next/data/:id/en-US/:id.json")).toEqual({ path: "/_next/data/:id/en-US/:id2.json", params: ["id", "id2"] });
@@ -670,6 +694,16 @@ describe("draft-contract.ts", () => {
     writeFileSync(linesFile, JSON.stringify(lines));
     expect(run(linesFile, "--name", "getLine").out.error.message).toContain('a REST Operation\'s name is "GET /api/invoices/:id/lines/:id2"');
     expect(run(linesFile).out.operation).toBe("GET /api/invoices/:id/lines/:id2");
+  }, 30_000);
+
+  test("a POST --allow-read let through is suggested a read's file name, also in the --name refusal (#259)", () => {
+    const dir = join(work, "captures", "search");
+    mkdirSync(dir, { recursive: true });
+    const [search] = capture([{ req: { url: `${ORIGIN}/api/search`, method: "POST", headers: { "content-type": "application/json" }, postData: json({ q: "x" }) }, body: { total: 1 } }], { allowRead: ["/api/search"] });
+    const shapeFile = join(dir, "POST-api-search.shape.json");
+    writeFileSync(shapeFile, JSON.stringify(search));
+    expect(run(shapeFile).out).toMatchObject({ operation: "POST /api/search", file: "src/operations/getSearch.ts" });
+    expect(run(shapeFile, "--name", "x").out.error.message).toContain("operations/getSearch.ts");
   }, 30_000);
 
   test("the same Operation in the skill's other Captures is merged in, so nullability shows", () => {
