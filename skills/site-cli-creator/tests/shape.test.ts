@@ -666,6 +666,17 @@ describe("Capture safety", () => {
     expect(declared.signInSuspect("https://idp.partner.net/api/begin")).toBeUndefined();
   });
 
+  test("an auth: \"none\" skill has no sign-in, so no host is a sign-in suspect (#272)", () => {
+    const api = "https://api.search.example";
+    const r = new CaptureRecorder({ origin: api, signIn: false });
+    r.notePageHost("https://www.shop.example/products");
+    expect(r.signInSuspect("https://www.shop.example/api/collect")).toBeUndefined();
+    expect(r.signInSuspect("https://login.shop.example/api/begin")).toBeUndefined();
+    const login = new CaptureRecorder({ origin: api });
+    login.notePageHost("https://www.shop.example/products");
+    expect(login.signInSuspect("https://www.shop.example/api/collect")).toBe("www.shop.example");
+  });
+
   test("a path segment that is a value the page sent or received becomes :id", () => {
     const r = new CaptureRecorder({ origin });
     const get = (path: string, body: unknown) => {

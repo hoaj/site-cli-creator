@@ -374,6 +374,11 @@ const STUCK_STYLESHEET_PAGE = `<!doctype html><html><head><script>
 fetch("/data/profile").then((r) => r.json()).then(() => (window.loaded = true));
 </script><link rel="stylesheet" href="/never-answers"><script>window.styled = true;</script></head><body></body></html>`;
 
+// An auth: "none" skill whose origin is an API on another host (#272): the page's own host sends an analytics POST, aborted as outside the recorded hosts.
+const API_ORIGIN_PAGE = `<!doctype html><html><body><script>
+fetch("http://localhost:PORT/data/profile").then((r) => r.json()).then(() => fetch("/api/collect", { method: "POST", body: "{}" }).catch(() => {})).then(() => (window.loaded = true));
+</script></body></html>`;
+
 function json(body: unknown, init: ResponseInit = {}) {
   return new Response(JSON.stringify(body), {
     ...init,
@@ -528,6 +533,7 @@ beforeAll(() => {
         return json({ ok: true });
       }
       if (url.pathname === "/shop") return new Response("<!doctype html><title>shop</title>", { headers: { "content-type": "text/html" } });
+      if (url.pathname === "/api-origin") return new Response(API_ORIGIN_PAGE.replace("PORT", String(server.port)), { headers: { "content-type": "text/html" } });
       if (url.pathname === "/tab") return new Response(TAB_PAGE, { headers: { "content-type": "text/html" } });
       if (url.pathname === "/tab-two") return new Response(TAB_TWO_PAGE, { headers: { "content-type": "text/html" } });
       if (url.pathname === `/${NEXT_GROUP}/events/`) return new Response(NEXT_DATA_PAGE, { headers: { "content-type": "text/html" } });
@@ -1145,6 +1151,26 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
     expect(stalled.stderr).not.toMatch(/localhost:\d+ \(not recorded\)/);
     expect(stalled.out.error.message).toContain("--script failed");
     expect(stalled.out.error.message).toContain("capture again with --login-host localhost");
+  }, 120_000);
+
+  test("#272: an auth: \"none\" skill whose origin is an API on another host gets no sign-in advice for a write aborted on the page's host; a login skill still does", async () => {
+    const skill = join(work, "api-origin-skill");
+    const site = (auth: string) => {
+      mkdirSync(join(skill, "cli", "src"), { recursive: true });
+      writeFileSync(join(skill, "cli", "src", "site.ts"), `export default { origin: "http://localhost:${server.port}", auth: "${auth}" };\n`);
+    };
+    site("none");
+    const none = await capture(skill, ["--script", join(work, "loaded.ts")], "/api-origin");
+    expect(none.code, JSON.stringify(none.out) + none.stderr).toBe(0);
+    expect(none.out.blockedElsewhere.join(" ")).toContain("/api/collect");
+    expect(none.stderr).not.toContain("a host the sign-in may go through");
+    expect((none.out.hints ?? []).join("\n")).not.toContain("--login-host 127.0.0.1");
+
+    site("login");
+    const login = await capture(skill, ["--script", join(work, "loaded.ts")], "/api-origin");
+    expect(login.code, JSON.stringify(login.out) + login.stderr).toBe(0);
+    expect(login.stderr).toMatch(/aborted write on 127\.0\.0\.1.*--login-host 127\.0\.0\.1/);
+    expect(login.out.hints.join("\n")).toContain("--login-host 127.0.0.1");
   }, 120_000);
 
   test("a start page answering a bot wall's 403: a hint names the status and the wall and points to the bot-block ladder (#119)", async () => {

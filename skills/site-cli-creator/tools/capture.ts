@@ -70,7 +70,7 @@ function pageSummary(entries: CaptureEntry[]): PageSummary[] {
   return [...pages.values()].map(({ path, document, operations }) => ({ path, ...(document ? { document } : {}), operations }));
 }
 
-type SiteHints = { origin?: string; loginHosts: string[]; tokenRequest?: string | RegExp; headers?: string[] };
+type SiteHints = { origin?: string; auth?: "login" | "none"; loginHosts: string[]; tokenRequest?: string | RegExp; headers?: string[] };
 
 /** Origin, login hosts, a login skill's tokenRequest and the names of its `headers` from the skill's site.ts, when it can be loaded. */
 async function siteHints(skillDir: string): Promise<SiteHints> {
@@ -88,7 +88,8 @@ async function siteHints(skillDir: string): Promise<SiteHints> {
     const token = site?.login?.tokenRequest;
     const tokenRequest = site?.auth === "login" && (typeof token === "string" || token instanceof RegExp) ? token : undefined;
     const headers = site?.headers && typeof site.headers === "object" ? Object.keys(site.headers) : [];
-    return { origin, loginHosts: hosts, headers, ...(tokenRequest !== undefined ? { tokenRequest } : {}) };
+    const auth = site?.auth === "login" || site?.auth === "none" ? site.auth : undefined;
+    return { origin, auth, loginHosts: hosts, headers, ...(tokenRequest !== undefined ? { tokenRequest } : {}) };
   } catch (error) {
     progress(`site.ts not loaded (${(error as Error).message}); using --url's origin`);
     return { loginHosts: [] };
@@ -287,6 +288,8 @@ type Options = {
   script?: (page: Page) => Promise<void>;
   origin: string;
   loginHosts: string[];
+  /** false when site.ts says auth: "none": no host is a sign-in suspect (#272). */
+  signIn: boolean;
   tokenRequest?: string | RegExp;
   /** The header names site.ts `headers` sends. */
   siteHeaders: string[];
@@ -381,6 +384,7 @@ async function parseOptions(argv: string[]): Promise<Options> {
     script,
     origin,
     loginHosts,
+    signIn: site.auth !== "none",
     tokenRequest: site.tokenRequest,
     siteHeaders: site.headers ?? [],
     write: values.write,
@@ -734,7 +738,7 @@ async function drive(page: Page, stop: Stop, { startUrl, script, explore }: Opti
 await runTool(async () => {
   const options = await parseOptions(process.argv.slice(2));
   const { skillDir, explore, task, startUrl, origin, loginHosts } = options;
-  const recorder = new CaptureRecorder({ origin, loginHosts, allowWrite: options.write, writeOp: options.writeOp, allowRead: options.allowRead, block: options.block, startUrl });
+  const recorder = new CaptureRecorder({ origin, loginHosts, allowWrite: options.write, writeOp: options.writeOp, allowRead: options.allowRead, block: options.block, startUrl, signIn: options.signIn });
   const context = await launch(options.profile, options.headless);
   const recording = await attachRecorder(context, recorder);
   const tools = watchTools(context, recorder, new URL(origin).hostname);
