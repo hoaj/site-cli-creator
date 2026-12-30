@@ -5,6 +5,7 @@ import { existsSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, type AddressInfo, type Socket } from "node:net";
 import { join } from "node:path";
 import { z } from "zod";
+import { RATE_LIMIT, retryAfterMs } from "../src/runtime/bot-wall";
 import { blockSignal, buildRequest, Client, type Deps } from "../src/runtime/call";
 import { mcpServer, run } from "../src/main";
 import { defineCommand } from "../src/runtime/command";
@@ -212,6 +213,70 @@ describe("network", () => {
     const tooMany = fakeFetch(() => json({}, 429));
     await failure(client(makeSite(), makeDeps(tooMany.fetch, home.dir).deps, true).call(renameOrder, { orderId: "1", name: "x" }));
     expect(tooMany.calls).toHaveLength(3);
+  });
+
+  test("a 429 with a Retry-After of 60 s or less waits that long once, then sends again (#294)", async () => {
+    let n = 0;
+    const { fetch, calls } = fakeFetch(() => (n++ === 0 ? json({}, 429, { "retry-after": "2" }) : json({ data: { getCustomer: { id: "C-1", name: "n" } } })));
+    const { deps, notes } = makeDeps(fetch, home.dir);
+    const slept: number[] = [];
+    deps.sleep = async (ms) => void slept.push(ms);
+    await client(makeSite(), deps).call(getCustomer, { customerId: "C-1" });
+    expect(calls).toHaveLength(2);
+    expect(slept).toEqual([2000]);
+    expect(notes.some((m) => m.includes("asked to wait 2 s"))).toBe(true);
+  });
+
+  test("a 429 that outlasts the wait or the retries is network with blocked rate-limit; next says to try again later, with no report (#294)", async () => {
+    const run429 = async (answer: () => Response, call: (c: ReturnType<typeof client>) => Promise<unknown> = (c) => c.call(getCustomer, { customerId: "C-1" }), confirm = false) => {
+      const { fetch, calls } = fakeFetch(answer);
+      const { deps } = makeDeps(fetch, home.dir);
+      const slept: number[] = [];
+      deps.sleep = async (ms) => void slept.push(ms);
+      const e = await failure(call(client(makeSite(), deps, confirm)));
+      return { e, calls, slept };
+    };
+
+    const short = await run429(() => json({ message: "slow down Kim Secret" }, 429, { "retry-after": "2" }));
+    expect([short.e.kind, short.e.details.blocked, short.e.fingerprint]).toEqual(["network", RATE_LIMIT, undefined]);
+    expect(short.e.message).toContain("is limiting requests (HTTP 429); it asked to wait 2 s");
+    expect(short.e.message).not.toContain("Kim");
+    expect(short.calls).toHaveLength(2);
+    expect(short.slept).toEqual([2000]);
+
+    const long = await run429(() => json({}, 429, { "retry-after": "120" }));
+    expect(long.calls).toHaveLength(1);
+    expect(long.slept).toEqual([]);
+    expect(long.e.details.blocked).toBe(RATE_LIMIT);
+    expect(long.e.message).toContain("it asked to wait 120 s");
+
+    const bare = await run429(() => json({}, 429));
+    expect(bare.calls).toHaveLength(3);
+    expect(bare.e.details.blocked).toBe(RATE_LIMIT);
+    expect(bare.e.message).not.toContain("asked");
+
+    const write = await run429(() => json({}, 429), (c) => c.call(renameOrder, { orderId: "1", name: "x" }), true);
+    expect([write.e.details.blocked, write.e.details.writeNotResent]).toEqual([RATE_LIMIT, undefined]);
+
+    const wall = await run429(() => html('<div class="g-recaptcha"></div>', 429));
+    expect(wall.e.details.blocked).toBe("captcha");
+    expect(wall.calls).toHaveLength(1);
+
+    for (const next of [envNext(short.e), errorEnvelope(short.e, loginSite(), "mcp").error.next]) {
+      expect(next).toContain("limiting");
+      expect(next).toContain("try again later");
+      for (const word of ["feedback", "isn't responding", "automated traffic", "issues/new"]) expect(next).not.toContain(word);
+    }
+  });
+
+  test("retryAfterMs: delta-seconds or an HTTP date, else undefined (#294)", () => {
+    expect(retryAfterMs("120", 0)).toBe(120_000);
+    expect(retryAfterMs(" 0 ", 0)).toBe(0);
+    const date = "Wed, 30 Dec 2026 12:00:30 GMT";
+    const now = Date.parse("2026-12-30T12:00:00Z");
+    expect(retryAfterMs(date, now)).toBe(30_000);
+    expect(retryAfterMs(date, now + 60_000)).toBe(0);
+    for (const v of [undefined, null, "", "soon", "1.5", "-3"]) expect(retryAfterMs(v, 0)).toBeUndefined();
   });
 
   test("a site that accepts the connection and never answers: plain fetch gives up on each attempt, then network (#242)", async () => {
