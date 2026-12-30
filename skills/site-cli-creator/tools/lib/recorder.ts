@@ -651,8 +651,8 @@ export class CaptureRecorder {
   /**
    * A redacted path with every segment that matches a value seen in this Capture replaced by
    * `:id`: a username or a search term the page also sent or received (`/users/jens.hansen`), a
-   * Next.js route's value or a segment of the start URL that the site's data names (PageData). In a
-   * page's path, a Next.js data path's included, also the slug of a page in a list the Capture saw (linked-slugs.ts).
+   * Next.js route's value (PageData). In a page's path, a Next.js data path's included, also a segment of the start
+   * URL that the site's data names (PageData) and the slug of a page in a list the Capture saw (linked-slugs.ts).
    */
   redactValues(path: string, page = false): string {
     const asPage = page || isNextData(path);
@@ -661,7 +661,7 @@ export class CaptureRecorder {
       const decoded = safeDecode(seg);
       if (decoded.length < 3) return seg;
       if (asPage && this.linked.has(decoded)) return ":id";
-      if (this.pageData.has(decoded)) return ":id";
+      if (this.pageData.has(decoded, asPage)) return ":id";
       // A whole value (`jens.hansen`), or a capitalised word inside one (`Vesterbrogade` from "Vesterbrogade 1").
       if (this.values.has(decoded)) return ":id";
       if (/[A-Z]/.test(decoded) && this.valueWords.has(decoded)) return ":id";

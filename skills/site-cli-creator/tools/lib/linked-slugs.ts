@@ -67,9 +67,11 @@ const DYNAMIC = /^\[(\[)?(\.{3})?([^\]]+)\]{1,2}$/;
  *   built statically) is a value in every path, and each word of the route (`events`), like a locale, never is. A
  *   catch-all that is the whole route (a headless CMS's `/[[...slug]]`) holds the site's routes as much as its
  *   records: its values are words.
- * - A segment of the start URL (--url) is a value in every path when inline JSON holds it as a whole string, unless a
- *   route names it as a word: the user typed it, and the site's data holds it. Any other string redacts nothing, so a
- *   route's word the page's state holds (a tab, a namespace) stays unless it is in the start URL.
+ * - A segment of the start URL (--url) is a value in a page's path (a page load, `pages`, startPath, a Next.js data path)
+ *   when inline JSON holds it as a whole string, unless a route names it as a word: the user typed it, and the site's
+ *   data holds it. Not in an API call's path, where the same word is as often the API's fixed route (`/events/today`
+ *   with `{"section":"events"}` and `/api/events`). Any other string redacts nothing, so a route's word the page's
+ *   state holds (a tab, a namespace) stays unless it is in the start URL.
  */
 export class PageData {
   private readonly strings = new Set<string>();
@@ -112,9 +114,9 @@ export class PageData {
     }
   }
 
-  /** Whether a path segment (decoded) is one the site's data names. */
-  has(segment: string): boolean {
-    return this.routeValues.has(segment) || (this.start.has(segment) && this.strings.has(segment) && !this.routeWords.has(segment));
+  /** Whether a path segment (decoded) is one the site's data names; `page`: in a page's path, where the start URL's count too. */
+  has(segment: string, page: boolean): boolean {
+    return this.routeValues.has(segment) || (page && this.start.has(segment) && this.strings.has(segment) && !this.routeWords.has(segment));
   }
 }
 

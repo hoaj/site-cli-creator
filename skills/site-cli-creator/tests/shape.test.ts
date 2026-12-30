@@ -1411,17 +1411,30 @@ describe("a value in the start URL or in a Next.js route (#251)", () => {
     expect(ops).toEqual(["GET /kalender", "GET /_next/data/:id/kalender.json", "GET /api/kalender/events", "GET /kalender/events", "GET /api/events/upcoming"]);
   });
 
-  test("a segment of the start URL that a page's inline JSON holds is :id in every path; one it does not hold stays, and the JSON redacts no other path", () => {
+  test("#251: not Next.js: a segment of the start URL that a page's inline JSON holds is :id in page loads, their _next/data paths, pages and startPath, never in an API call's path; one it does not hold stays, and the JSON redacts no other path", () => {
     const state = `<script type="application/json">${JSON.stringify({ group: { urlname: GROUP, place: PLACE }, tabs: ["members"] })}</script>`;
-    const { ops, all } = captured(`/${PLACE}/${GROUP}/events`, [
+    const { r, ops, all } = captured(`/${PLACE}/${GROUP}/events`, [
       [`/${PLACE}/${GROUP}/events`, html(state)],
+      [`/_next/data/${BUILD}/${PLACE}/${GROUP}/events.json`, "{}"],
       [`/api/groups/${GROUP}/events?near=x`, "{}"],
       [`/api/places/${PLACE}`, "{}"],
       ["/api/members", "{}"],
     ]);
-    expect(ops).toEqual(["GET /:id/:id/events", "GET /api/groups/:id/events", "GET /api/places/:id", "GET /api/members"]);
-    expect(all).not.toContain(GROUP);
-    expect(all).not.toContain(PLACE);
+    expect(ops).toEqual(["GET /:id/:id/events", "GET /_next/data/:id/:id/:id/events.json", `GET /api/groups/${GROUP}/events`, `GET /api/places/${PLACE}`, "GET /api/members"]);
+    expect(r.redactValues(redactPath(`/${PLACE}/${GROUP}/events`), true)).toBe("/:id/:id/events");
+    expect(r.operations().map((o) => o.pages)).toEqual(ops.map(() => ["/:id/:id/events"]));
+    // An API path is no page: add-task.md's review step reads it.
+    expect(all).toContain(GROUP);
+  });
+
+  test("#251: not Next.js: a fixed route word in the start URL that the page's state holds (a section) stays in an API call's path", () => {
+    const state = `<script type="application/json">${JSON.stringify({ section: "events" })}</script>`;
+    const { ops } = captured("/events/today", [
+      ["/events/today", html(state)],
+      ["/api/events", "{}"],
+      ["/api/events/today", "{}"],
+    ]);
+    expect(ops).toEqual(["GET /:id/today", "GET /api/events", "GET /api/events/today"]);
   });
 
   test("a _next/data path is judged as the page it mirrors: its last segment without .json, a listed slug included, and the hint", () => {
