@@ -471,8 +471,12 @@ function assignmentOf(script: string, name: string): JsAssignment | undefined {
 
 export type JsAssignment = { name: string; json: true; value: unknown; scalar?: true } | { name: string; json: false };
 
+/** White space or a whole comment. */
+const BLANK = String.raw`(?:\s|//[^\n\r]*(?![^\n\r])|/\*(?:[^*]|\*(?!/))*\*/)`;
+/** What goes on with an expression when the next line starts with it: JavaScript puts no `;` before it. */
+const GOES_ON = String.raw`(?:[-+*%.?:\[(,=<>&|^\x60]|/(?![/*])|!=|(?:in|instanceof)(?![\w$]))`;
 /** What may follow a single value or a `JSON.parse(…)` call: the statement ends here, so it is the whole value. */
-const END = String.raw`(?=[ \t]*(?:[;,\n\r}]|$))`;
+const END = String.raw`(?=[ \t]*(?:[;,}]|[\n\r](?!${BLANK}*${GOES_ON})|$))`;
 const JSON_PARSE = /JSON\s*\.\s*parse\s*\(\s*/y;
 const PAYLOAD_END = new RegExp(String.raw`\s*\)` + END, "y");
 const SCALAR = new RegExp(String.raw`(?:-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null|"(?:[^"\\\n\r]|\\.)*")` + END, "y");

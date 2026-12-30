@@ -482,6 +482,21 @@ describe("jsVar: the JSON literal an inline script assigns to a variable (#112)"
     }
   });
 
+  test("a value whose expression goes on at the next line is not read, never cut short (#256)", () => {
+    for (const next of ["+ extra", "- extra", "* 2", "/ 2", "% 2", ".toFixed()", "?.toFixed()", "? a : b", ": 0", "[0]", "(1)", ", m = 2", "= 2", "< 2", "> 2", "& 1", "| 1", "^ 1", "!= 1", "`x`", "in seen", "instanceof Number", "// sum\n  + extra", "/* sum */ + extra"]) {
+      expect(read(wrap(`var total = 5\n  ${next};`), v("total")), next).toEqual(value(null));
+      expect(read(wrap(`var d = JSON.parse("[1]")\r\n  ${next};`), v("d")), next).toEqual(value(null));
+    }
+    expect(read(wrap(String.raw`window.__data = JSON.parse("{\"loaderData\":{}}")` + "\n  .loaderData;"), v("__data"))).toEqual(value(null));
+  });
+
+  test("a line break ends a value when the next line starts a new statement (#256)", () => {
+    for (const next of ["var b = 6", "index = 1", "instances.push(a)", "}", "!function () {}()", "// + extra", "// + extra\nvar b = 6", "/* + extra */\nvar b = 6", "/* a */ init(); /* b */", ""]) {
+      expect(read(wrap(`var a = 5\n${next}`), v("a")), next).toEqual(value(5));
+      expect(read(wrap(`var d = JSON.parse("[1]")\n${next}`), v("d")), next).toEqual(value([1]));
+    }
+  });
+
   test("a literal or JSON.parse payload wins over a single value of the same name, in any script (#256)", () => {
     expect(read(wrap("var state = null;", 'window.state = {"a":1}'), v("state"))).toEqual(value({ a: 1 }));
     expect(read(wrap("var data = 0; window.data = [1]"), v("data"))).toEqual(value([1]));
