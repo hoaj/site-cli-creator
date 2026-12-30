@@ -19,6 +19,9 @@ export function chromeCandidates(platform: string = process.platform, env: Env =
   return [];
 }
 
+/** The first Chrome with the WebMCP CDP domain, which WebMCP Operations call their tools with (runtime/webmcp.ts). */
+export const WEBMCP_CHROME = 149;
+
 export type ChromeLookup = { path?: string; checked: string[]; override: boolean };
 
 export function findChrome(

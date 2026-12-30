@@ -4,11 +4,11 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { z } from "zod";
 import { run } from "../src/main";
 import { check } from "../src/runtime/check";
-import { DryRun, Failure } from "../src/runtime/envelope";
+import { DryRun, errorEnvelope, Failure } from "../src/runtime/envelope";
 import { NeverSent } from "../src/runtime/never";
 import { defineOperation } from "../src/runtime/operation";
 import { saveSession } from "../src/runtime/session";
-import { publishedSchema, schemaDiff, type PageTool, type ToolAnswer, type ToolFound, type WebMcpTransport } from "../src/runtime/webmcp";
+import { enableWebMcp, publishedSchema, schemaDiff, type PageTool, type ToolAnswer, type ToolFound, type WebMcpTransport } from "../src/runtime/webmcp";
 import { client, errorOf, failure, fakeFetch, loginSite, makeDeps, makeSite, tempHome } from "./helpers";
 
 let home: ReturnType<typeof tempHome>;
@@ -277,6 +277,43 @@ describe("a WebMCP Operation's call", () => {
     const threw = await failure(toolClient(tools, makeSite(), true).c.call(addNote, { text: "planted" }));
     expect([threw.kind, threw.fingerprint, threw.details.writeNotResent]).toEqual(["drift", "acme:shop:add_note:webmcp::tool_error", true]);
     expect(tools.invoked).toHaveLength(2);
+  });
+
+  test("a write whose call threw something else than a browser-page error (Chrome closed, a protocol error): it may have reached the tool, so it is marked not sent again and not run again (#247 review)", async () => {
+    const closed = Object.assign(new Error("Target page, context or browser has been closed"), { name: "TargetClosedError" });
+    for (const thrown of [new Error("Protocol error (WebMCP.invokeTool): planted"), closed]) {
+      const tools = fakeTools([thrown, { kind: "done", output: { id: "n-2" } }]);
+      const w = toolClient(tools, makeSite(), true).c;
+      const e = await failure(w.call(addNote, { text: "planted" }));
+      expect([e.kind, e.details.writeNotResent, w.writeNotResent]).toEqual(["network", true, true]);
+      expect(e.message).toContain("may have taken effect");
+      expect(tools.invoked).toHaveLength(1);
+    }
+    // A read is tried again, as before.
+    const reads = fakeTools([closed, { kind: "done", output: { notes: [] } }]);
+    const r = toolClient(reads).c;
+    expect(await r.call(findNotes, { word: "planted" })).toEqual({ notes: [] });
+    expect(r.writeNotResent).toBe(false);
+  });
+
+  test("a Chrome without the WebMCP domain (before 149) is input naming the version, with a next to update Chrome, and is never tried again (#247 review)", async () => {
+    // Chrome's answer to a method it does not know, as Playwright passes it on (measured on a method no Chrome has).
+    const cdp = { send: async (method: string) => Promise.reject(new Error(`send: Protocol error (${method}): '${method}' wasn't found`)) };
+    const tools = fakeTools();
+    let tries = 0;
+    tools.webmcp.find = async () => {
+      tries++;
+      await enableWebMcp(cdp);
+      return { kind: "missing" };
+    };
+    const { c } = toolClient(tools);
+    const e = await failure(c.call(findNotes, { word: "planted" }));
+    expect([e.kind, tries]).toEqual(["input", 1]);
+    expect(e.message).toContain("149");
+    expect(errorEnvelope(e, makeSite()).error.next).toContain("update Google Chrome");
+    // Any other protocol error is not that: it passes on as it is (a transport error).
+    const other = new Error("send: Target closed");
+    expect(await enableWebMcp({ send: async () => Promise.reject(other) }).catch((x) => x)).toBe(other);
   });
 });
 

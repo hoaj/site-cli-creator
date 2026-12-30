@@ -80,7 +80,7 @@ export async function run(argv: string[], app: App): Promise<RunResult> {
         case "version":
           return ok({ plugin: site.plugin, skill: site.skill, version: site.version });
         case "doctor":
-          return ok(await doctor(site, { env: deps.env, exec: app.exec, compiled: isCompiled() }));
+          return ok(await doctor(site, { env: deps.env, exec: app.exec, compiled: isCompiled(), webmcp: app.operations.some((op) => op.webmcp) }));
         case "selftest":
           return ok(await selftest({ url: f.url as string | undefined, chrome: !f["no-chrome"], fetch: deps.fetch, env: deps.env }));
         case "check":

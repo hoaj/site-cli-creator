@@ -2,7 +2,7 @@
 // finding. Prints the check command but doesn't run it.
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { findChrome, installHint } from "./chrome";
+import { findChrome, installHint, WEBMCP_CHROME } from "./chrome";
 import { osName } from "./envelope";
 import { loadSession, newStateDir, stateDir, stateDirMove } from "./session";
 import type { Env, Site } from "./site";
@@ -31,6 +31,8 @@ export type DoctorOptions = {
   generatedJson?: string;
   /** The user's home dir (tests). */
   home?: string;
+  /** The registry holds a WebMCP Operation: Chrome's version is read, to say whether it has WebMCP. */
+  webmcp?: boolean;
 };
 
 /**
@@ -79,6 +81,18 @@ export async function binaryFindings(path: string, platform: string, run: Exec, 
   return findings;
 }
 
+/**
+ * Whether the Chrome at `path` has WebMCP (WEBMCP_CHROME or later), by its version: `--version`, or on Windows (where
+ * chrome.exe prints nothing) the file's ProductVersion.
+ */
+export async function webmcpFinding(path: string, platform: string, run: Exec): Promise<string> {
+  const cmd = platform === "win32" ? ["powershell", "-NoProfile", "-Command", `(Get-Item -LiteralPath '${path}').VersionInfo.ProductVersion`] : [path, "--version"];
+  const out = await run(cmd);
+  const version = out.code === 0 ? /(\d+)\.\d+\.\d+\.\d+/.exec(out.stdout) : null;
+  if (!version) return `Chrome's version could not be read; WebMCP Operations need Chrome ${WEBMCP_CHROME} or later`;
+  return Number(version[1]) >= WEBMCP_CHROME ? `Chrome ${version[0]} has WebMCP` : `Chrome ${version[0]} has no WebMCP: update Google Chrome to ${WEBMCP_CHROME} or later`;
+}
+
 export async function doctor(site: Site, options: DoctorOptions = {}) {
   const env = options.env ?? process.env;
   const probe = options.exec ?? exec;
@@ -104,10 +118,12 @@ export async function doctor(site: Site, options: DoctorOptions = {}) {
   const saved = loadSession(dir);
 
   let chrome: string;
-  if (!site.needsChrome && site.auth !== "login" && site.transport !== "browser" && !site.bootstrapNeedsChrome) chrome = "not needed";
+  let webmcp: string | undefined;
+  if (!site.needsChrome && site.auth !== "login" && site.transport !== "browser" && !site.bootstrapNeedsChrome && !options.webmcp) chrome = "not needed";
   else {
     const c = findChrome(env, platform, exists);
     chrome = c.path ?? `not found (looked at ${c.checked.join(", ") || "no known path"}). ${installHint(platform)}`;
+    if (c.path && options.webmcp) webmcp = await webmcpFinding(c.path, platform, run);
   }
 
   const ghVersion = await run(["gh", "--version"]);
@@ -139,6 +155,7 @@ export async function doctor(site: Site, options: DoctorOptions = {}) {
     ...oldStateDir,
     session: saved ? `saved ${saved.savedAt}` : "none",
     chrome,
+    ...(webmcp !== undefined && { webmcp }),
     gh,
     binary: { path: execPath, compiled: !!options.compiled, findings },
     check: `${site.skill} check`,

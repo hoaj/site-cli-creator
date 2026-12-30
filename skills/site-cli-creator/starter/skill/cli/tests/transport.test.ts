@@ -574,3 +574,64 @@ describe.skipIf(skip)("WebMCP Operations: what the site says on the tool's page 
     }, 120_000);
   }
 });
+
+describe.skipIf(skip)("WebMCP Operations: a tab used again, and a sign-in wall (#247 review)", () => {
+  const html = (body: string) => new Response(`<!doctype html>${body}`, { headers: { "content-type": "text/html" } });
+  /** A tool whose execute fetches `api` (and returns all the same, whatever it got), or fetches nothing. */
+  const register = (name: string, api?: string) => `document.modelContext.registerTool({
+  name: "${name}", description: "Planted.", inputSchema: { type: "object", properties: {} },
+  async execute() { ${api ? `await fetch("${api}").catch(() => {});` : ""} return { ok: true }; },
+});`;
+  const site = Bun.serve({
+    port: 0,
+    fetch(req) {
+      const path = new URL(req.url).pathname;
+      if (path === "/tools") return html(`<script>${register("forbidden", "/api/forbidden")}${register("plain")}${register("down", "/api/down")}</script>`);
+      if (path === "/api/forbidden") return Response.json({});
+      if (path === "/api/down") return new Response("down", { status: 503 });
+      // A signed-out visitor's sign-in wall: sent there by a script after load, or shown in place of the page.
+      if (path === "/walled") return html(`<script>setTimeout(() => (location.href = "/wall"), 200);</script>`);
+      if (path === "/wall") return html(`<form id="wall_form">sign in</form>`);
+      if (path === "/wall-shown") return html(`<form id="wall_form">sign in</form>`);
+      return new Response("not found", { status: 404 });
+    },
+  });
+  minis.push(site);
+  const env = () => ({ SITE_CLI_HOME: `${home.dir}/reuse${++n}`, SITE_CLI_TEST: "1" });
+
+  test("a call on the same page after one that met a site.never request, or a 5xx, reports only its own: another tool is called, a missing one is missing", async () => {
+    const s = makeSite({ origin: site.url.origin, needsChrome: true, never: [{ path: "/api/forbidden*", why: "planted" }] });
+    const tools = webmcpTransport(s, { env: env() });
+    try {
+      expect(await tools.invoke("/tools", "forbidden", {})).toMatchObject({ kind: "never", called: true });
+      expect((await tools.invoke("/tools", "plain", {})).kind).toBe("done");
+      expect((await tools.invoke("/tools", "down", {})).kind).toBe("done");
+      expect(await tools.find("/tools", "gone")).toEqual({ kind: "missing" });
+      // A request site.never forbids during the call at hand is still reported.
+      expect(await tools.invoke("/tools", "forbidden", {})).toMatchObject({ kind: "never", called: true });
+    } finally {
+      await tools.close();
+    }
+  }, 90_000);
+
+  for (const page of ["/walled", "/wall-shown"]) {
+    test(`an auth "none" tool page that ends on site.signInWall (${page}) is network with blocked sign-in-wall, not webmcp Drift`, async () => {
+      const s = makeSite({ origin: site.url.origin, needsChrome: true, signInWall: { paths: ["/wall"], selector: "form#wall_form" } });
+      const tools = webmcpTransport(s, { env: env() });
+      const d = makeDeps(fakeFetch(() => new Response("unexpected", { status: 500 })).fetch, `${home.dir}/wall${++n}`);
+      const op = defineOperation({
+        name: "find_notes",
+        effect: "read",
+        webmcp: { page, tool: "find_notes", inputSchema: { type: "object", properties: {} } },
+        variables: z.object({}),
+        response: z.object({}),
+      });
+      try {
+        const e = await failureOf(client(s, { ...d.deps, webmcp: tools }).call(op, {}));
+        expect([e.kind, e.details.blocked, e.fingerprint]).toEqual(["network", "sign-in-wall", undefined]);
+      } finally {
+        await tools.close();
+      }
+    }, 60_000);
+  }
+});

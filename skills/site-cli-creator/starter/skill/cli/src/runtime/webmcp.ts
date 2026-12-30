@@ -4,14 +4,15 @@
 // which every Chrome that lists or calls tools starts with. Chrome does not check a tool's input against its inputSchema:
 // the Contract's `variables` does, before anything opens.
 import type { BrowserContext, CDPSession, Page, Response } from "playwright-core";
-import { blockSignal } from "./bot-wall";
+import { blockSignal, SIGN_IN_WALL } from "./bot-wall";
+import { WEBMCP_CHROME } from "./chrome";
 import { closeContext, launchInMemory, refuseRedirects, routeRefusals, runsHeadless, type Refuse } from "./chrome-context";
 import { parsedBody } from "./decode-body";
-import type { DiffEntry } from "./envelope";
+import { Failure, type DiffEntry } from "./envelope";
 import { forbiddenRequest, neverList } from "./never";
 import { onSiteDomain, siteDomain } from "./hosts";
 import { htmlMatches } from "./html";
-import { effectiveOrigin, signedOutSelector, signedOutUrl, type Env, type NeverRule, type Site } from "./site";
+import { effectiveOrigin, isSignInWall, signedOutSelector, signedOutUrl, signInWallSelector, type Env, type NeverRule, type Site } from "./site";
 import { setCookies } from "./transport";
 
 /** Turns WebMCP on in a Chrome that is not in the site's origin trial (a local page, a test). */
@@ -93,8 +94,9 @@ export function schemaDiff(expected: unknown, live: unknown, root: string): Diff
  */
 export type ToolSignedOut = { kind: "signed-out"; by: "host" | "path" | "selector" } | { kind: "signed-out"; by: "status"; status: number };
 /**
- * What a tab on a tool's page ended on: `signed-out` (ToolSignedOut), `blocked` (a bot protection's answer), `never`
- * (a request of the page or the tool that site.never forbids, aborted), or the page.
+ * What a tab on a tool's page ended on: `signed-out` (ToolSignedOut), `blocked` (a bot protection's answer, or on an
+ * auth "none" site site.signInWall: SIGN_IN_WALL), `never` (a request of the page or the tool that site.never forbids,
+ * aborted), or the page.
  */
 export type ToolPageEnd = ToolSignedOut | { kind: "blocked"; by: string } | { kind: "never"; rule: NeverRule };
 /** The tool on its page, or `missing`: the page did not register it within TOOL_WAIT_MS. */
@@ -107,8 +109,9 @@ export type ToolAnswer = (ToolPageEnd & { called?: true }) | { kind: "missing" }
 
 /**
  * Lists and calls a page's tools (Deps.webmcp). One Chrome per run, in memory, opened on the first use, with the session's
- * cookies; one tab, opened again for another page or other cookies. close() ends it (main at the end of a run, after
- * each MCP tool call). A Failure means no Chrome; any other throw is a transport error (`code` `browser-<reason>`):
+ * cookies; one tab, opened again for another page or other cookies, or after a use that ended on the page (a request
+ * site.never forbids included). close() ends it (main at the end of a run, after each MCP tool call). A Failure means no
+ * Chrome, or one without WebMCP (enableWebMcp); any other throw is a transport error (`code` `browser-<reason>`):
  * `browser-page` a page that did not load, `browser-page-<status>` one the site answered with 5xx or 429 (the page, or a
  * request it made before its tool was called), and `browser-tool-timeout` or `browser-tool-<status>` the same after the
  * tool was called.
@@ -118,6 +121,19 @@ export type WebMcpTransport = {
   invoke(page: string, tool: string, input: unknown, cookieHeader?: string): Promise<ToolAnswer>;
   close(): Promise<void>;
 };
+
+/**
+ * `WebMCP.enable` on a tab's CDP session. A Chrome without the domain (before WEBMCP_CHROME, or a build without it)
+ * answers that the method "wasn't found": input, naming the version, never tried again as transport trouble would be.
+ */
+export async function enableWebMcp(cdp: { send(method: string): Promise<unknown> }): Promise<void> {
+  await cdp.send("WebMCP.enable").catch((e: unknown) => {
+    if (!(e instanceof Error && e.message.includes("'WebMCP.enable' wasn't found"))) throw e;
+    throw new Failure("input", `This Chrome has no WebMCP, which this CLI skill's WebMCP Operations call their tools with: that needs Chrome ${WEBMCP_CHROME} or later.`, {
+      next: `Tell the user to update Google Chrome to version ${WEBMCP_CHROME} or later (it has WebMCP), then try again.`,
+    });
+  });
+}
 
 const PAGE_TIMEOUT_MS = 30_000;
 /** How long a page has to register the tool after its load: many register it from a script that runs late. */
@@ -129,7 +145,8 @@ const transportError = (code: string) => Object.assign(new Error(`WebMCP failed:
 
 /**
  * `seen`: the first answer of the site (a document, fetch or XHR on its domain) that refused the sign-in (401, 403) and
- * the first that was down (5xx, 429), since the page opened, and since the tool was called once it is.
+ * the first that was down (5xx, 429), since the page opened, since the tab was used again, and since the tool was called
+ * once it is.
  */
 type Tab = { page: Page; cdp: CDPSession; key: string; tools: Map<string, PageTool>; end?: ToolPageEnd; added: Set<() => void>; seen: { refused?: Response; down?: Response } };
 
@@ -159,7 +176,11 @@ export function webmcpTransport(site: Site, options: { env: Env }): WebMcpTransp
 
   async function open(path: string, cookieHeader: string | undefined): Promise<Tab> {
     const key = `${path}\n${cookieHeader ?? ""}`;
-    if (tab && tab.key === key && !tab.page.isClosed()) return tab;
+    // Used again only when its last use ended on nothing, and without what it saw then: those were that use's (#247 review).
+    if (tab && tab.key === key && !tab.page.isClosed() && !refused && !tab.end) {
+      tab.seen = {};
+      return tab;
+    }
     if (!context) {
       context = await launchInMemory(site, runsHeadless(site, env), env, undefined, { blockServiceWorkers: true, args: [WEBMCP_FLAG] });
       await routeRefusals(context, refuse);
@@ -186,7 +207,7 @@ export function webmcpTransport(site: Site, options: { env: Env }): WebMcpTransp
     cdp.on("WebMCP.toolsRemoved" as never, (e: { tools: { toolId: string; name: string }[] }) => {
       for (const t of e.tools) if (opened.tools.get(t.name)?.toolId === t.toolId) opened.tools.delete(t.name);
     });
-    await cdp.send("WebMCP.enable" as never);
+    await enableWebMcp(cdp);
     const url = new URL(path, `${origin}/`).href;
     const answer = await page.goto(url, { waitUntil: "commit", timeout: PAGE_TIMEOUT_MS }).catch(() => null);
     // On some pages `load` never fires (#230): what is still loading is stopped, and the tools registered so far count.
@@ -198,6 +219,7 @@ export function webmcpTransport(site: Site, options: { env: Env }): WebMcpTransp
       const status = answer?.status() ?? 0;
       if (signedOut) opened.end = { kind: "signed-out", by: signedOut };
       else if (blocked) opened.end = { kind: "blocked", by: blocked };
+      else if (await onSignInWall(page)) opened.end = { kind: "blocked", by: SIGN_IN_WALL };
       else if (!answer) throw transportError("page");
       // An outage, not a page without its tool: network, as a request's 5xx or 429 is.
       else if (status >= 500 || status === 429) throw transportError(`page-${status}`);
@@ -213,17 +235,25 @@ export function webmcpTransport(site: Site, options: { env: Env }): WebMcpTransp
     return signedOutUrl(site, page.url(), origin) ?? (selector && htmlMatches(await page.content().catch(() => ""), selector) ? "selector" : undefined);
   }
 
+  /** Whether the tab now shows site.signInWall (auth "none"): one of its paths, or its selector on the page's HTML. */
+  async function onSignInWall(page: Page): Promise<boolean> {
+    const selector = signInWallSelector(site);
+    return isSignInWall(site, page.url(), origin) || (selector !== undefined && htmlMatches(await page.content().catch(() => ""), selector));
+  }
+
   const blockedBy = async (r: Response) => blockSignal(r.status(), new Headers(await r.allHeaders().catch(() => ({}))), parsedBody(await r.text().catch(() => "")));
 
   /**
    * What the site says about a tool that the page did not register, or that threw (`called`): the tab signed out since
-   * (a script sent it to the sign-in, or the site refused the sign-in with 401 or 403 seen), a bot wall's answer, or an
-   * outage (5xx, 429: a transport error). Undefined when it says nothing: the tool is missing, or it failed on its own.
+   * (a script sent it to the sign-in, or the site refused the sign-in with 401 or 403 seen), on site.signInWall (blocked
+   * SIGN_IN_WALL), a bot wall's answer, or an outage (5xx, 429: a transport error). Undefined when it says nothing: the
+   * tool is missing, or it failed on its own.
    */
   async function cause(t: Tab, called: boolean): Promise<(ToolPageEnd & { called?: true }) | undefined> {
     const mark = called ? { called: true as const } : {};
     const signedOut = await signedOutNow(t.page);
     if (signedOut) return { kind: "signed-out", by: signedOut, ...mark };
+    if (await onSignInWall(t.page)) return { kind: "blocked", by: SIGN_IN_WALL, ...mark };
     const { refused: r, down } = t.seen;
     const blocked = (r && (await blockedBy(r))) || (down && (await blockedBy(down)));
     if (blocked) return { kind: "blocked", by: blocked, ...mark };
