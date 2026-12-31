@@ -3,6 +3,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { z } from "zod";
 import { Client } from "../src/runtime/call";
 import { check, compareWrite, triggerVerdict, type Captured } from "../src/runtime/check";
+import { neverRequest } from "../src/runtime/chrome-context";
 import { defineCommand } from "../src/runtime/command";
 import { ContractError, DryRun } from "../src/runtime/envelope";
 import { help } from "../src/runtime/help";
@@ -10,8 +11,8 @@ import { forbiddenOperation, forbiddenRequest, neverInSource, neverProblems, Nev
 import { defineOperation } from "../src/runtime/operation";
 import { loadSession, saveSession, stateDir } from "../src/runtime/session";
 import { siteProblems, type NeverRule } from "../src/runtime/site";
-import { run, type App } from "../src/main";
-import { fakeFetch, getOrder, json, loginSite, makeDeps, makeSite, ORIGIN, renameOrder, tempHome } from "./helpers";
+import { mcpTools, run, type App } from "../src/main";
+import { fakeFetch, getOrder, json, loginSite, makeApp, makeDeps, makeSite, ORIGIN, renameOrder, tempHome } from "./helpers";
 
 const NEVER: NeverRule[] = [
   { method: "POST", path: "/api/order/place*", why: "Placing an order: the user always pays" },
@@ -317,13 +318,15 @@ describe("the runtime refuses before anything leaves", () => {
     expect(f.calls).toEqual([]);
   });
 
-  test("help lists the never list", () => {
+  test("help and the MCP instructions list the never list once per why, with no fixed ending (#261)", () => {
     expect(help(site, []).never).toEqual([
-      { request: "POST /api/order/place*", why: "Placing an order: the user always pays" },
-      { request: "/api/account/*/delete", why: "Deleting the account" },
-      { request: "GraphQL PlaceOrder", why: "Placing an order: the user always pays" },
+      { why: "Placing an order: the user always pays", requests: ["POST /api/order/place*", "GraphQL PlaceOrder"] },
+      { why: "Deleting the account", requests: ["/api/account/*/delete"] },
     ]);
     expect(help(makeSite(), []).never).toBeUndefined();
+    const { instructions } = mcpTools(makeApp(site, makeDeps(fakeFetch(() => json({})).fetch, home()).deps)).info;
+    expect(instructions).toContain("These tools never do the following: Placing an order: the user always pays; Deleting the account.");
+    expect(instructions).not.toContain("on the site themselves");
   });
 });
 
@@ -797,4 +800,9 @@ describe("review round 1", () => {
     expect(stripSettings(none, "none")).toBe(`export default defineSite({\n  auth: "none",\n  \n  bootstrap: async (ctx) => ({ headers: {} }),\n});\n`);
     expect(neverInSource(all, [{ path: "src/site.ts", text: stripSettings(none, "login") }])).toEqual(["src/site.ts names /* (Sends the site nothing)"]);
   });
+});
+
+test("a request of a Chrome page is matched and named as sent: without the #fragment Playwright reports", () => {
+  const request = { method: () => "GET", url: () => `${ORIGIN}/api/orders?page=2#tag`, postData: () => null };
+  expect(neverRequest(request as never).url).toBe(`${ORIGIN}/api/orders?page=2`);
 });

@@ -3,9 +3,10 @@
 // | condition                                              | kind                                 |
 // | variables fail Zod                                     | input, nothing sent                  |
 // | site.never forbids the request (any hop, any hook)     | bug (NeverSent), nothing sent        |
-// | transport error, 5xx, 429 (after retries)              | network                              |
+// | transport error, 5xx (after retries)                   | network                              |
+// | 429: one wait for a Retry-After of 60 s or less, else the retries (a longer one: none); still 429 | network, blocked "rate-limit" |
 // | GraphQL data null + server error code (after retries)  | network (INTERNAL*, SERVICE_UNAVAILABLE) |
-// | a write: any of the two above but 429 and a connection that never opened | network, writeNotResent, not sent again |
+// | a write: a transport error, 5xx or server error code (not a connection that never opened) | network, writeNotResent, not sent again |
 // | login: 401/403, or a read's redirect to a login host   | renew (login.refresh), else sign in again; retry; still → drift auth |
 // |   (a 401/403 whose GraphQL errors are one of the two persisted-query rows below is that row: no renew, no sign-in) |
 // | login: a read's redirect to a login.paths entry, or its 2xx HTML answer showing login.signedOutSelector | as a login-host redirect; still after the sign-in → session |
@@ -32,13 +33,13 @@
 // sign-in, 401/403, bot-wall, sign-in-wall, 5xx/429 and site.never answers are classified as a request's are.
 import { existsSync } from "node:fs";
 import type { Call } from "./command";
-import { ContractError, DryRun, Failure, NeverConflict, ProfileUnavailable, notResentNext, signInStep, signInWallFailure, type Account, type DiffEntry, type Surface } from "./envelope";
-import { blockHost, blockSignal } from "./bot-wall";
+import { ContractError, DryRun, Failure, NeverConflict, ProfileUnavailable, notResentNext, rateLimitFailure, signInStep, signInWallFailure, type Account, type DiffEntry, type Surface } from "./envelope";
+import { blockHost, blockSignal, retryAfterMs, RETRY_AFTER_CAP_MS, RATE_LIMIT } from "./bot-wall";
 import { PAGE_REQUEST_TIMEOUT_MS, type PageSeen } from "./chrome-context";
 import { decodeBody, parsedBody, readBody } from "./decode-body";
 import { gqlCode, gqlErrors, gqlMessage, gqlPath, gqlServerError, hasRootData, INPUT_CODES, isPersistedMiss, isValidation, unauthenticated, wantsPersisted } from "./graphql-answer";
 import { onSiteDomain, siteDomain } from "./hosts";
-import { extractHtml, htmlMatches, isHtmlType, type HtmlContract } from "./html";
+import { extractHtml, extraValues, HtmlPage, htmlMatches, isHtmlType, type HtmlContract } from "./html";
 import { driftFingerprint, errorName, fieldPath, zodDiff, type BreakType } from "./fingerprint";
 import { withSiteHeaders } from "./browser-headers";
 import { forbiddenOperation, forbiddenRequest, guardFetch, hopDrops, NeverSent } from "./never";
@@ -118,6 +119,11 @@ export type ClientOptions = {
   surface?: Surface;
   /** This run's log, shared with the Clients siteCtx makes for hooks (internal). */
   log?: RunLog;
+  /**
+   * false: a 429 ends at once as blocked "rate-limit", with no wait or retry. The Client of a login.refresh.renew, whose
+   * time limit a Retry-After wait could outlast, which would drop a refresh token the site never took (#294).
+   */
+  retry429?: false;
 };
 
 /** How many requests site.never refused in this run, and the last one: a hook that catches one still fails with it. */
@@ -134,8 +140,15 @@ export type Request = { method: string; url: string; headers: Record<string, str
  * `bytes` and `contentType`: the raw answer, for an HTML Operation, which decodes its page by the page's own charset
  * (`decodeBody`) and reads an HTML text that happens to parse as JSON as HTML.
  * `end`: an answer that is none of the request's own (AnswerEnd).
+ * `retryAfter`: a 429's Retry-After header, as sent.
+ * `page`: an HTML answer decoded by its charset once and parsed at most once, for every reader (`pageOf`, #295).
  */
-type Answer = { status: number; body: unknown; bytes?: Uint8Array; contentType?: string; end?: AnswerEnd };
+type Answer = { status: number; body: unknown; bytes?: Uint8Array; contentType?: string; end?: AnswerEnd; retryAfter?: string; page?: HtmlPage };
+
+/** The answer's page: decoded once (`decodeBody`), its tree built once, whoever reads it first (#295). */
+function pageOf(answer: Answer): HtmlPage {
+  return (answer.page ??= new HtmlPage(decodeBody(answer.bytes!, answer.contentType)));
+}
 
 /**
  * What the site answered with instead:
@@ -197,6 +210,21 @@ function requestHeaders(op: Pick<Operation, "html">, session: Record<string, str
   return headers;
 }
 
+/** A segment no path variable may fill: `new URL` would resolve it to a path the Contract does not name (#265). */
+const OFF_PATH = new Set(["", ".", ".."]);
+
+/** `rest.path` with its variables filled: `:name` one segment, `:name+` one or more (the value split on `/`), each segment encoded on its own. */
+function restPath(op: Operation, vars: unknown): string {
+  const v = (vars ?? {}) as Record<string, unknown>;
+  return op.rest!.path.replace(/(?<=\/):([A-Za-z_]\w*)(\+?)/g, (_, key: string, many: string) => {
+    const value = v[key];
+    if (value === undefined || value === null) throw new ContractError(`${op.name}: no variable for :${key}`);
+    const segments = many ? String(value).split("/") : [String(value)];
+    if (segments.some((s) => OFF_PATH.has(s))) throw new Failure("input", many ? `${op.name}: :${key}+ takes one or more path segments joined by /, none of them empty, "." or ".."` : `${op.name}: :${key} must not be empty, "." or ".."`);
+    return segments.map(encodeURIComponent).join("/");
+  });
+}
+
 export function buildRequest(op: Operation, vars: unknown, base: { origin: string; graphqlPath?: string; headers: Record<string, string> }): Request {
   const headers = requestHeaders(op, base.headers);
   if (op.persistedQuery !== undefined) {
@@ -213,12 +241,7 @@ export function buildRequest(op: Operation, vars: unknown, base: { origin: strin
     return { method: "POST", url: base.origin + base.graphqlPath, headers, body: JSON.stringify(doc) };
   }
   if (!op.rest) throw new ContractError(`${op.name} declares neither graphql nor rest`);
-  const v = (vars ?? {}) as Record<string, unknown>;
-  const path = op.rest.path.replace(/(?<=\/):([A-Za-z_]\w*)/g, (_, key: string) => {
-    const value = v[key];
-    if (value === undefined || value === null) throw new ContractError(`${op.name}: no variable for :${key}`);
-    return encodeURIComponent(String(value));
-  });
+  const path = restPath(op, vars);
   const url = new URL(base.origin + path);
   for (const [k, val] of Object.entries(op.rest.query?.(vars) ?? {})) {
     for (const item of Array.isArray(val) ? val : [val]) {
@@ -302,12 +325,14 @@ export class Client {
    * postLogin's draft, bootstrap's empty one. Its answers prove nothing about the run's Session (`answered`, #198).
    */
   private readonly hook: boolean;
+  private readonly retry429: boolean;
   private readonly refusals: Refusals;
 
   constructor(site: Site, deps: Deps, options: ClientOptions = {}) {
     this.site = site;
     this.log = options.log ?? { refusals: { count: 0 }, writeSent: false, writeNotResent: false, writeRan: false, answered: false };
     this.hook = options.log !== undefined;
+    this.retry429 = options.retry429 ?? true;
     this.refusals = this.log.refusals;
     // Every request this Client makes goes through one site.never guard: Operations (each redirect
     // hop of fetchFollowing), the hooks' ctx.fetch and login.refresh.renew's plain fetch.
@@ -398,9 +423,12 @@ export class Client {
     if (this.log.notResent !== mark) throw this.log.notResent;
   }
 
-  /** A context for site hooks. `live`: calls go through this client (with reauth); otherwise through a fixed session. */
+  /**
+   * A context for site hooks. `live`: calls go through this client (with reauth); otherwise through a fixed session.
+   * `base`: the plain fetch of a login.refresh.renew (only renew passes one).
+   */
   siteCtx(session: Session, live: boolean, base?: Fetch): SiteCtx {
-    const caller = live ? this : new Client(this.site, this.deps, { session, reauth: false, confirm: true, log: this.log });
+    const caller = live ? this : new Client(this.site, this.deps, { session, reauth: false, confirm: true, log: this.log, ...(base && { retry429: false }) });
     // ctx.cookies(): what this hook's ctx.fetch answers set, over Chrome's jar under transport
     // "browser" (asked only when the hook uses the Operations' fetch, never for renew's plain one).
     const set = new Map<string, string>();
@@ -538,7 +566,8 @@ export class Client {
         // Chrome signs in instead (a real browser may pass where a plain request was refused).
         if (e instanceof Failure && e.details.blocked) {
           this.renewBlocked = e.details.blocked;
-          this.deps.note(`renewing the sign-in was refused as automated traffic (bot protection: ${e.details.blocked}); signing in with Chrome instead`);
+          const why = e.details.blocked === RATE_LIMIT ? "was rate limited by the site (HTTP 429)" : `was refused as automated traffic (bot protection: ${e.details.blocked})`;
+          this.deps.note(`renewing the sign-in ${why}; signing in with Chrome instead`);
           return false;
         }
         // The error's name only: its message may carry what the site sent.
@@ -765,6 +794,7 @@ export class Client {
     const how = fromChrome ? ", even from Chrome" : "";
     const name = typeof what === "string" ? what : what.name;
     if (blocked === SIGN_IN_WALL) return signInWallFailure(name, fromChrome);
+    if (blocked === RATE_LIMIT) return rateLimitFailure(this.origin);
     return new Failure("network", `${name}: the site refused the request as automated traffic${how} (bot protection: ${blocked}).`, { blocked });
   }
 
@@ -792,6 +822,8 @@ export class Client {
       const issues = v.error.issues.map((i) => `${fieldPath(i.path, op.variables) || "(variables)"}: ${i.message}`).join("; ");
       throw new Failure("input", `${op.name}: ${issues}`);
     }
+    // A path variable that would leave the Contract's path is input, before the dry run (#265).
+    if (op.rest) restPath(op, v.data);
     // Before the dry run too: a request the CLI never sends is no dry run to confirm.
     const built = this.prebuild(op, v.data);
     const never = forbiddenOperation(this.site, op) ?? built?.rule;
@@ -1061,6 +1093,7 @@ export class Client {
     const session = this.session ?? (await this.ensureSession());
     const req = prebuilt ? withSessionHeaders(op, prebuilt, session.headers) : buildRequest(op, vars, { origin: this.origin, graphqlPath: this.site.graphqlPath, headers: session.headers });
     const delays = this.deps.retryDelays;
+    let waited = false;
     for (let attempt = 0; ; attempt++) {
       let res: Answer | undefined;
       let transport: string | undefined;
@@ -1076,8 +1109,23 @@ export class Client {
       const serverError = res && op.graphql !== undefined ? gqlServerError(res.body) : undefined;
       const failed = transport !== undefined || res!.status === 429 || res!.status >= 500 || serverError !== undefined;
       if (!failed) return res!;
-      // A write that may have reached the server is never resent; a 429 was refused, so it is safe.
-      const retryable = op.effect === "read" || res?.status === 429;
+      if (transport === undefined && res!.status === 429) {
+        // A rate limit (SPEC §10): the site's own Retry-After, waited for once when it is short, else the retries; then blocked "rate-limit".
+        const wait = retryAfterMs(res!.retryAfter, Date.now());
+        if (!this.retry429) throw rateLimitFailure(this.origin, wait);
+        if (wait !== undefined && wait <= RETRY_AFTER_CAP_MS && !waited) {
+          waited = true;
+          this.deps.note(`${op.name}: HTTP 429, the site asked to wait ${Math.ceil(wait / 1000)} s; waiting`);
+          await this.deps.sleep(wait);
+          continue;
+        }
+        if (waited || wait !== undefined || attempt >= delays.length) throw rateLimitFailure(this.origin, wait);
+        this.deps.note(`${op.name}: HTTP 429, retrying`);
+        await this.deps.sleep(delays[attempt]!);
+        continue;
+      }
+      // A write that may have reached the server is never resent (a 429, refused before it was taken, is handled above).
+      const retryable = op.effect === "read";
       const why =
         transport !== undefined ? `connection failed: ${transport}` : res!.status < 500 && serverError ? `GraphQL ${serverError}` : `HTTP ${res!.status}`;
       if (!retryable || attempt >= delays.length) {
@@ -1106,15 +1154,16 @@ export class Client {
         const { body, bytes } = await readBody(r);
         const contentType = r.headers.get("content-type") ?? undefined;
         const answer: Answer = { status: r.status, body, bytes, contentType };
+        if (r.status === 429) answer.retryAfter = r.headers.get("retry-after") ?? undefined;
         const blocked = blockSignal(r.status, r.headers, body);
         if (blocked) answer.end = { kind: "blocked", by: blocked };
         // site.signInWall: a signed-out site answered a read with its sign-in page in place (a redirect to one is the
         // branch below). Never a write: it may have run, and "try again in a few hours" would send it twice.
-        else if (read && this.shows(signInWallSelector(this.site), r.status, contentType, bytes)) answer.end = { kind: "blocked", by: SIGN_IN_WALL };
+        else if (read && this.shows(signInWallSelector(this.site), answer)) answer.end = { kind: "blocked", by: SIGN_IN_WALL };
         // The answer's own page is the site's sign-in page: signed out, whatever it holds (a read that was sent there).
         else if (hop > 0 && signInPage(url) === "path") answer.end = { kind: "signed-out", by: "path" };
         // login.signedOutSelector: a 2xx that renders the sign-in form in place. An HTML answer only, never a JSON one.
-        else if (this.shows(signedOutSelector(this.site), r.status, contentType, bytes)) answer.end = { kind: "signed-out", by: "selector" };
+        else if (this.shows(signedOutSelector(this.site), answer)) answer.end = { kind: "signed-out", by: "selector" };
         return answer;
       }
       const next = new URL(location, url);
@@ -1140,9 +1189,10 @@ export class Client {
   }
 
   /** Whether a 2xx HTML answer shows `selector`'s element (login.signedOutSelector, signInWall.selector). */
-  private shows(selector: string | undefined, status: number, contentType: string | undefined, bytes: Uint8Array): boolean {
-    if (!selector || status < 200 || status >= 300 || !isHtmlType(contentType)) return false;
-    return htmlMatches(decodeBody(bytes, contentType), selector);
+  private shows(selector: string | undefined, answer: Answer): boolean {
+    const { status, contentType, bytes } = answer;
+    if (!selector || status < 200 || status >= 300 || !isHtmlType(contentType) || bytes === undefined) return false;
+    return htmlMatches(pageOf(answer), selector);
   }
 
   private classify(op: Operation, res: Answer): unknown {
@@ -1197,7 +1247,8 @@ export class Client {
    * the site answered the page with, renews or signs in as a request's does (reauthenticate) and runs it again, a bot wall
    * is network with `blocked`, and a request site.never forbids (the page's or the tool's own, aborted) is NeverSent.
    * Chrome that cannot load the page, or a page the site answered with 5xx or 429, is network, tried again as `send` tries
-   * a request: a read always, a write only before its tool was called. Once a write's tool was called (`called`, or any
+   * a request: a read always, a write only before its tool was called, with no wait for a Retry-After (Chrome's error
+   * carries none); one that ends on a 429 is `blocked` rate-limit. Once a write's tool was called (`called`, or any
    * error of a call (`calls`) but a `browser-page` one: Chrome closed or a protocol error after the call was sent, too)
    * it may have taken effect: never called again, and marked as a write not sent again.
    */
@@ -1217,7 +1268,7 @@ export class Client {
           const why = `${this.origin} isn't responding (${name}).`;
           if (write && calls && !name.startsWith("browser-page")) this.writeUnanswered(why);
           // A write's page that failed to load: nothing was called yet. Anything else may have reached the tool.
-          if ((write && !name.startsWith("browser-page")) || tries >= delays.length) throw new Failure("network", why);
+          if ((write && !name.startsWith("browser-page")) || tries >= delays.length) throw name.endsWith("-429") ? rateLimitFailure(this.origin) : new Failure("network", why);
           this.deps.note(`${op.name}: ${name}, retrying`);
           await this.deps.sleep(delays[tries]);
         }
@@ -1311,13 +1362,18 @@ export class Client {
   /** The values html.fields picks from the page (or from the HTML html.from finds in a JSON answer); a changed layout is Drift. */
   private pickHtml(op: Operation, html: HtmlContract, res: Answer): Record<string, unknown> {
     const out = extractHtml(this.htmlOf(op, html, res), html.fields);
-    if (out.ok) return out.value;
+    if (out.ok) {
+      if (!html.extra) return out.value;
+      const extra = extraValues(html, res.body);
+      if (!extra) return this.fail(op, "html", "extra", "no_match", "the answer no longer carries the values html.extra reads");
+      return { ...out.value, ...extra };
+    }
     const why = out.code === "no_match" ? `the page no longer has the element html.fields looks for at ${out.path}` : `the inline JSON at ${out.path} no longer parses`;
     return this.fail(op, "html", out.path, out.code, why, [{ path: out.path, code: out.code }]);
   }
 
   /** The HTML an HTML Operation reads: what html.from finds in the JSON, or the answer's own text; else Drift. */
-  private htmlOf(op: Operation, html: HtmlContract, res: Answer): string {
+  private htmlOf(op: Operation, html: HtmlContract, res: Answer): HtmlPage {
     if (html.from) {
       let found: unknown;
       try {
@@ -1326,14 +1382,14 @@ export class Client {
         found = undefined;
       }
       if (typeof found !== "string") return this.fail(op, "html", "from", "not_html", "the answer no longer carries HTML where html.from looks");
-      return found;
+      return new HtmlPage(found);
     }
     // An answer that is not JSON by its content-type is the text it is (`3` is a fragment, not a number), decoded by the
     // page's own charset (#108).
     const jsonType = /json/i.test(res.contentType ?? "");
-    if (res.bytes !== undefined && !jsonType && (res.contentType !== undefined || typeof res.body === "string")) return decodeBody(res.bytes, res.contentType);
-    if (res.body === undefined) return ""; // an empty answer (a fragment endpoint with no results): an empty fragment
-    if (typeof res.body === "string") return res.body; // a JSON string of HTML, unescaped by JSON.parse
+    if (res.bytes !== undefined && !jsonType && (res.contentType !== undefined || typeof res.body === "string")) return pageOf(res);
+    if (res.body === undefined) return new HtmlPage(""); // an empty answer (a fragment endpoint with no results): an empty fragment
+    if (typeof res.body === "string") return new HtmlPage(res.body); // a JSON string of HTML, unescaped by JSON.parse
     return this.fail(op, "html", "", "not_html", "the site no longer answers this request with HTML (JSON)");
   }
 

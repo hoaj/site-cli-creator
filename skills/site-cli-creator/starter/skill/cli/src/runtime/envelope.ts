@@ -1,7 +1,7 @@
 // stdout carries exactly one JSON document per run: the command's result, a dry run, or an
 // error envelope. Progress goes to stderr. Nothing a site returned may reach an envelope:
 // only names, shapes, type names and status codes.
-import { SIGN_IN_WALL } from "./bot-wall";
+import { RATE_LIMIT, SIGN_IN_WALL } from "./bot-wall";
 
 export const EXIT = { ok: 0, bug: 1, input: 2, drift: 3, session: 4, network: 5 } as const;
 export type Kind = Exclude<keyof typeof EXIT, "ok">;
@@ -69,6 +69,12 @@ export class Failure extends Error {
 /** A signed-out site's sign-in wall (site.signInWall) answered `name` instead: a block that passes with time (SPEC §10), network. */
 export function signInWallFailure(name: string, fromChrome: boolean): Failure {
   return new Failure("network", `${name}: the site showed its sign-in page instead${fromChrome ? ", even from Chrome" : ""}, as it does to a signed-out visitor whose address has asked much lately (signInWall).`, { blocked: SIGN_IN_WALL });
+}
+
+/** A 429 that outlasted its Retry-After wait or the retries (SPEC §10): network, blocked RATE_LIMIT; only the seconds the site asked for, never what it sent. */
+export function rateLimitFailure(origin: string, waitMs?: number): Failure {
+  const asked = waitMs === undefined ? "" : `; it asked to wait ${Math.ceil(waitMs / 1000)} s`;
+  return new Failure("network", `${origin} is limiting requests (HTTP 429)${asked}.`, { blocked: RATE_LIMIT });
 }
 
 /**
@@ -156,6 +162,10 @@ export function nextStep(kind: Kind, site: EnvelopeSite, hasAccounts = false, su
         ? `Only if it still happens after a day, it is worth a report ("the site walls the CLI"). ${capitalized(feedbackOffer(site))}.`
         : `Only if it still happens after a day, offer to report it through the ${feedback} skill (the site walls the CLI), and file it only if the user says yes.`;
     return `Tell the user the site showed its sign-in page instead of the content, as it does to signed-out visitors whose address has asked much lately, and stop. Do not retry now, and do not work around it with raw calls or the browser: it passes with time, so try again in a few hours. ${report}`;
+  }
+  if (blocked === RATE_LIMIT) {
+    // A 429 past the CLI's one wait or its retries: the site limits how often it is asked. No wall and no bug: it passes with time.
+    return `Tell the user the site is limiting how often it may be asked right now (HTTP 429), and stop. Do not retry in a loop, and do not work around it with raw calls or the browser: try again later, after a minute or more. It is no bug in the plugin, so do not report it.`;
   }
   if (blocked) {
     // Not an outage and not Drift: the site may block the CLI every time. That is a bug in the plugin

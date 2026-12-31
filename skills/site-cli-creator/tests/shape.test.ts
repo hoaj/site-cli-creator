@@ -857,6 +857,7 @@ ${SECRETS.street}"}</script></head><body><div id="app"><template shadowrootmode=
     assertNoSecrets(JSON.stringify(outline));
     expect(outline).toEqual([
       { tag: "script", attrs: ["type"], type: "application/ld+json", json: { type: "object", fields: { name: { type: "string" }, price: { type: "number" } } } },
+      { tag: "script", jsVars: { t: { type: "string" } } },
       {
         tag: "body",
         classes: ["page"],
@@ -1141,9 +1142,10 @@ ${SECRETS.street}"}</script></head><body><div id="app"><template shadowrootmode=
     const { outline } = htmlOutline(page);
     assertNoSecrets(JSON.stringify(outline));
     const found = scripts(page);
-    // The src script and the one holding only a string get no node; the text/template one has no literal either.
-    expect(found).toHaveLength(1);
-    const jsVars = found[0]!.jsVars!;
+    // The src script and the text/template one get no node; the head's holds a single value (#256).
+    expect(found).toHaveLength(2);
+    expect(found[0]!.jsVars).toEqual({ t: { type: "string" } });
+    const jsVars = found[1]!.jsVars!;
     expect(Object.getPrototypeOf(jsVars)).toBe(Object.prototype);
     expect(Object.keys(jsVars)).toEqual(["cfg", "recurringEvents", "dataLayer", "__STATE__"]);
     expect(jsVars).toEqual({
@@ -1152,7 +1154,23 @@ ${SECRETS.street}"}</script></head><body><div id="app"><template shadowrootmode=
       dataLayer: { type: "array" },
       __STATE__: { type: "object", fields: { n: { type: "number" } } },
     });
-    expect(found[0]!.jsVarsRepeated).toBeUndefined();
+    expect(found[1]!.jsVarsRepeated).toBeUndefined();
+  });
+
+  test("an inline script's JSON.parse payloads and single values are Shapes by name, never values (#256)", () => {
+    const payload = JSON.stringify(JSON.stringify({ loaderData: { items: [{ title: SECRETS.name }] } }));
+    const page = `<h1>x</h1><script>window.__staticRouterHydrationData = JSON.parse(${payload}); window.objectsInList = 83; var label = "${SECRETS.token}"; var state = null;</script><script>window.state = {"n":1}</script>`;
+    const { outline } = htmlOutline(page);
+    assertNoSecrets(JSON.stringify(outline));
+    const found = scripts(page);
+    const jsVars: Record<string, unknown> = Object.assign({}, ...found.map((n) => n.jsVars));
+    expect(jsVars).toEqual({
+      __staticRouterHydrationData: { type: "object", fields: { loaderData: { type: "object", fields: { items: { type: "array", items: { type: "object", fields: { title: { type: "string" } } } } } } } },
+      objectsInList: { type: "number" },
+      label: { type: "string" },
+      state: { type: "object", fields: { n: { type: "number" } } },
+    });
+    expect(found.filter((n) => n.jsVarsRepeated)).toEqual([]);
   });
 
   test("a name the page assigns a JSON literal to more than once is marked jsVarsRepeated (#112)", () => {
@@ -1171,9 +1189,9 @@ ${SECRETS.street}"}</script></head><body><div id="app"><template shadowrootmode=
     expect(outlineHasData(htmlOutline('<div id="root"></div><script>window.__STATE__ = {"events":[1]}</script>').outline)).toBe(false);
   });
 
-  test("the fixture's front page outlines its QUERIES literal only: the rest of its script is not JSON (#112)", () => {
+  test("the fixture's front page outlines its QUERIES literal and its single-value constants; the rest of its script is not JSON (#112, #256)", () => {
     const found = scripts(accountPage("none"));
-    expect(found.map((n) => Object.keys(n.jsVars ?? {}))).toEqual([["QUERIES"]]);
+    expect(found.map((n) => Object.keys(n.jsVars ?? {}))).toEqual([["QUERIES", "AUTH", "CLIENT_ID", "NOTE_ARG", "bearer", "accountId", "STORE"]]);
   });
 
   test("the first assignment of a name in a script decides, as at runtime: one that is no JSON leaves no Shape, and every one counts (#112)", () => {

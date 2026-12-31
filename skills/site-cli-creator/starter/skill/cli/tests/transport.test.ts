@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { run, type App } from "../src/main";
 import { findChrome } from "../src/runtime/chrome";
-import { browserTransport } from "../src/runtime/transport";
+import { browserTransport, chromeRequests } from "../src/runtime/transport";
 import { defineCommand } from "../src/runtime/command";
 import { defineOperation } from "../src/runtime/operation";
 import { saveSession, stateDir } from "../src/runtime/session";
@@ -126,6 +126,19 @@ function app(overrides: Parameters<typeof makeSite>[0]): App {
     deps: { env: { SITE_CLI_HOME: `${home.dir}/${site.skill}`, SITE_CLI_TEST: "1", SITE_CLI_NONINTERACTIVE: "1" }, retryDelays: [], note: () => {} },
   };
 }
+
+test("an answer's raw headers that Chrome reports before the request's first event still reach that request (#285)", async () => {
+  // CDP promises no order between the ExtraInfo events and the others, so they are played here in the unlucky one.
+  const on: Record<string, (event: object) => void> = {};
+  const cdp = { on: (name: string, listener: (event: object) => void) => (on[name] = listener), send: async () => ({}) };
+  const requests = await chromeRequests({ newCDPSession: async () => cdp } as never, {} as never);
+  const own = requests.follow("#tag");
+  on["Network.responseReceivedExtraInfo"]!({ requestId: "1", statusCode: 200, headers: { "set-cookie": "a=1\nb=2" } });
+  on["Network.requestWillBeSent"]!({ requestId: "1", type: "Fetch", request: { urlFragment: "#tag" } });
+  on["Network.responseReceived"]!({ requestId: "1", hasExtraInfo: true, response: { status: 200 } });
+  expect(await own.headers(100)).toEqual([["set-cookie", "a=1"], ["set-cookie", "b=2"]]);
+  own.end();
+});
 
 describe.skipIf(skip)("transport browser", () => {
   test("plain fetch lacks the cookie the page sets in JavaScript, so the site's 403 is Drift", async () => {
@@ -394,6 +407,52 @@ describe.skipIf(skip)("transport browser", () => {
     expect(await run(["ok", "show"], app({ origin: mini.url.origin, transport: "browser" }))).toEqual({ output: { id: "ok", total: 0 }, code: 0 });
   }, 60_000);
 
+  test("two requests of one URL sent at once from a tab each get their own redirect and their own headers, with site.never or without (#285)", async () => {
+    // The site holds the two requests of a path until both have come, so Chrome reports both answers together.
+    const held = new Map<string, (() => void)[]>();
+    const together = (path: string) =>
+      new Promise<void>((resolve) => {
+        const list = [...(held.get(path) ?? []), resolve];
+        held.set(path, list);
+        if (list.length === 2) {
+          held.delete(path);
+          for (const go of list) go();
+        }
+        setTimeout(resolve, 5_000); // a request that never gets its pair still answers
+      });
+    const pair = Bun.serve({
+      port: 0,
+      async fetch(req) {
+        const { pathname } = new URL(req.url);
+        if (pathname === "/") return new Response("<!doctype html><title>front</title>", { headers: { "content-type": "text/html" } });
+        const who = req.headers.get("x-who") ?? "none";
+        await together(pathname);
+        if (pathname === "/hop") return new Response(null, { status: 302, headers: { location: `/to/${who}` } });
+        return Response.json({ who }, { headers: { "set-cookie": `who=${who}; Path=/` } });
+      },
+    });
+    minis.push(pair);
+    // Three rounds each, in a tab without site.never and in one with it: until #285 the two read Chrome's network differently.
+    const got: Record<string, unknown[]> = {};
+    for (const [tab, never] of [["plain", []], ["guarded", [{ path: "/never-sent", why: "planted" }]]] as const) {
+      const site = makeSite({ skill: `shop${++n}`, origin: pair.url.origin, needsChrome: true, transport: "browser", never: [...never] });
+      const t = browserTransport(site, { env: { SITE_CLI_HOME: `${home.dir}/${site.skill}`, SITE_CLI_TEST: "1" }, note: () => {} });
+      try {
+        for (let round = 0; round < 3; round++) {
+          const hops = await Promise.all(["A", "B"].map((who) => t.fetch(`${pair.url.origin}/hop`, { redirect: "manual", headers: { "x-who": who } })));
+          (got[`${tab} redirects`] ??= []).push(hops.map((r) => `${r.status} ${r.headers.get("location")}`));
+          const answers = await Promise.all(["A", "B"].map((who) => t.fetch(`${pair.url.origin}/who`, { headers: { "x-who": who } })));
+          (got[`${tab} set-cookie`] ??= []).push(answers.map((r) => r.headers.getSetCookie().join()));
+        }
+      } finally {
+        await t.close();
+      }
+    }
+    const redirects = Array(3).fill(["302 /to/A", "302 /to/B"]);
+    const cookies = Array(3).fill(["who=A; Path=/", "who=B; Path=/"]);
+    expect(got).toEqual({ "plain redirects": redirects, "plain set-cookie": cookies, "guarded redirects": redirects, "guarded set-cookie": cookies });
+  }, 90_000);
+
   test("the tab's own page sends nothing site.never forbids: its scripts' calls and their redirect hops are aborted and noted once, it opens no popup, and the Operation's redirect still comes through (#276)", async () => {
     const got: string[] = [];
     const mini = miniSite(
@@ -542,6 +601,11 @@ describe.skipIf(skip)("WebMCP Operations: what the site says on the tool's page 
 });`;
   const html = (script: string, status = 200) => new Response(`<!doctype html><script>${script}</script>`, { status, headers: { "content-type": "text/html" } });
   const signedIn = (req: Request) => cookieOf(req, "sid") === "new";
+  const challenge = (script: string, status: number) => {
+    const res = html(script, status);
+    res.headers.set("x-amzn-waf-action", "challenge");
+    return res;
+  };
   const site = Bun.serve({
     port: 0,
     fetch(req) {
@@ -556,6 +620,14 @@ describe.skipIf(skip)("WebMCP Operations: what the site says on the tool's page 
       if (path === "/spa-401") return html(`fetch("/api/me").then((r) => { if (r.ok) { ${tool("/api/notes")} } });`);
       if (path === "/api/me") return signedIn(req) ? Response.json({ id: "u-1" }) : new Response("", { status: 401 });
       if (path === "/api/notes") return Response.json({ notes: [] });
+      // A bot protection's challenge in place of the page: its script fetches a token, sets it as a cookie and reloads.
+      if (path === "/waf" || path === "/waf-403-gone") {
+        if (cookieOf(req, "waf") === "solved") return html(path === "/waf" ? tool("/api/notes") : "");
+        const solve = `setTimeout(() => fetch("/api/token", { method: "POST" }).then(() => { document.cookie = "waf=solved; path=/"; location.reload(); }), 200);`;
+        return challenge(solve, path === "/waf" ? 202 : 403);
+      }
+      if (path === "/waf-stuck") return challenge("", 202);
+      if (path === "/api/token") return Response.json({});
       return new Response("not found", { status: 404 });
     },
   });
@@ -587,6 +659,32 @@ describe.skipIf(skip)("WebMCP Operations: what the site says on the tool's page 
       } finally {
         await tools.close();
       }
+    }
+  }, 120_000);
+
+  test("a challenge the tool's page solves and reloads past is no block: the tool is called; one it stays on is blocked aws-waf", async () => {
+    const solved = toolClient(makeSite({ origin: site.url.origin, needsChrome: true }));
+    try {
+      expect(await solved.c.call(findOn("/waf"), { word: "planted" })).toEqual({ notes: [] });
+    } finally {
+      await solved.tools.close();
+    }
+    const stuck = toolClient(makeSite({ origin: site.url.origin, needsChrome: true }));
+    try {
+      const e = await failureOf(stuck.c.call(findOn("/waf-stuck"), { word: "planted" }));
+      expect([e.kind, e.details.blocked]).toEqual(["network", "aws-waf"]);
+    } finally {
+      await stuck.tools.close();
+    }
+  }, 120_000);
+
+  test("a solved challenge's 403 is not held against the page it reloaded to: a tool that page lacks is webmcp Drift (missing), not blocked", async () => {
+    const { c, tools } = toolClient(makeSite({ origin: site.url.origin, needsChrome: true }));
+    try {
+      const e = await failureOf(c.call(findOn("/waf-403-gone"), { word: "planted" }));
+      expect([e.kind, e.details.blocked]).toEqual(["drift", undefined]);
+    } finally {
+      await tools.close();
     }
   }, 120_000);
 

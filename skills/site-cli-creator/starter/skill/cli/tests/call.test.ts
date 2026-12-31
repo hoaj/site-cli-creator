@@ -1,10 +1,11 @@
 // The classification table (SPEC §10), row by row, against a fake fetch.
-import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, jest, spyOn, test } from "bun:test";
 import { once } from "node:events";
 import { existsSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, type AddressInfo, type Socket } from "node:net";
 import { join } from "node:path";
 import { z } from "zod";
+import { RATE_LIMIT, retryAfterMs } from "../src/runtime/bot-wall";
 import { blockSignal, buildRequest, Client, type Deps } from "../src/runtime/call";
 import { mcpServer, run } from "../src/main";
 import { defineCommand } from "../src/runtime/command";
@@ -24,6 +25,8 @@ const envNext = (f: Failure) => errorEnvelope(f, loginSite()).error.next;
 
 const saved = (headers: Record<string, string> = { authorization: "Bearer old" }) =>
   saveSession(home.dir, { headers, ids: { customerId: "C-1" } });
+
+const byCategory = defineOperation({ name: "GET /:category+/items", effect: "read", rest: { method: "GET", path: "/:category+/items" }, variables: z.object({ category: z.string() }), response: z.unknown() });
 
 describe("request building", () => {
   test("GraphQL posts operationName, query and variables to origin + graphqlPath", () => {
@@ -66,6 +69,13 @@ describe("request building", () => {
     expect(patch.method).toBe("PATCH");
     expect(patch.url).toBe("https://x.test/api/orders/7");
     expect(JSON.parse(patch.body!)).toEqual({ name: "New" });
+  });
+
+  test("a :name+ variable fills one or more segments, each encoded; a plain :name still encodes its / (#265)", () => {
+    const base = { origin: "https://x.test", headers: {} };
+    expect(buildRequest(byCategory, { category: "a" }, base).url).toBe("https://x.test/a/items");
+    expect(buildRequest(byCategory, { category: "a/b c/d?e" }, base).url).toBe("https://x.test/a/b%20c/d%3Fe/items");
+    expect(buildRequest(getOrder, { orderId: "a/b" }, base).url).toBe("https://x.test/api/orders/a%2Fb?expand=none");
   });
 
   test("REST bodyType form: the body is form-urlencoded, not JSON", () => {
@@ -141,6 +151,21 @@ describe("input", () => {
     expect(f.message).toContain("getCustomer");
     expect(calls).toHaveLength(0);
   });
+
+  test("a path variable that is empty, . or .., or a :name+ value with such a segment, is input before anything is sent, a write's dry run included (#265)", async () => {
+    const { fetch, calls } = fakeFetch(() => json({ ok: true }));
+    const c = client(makeSite(), makeDeps(fetch, home.dir).deps, true);
+    for (const orderId of ["..", ".", ""]) {
+      const f = await failure(c.call(renameOrder, { orderId, name: "N" }));
+      expect(f.kind).toBe("input");
+      expect(f.message).toContain("PATCH /api/orders/:orderId");
+    }
+    for (const category of ["..", "a/../b", "a/./b", "a//b", "/a", "a/"]) {
+      expect((await failure(c.call(byCategory, { category }))).kind).toBe("input");
+    }
+    expect((await failure(client(makeSite(), makeDeps(fetch, home.dir).deps).call(renameOrder, { orderId: "..", name: "N" }))).kind).toBe("input");
+    expect(calls).toHaveLength(0);
+  });
 });
 
 describe("network", () => {
@@ -212,6 +237,70 @@ describe("network", () => {
     const tooMany = fakeFetch(() => json({}, 429));
     await failure(client(makeSite(), makeDeps(tooMany.fetch, home.dir).deps, true).call(renameOrder, { orderId: "1", name: "x" }));
     expect(tooMany.calls).toHaveLength(3);
+  });
+
+  test("a 429 with a Retry-After of 60 s or less waits that long once, then sends again (#294)", async () => {
+    let n = 0;
+    const { fetch, calls } = fakeFetch(() => (n++ === 0 ? json({}, 429, { "retry-after": "2" }) : json({ data: { getCustomer: { id: "C-1", name: "n" } } })));
+    const { deps, notes } = makeDeps(fetch, home.dir);
+    const slept: number[] = [];
+    deps.sleep = async (ms) => void slept.push(ms);
+    await client(makeSite(), deps).call(getCustomer, { customerId: "C-1" });
+    expect(calls).toHaveLength(2);
+    expect(slept).toEqual([2000]);
+    expect(notes.some((m) => m.includes("asked to wait 2 s"))).toBe(true);
+  });
+
+  test("a 429 that outlasts the wait or the retries is network with blocked rate-limit; next says to try again later, with no report (#294)", async () => {
+    const run429 = async (answer: () => Response, call: (c: ReturnType<typeof client>) => Promise<unknown> = (c) => c.call(getCustomer, { customerId: "C-1" }), confirm = false) => {
+      const { fetch, calls } = fakeFetch(answer);
+      const { deps } = makeDeps(fetch, home.dir);
+      const slept: number[] = [];
+      deps.sleep = async (ms) => void slept.push(ms);
+      const e = await failure(call(client(makeSite(), deps, confirm)));
+      return { e, calls, slept };
+    };
+
+    const short = await run429(() => json({ message: "slow down Kim Secret" }, 429, { "retry-after": "2" }));
+    expect([short.e.kind, short.e.details.blocked, short.e.fingerprint]).toEqual(["network", RATE_LIMIT, undefined]);
+    expect(short.e.message).toContain("is limiting requests (HTTP 429); it asked to wait 2 s");
+    expect(short.e.message).not.toContain("Kim");
+    expect(short.calls).toHaveLength(2);
+    expect(short.slept).toEqual([2000]);
+
+    const long = await run429(() => json({}, 429, { "retry-after": "120" }));
+    expect(long.calls).toHaveLength(1);
+    expect(long.slept).toEqual([]);
+    expect(long.e.details.blocked).toBe(RATE_LIMIT);
+    expect(long.e.message).toContain("it asked to wait 120 s");
+
+    const bare = await run429(() => json({}, 429));
+    expect(bare.calls).toHaveLength(3);
+    expect(bare.e.details.blocked).toBe(RATE_LIMIT);
+    expect(bare.e.message).not.toContain("asked");
+
+    const write = await run429(() => json({}, 429), (c) => c.call(renameOrder, { orderId: "1", name: "x" }), true);
+    expect([write.e.details.blocked, write.e.details.writeNotResent]).toEqual([RATE_LIMIT, undefined]);
+
+    const wall = await run429(() => html('<div class="g-recaptcha"></div>', 429));
+    expect(wall.e.details.blocked).toBe("captcha");
+    expect(wall.calls).toHaveLength(1);
+
+    for (const next of [envNext(short.e), errorEnvelope(short.e, loginSite(), "mcp").error.next]) {
+      expect(next).toContain("limiting");
+      expect(next).toContain("try again later");
+      for (const word of ["feedback", "isn't responding", "automated traffic", "issues/new"]) expect(next).not.toContain(word);
+    }
+  });
+
+  test("retryAfterMs: delta-seconds or an HTTP date, else undefined (#294)", () => {
+    expect(retryAfterMs("120", 0)).toBe(120_000);
+    expect(retryAfterMs(" 0 ", 0)).toBe(0);
+    const date = "Wed, 30 Dec 2026 12:00:30 GMT";
+    const now = Date.parse("2026-12-30T12:00:00Z");
+    expect(retryAfterMs(date, now)).toBe(30_000);
+    expect(retryAfterMs(date, now + 60_000)).toBe(0);
+    for (const v of [undefined, null, "", "soon", "1.5", "-3"]) expect(retryAfterMs(v, 0)).toBeUndefined();
   });
 
   test("a site that accepts the connection and never answers: plain fetch gives up on each attempt, then network (#242)", async () => {
@@ -1539,6 +1628,47 @@ describe("login.refresh: renew the session with plain fetch before Chrome (#94)"
     expect(notes.join("\n")).toContain("renewing the sign-in failed");
   });
 
+  test("renew's own ctx.call rate limited: a rate limit when Chrome cannot sign in either, never bot protection (#294)", async () => {
+    savedWithRefresh();
+    const { fetch } = fakeFetch((r) => (r.url.includes("/api/") ? json({}, 429) : json({}, 401)));
+    const { deps, notes } = makeDeps(fetch, home.dir);
+    const limited = refreshSite(async (ctx) => {
+      await ctx.call(getOrder, { orderId: "1" });
+      return null;
+    });
+    const e = await failure(client(limited, deps).call(getCustomer, { customerId: "C-1" }));
+    expect([e.kind, e.details.blocked]).toEqual(["network", RATE_LIMIT]);
+    expect(e.message).toContain("is limiting requests (HTTP 429)");
+    expect([e.message, ...notes].join("\n")).not.toContain("automated traffic");
+  });
+
+  test("a 429 with a Retry-After to renew's ctx.call ends at once: the wait never outlasts the renew's 30 s, so the refresh token is kept (#294)", async () => {
+    savedWithRefresh();
+    const { fetch, calls } = fakeFetch((r) => (r.url.includes("/api/") ? json({}, 429, { "retry-after": "45" }) : json({}, 401)));
+    const { deps } = makeDeps(fetch, home.dir);
+    const limited = refreshSite(async (ctx) => {
+      await ctx.call(getOrder, { orderId: "1" });
+      return null;
+    });
+    // A fake clock: the renew's time limit and the wait run on it, with no real waiting.
+    jest.useFakeTimers();
+    try {
+      deps.sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      let settled = false;
+      const run = failure(client(limited, deps).call(getCustomer, { customerId: "C-1" })).finally(() => (settled = true));
+      for (let i = 0; i < 200 && !settled; i++) {
+        for (let tick = 0; tick < 50; tick++) await Promise.resolve();
+        jest.advanceTimersByTime(1_000);
+      }
+      const e = await run;
+      expect([e.kind, e.details.blocked]).toEqual(["network", RATE_LIMIT]);
+      expect(loadSession(home.dir)!.refresh).toEqual({ token: "r1" });
+      expect(calls.filter((c) => c.url.includes("/api/"))).toHaveLength(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   test("an MCP tool call renews too, where it would never open Chrome", async () => {
     savedWithRefresh();
     const { fetch } = site();
@@ -1921,6 +2051,17 @@ describe("bot block: network with `blocked`, never Drift, no sign-in spent on it
       [json({ message: "Access denied by Imunify360 bot-protection. IPs used for automation should be whitelisted" }, 403), "imunify360"],
     ];
     for (const [res, vendor] of cases) expect((await blocked(() => res.clone())).e.details.blocked).toBe(vendor);
+  });
+
+  test("AWS WAF's challenge (202, empty body) and captcha, told by its x-amzn-waf-action header (#287)", async () => {
+    for (const [status, action] of [[202, "challenge"], [405, "captcha"]] as const) {
+      const { e, loginCalls, calls } = await blocked(() => new Response(null, { status, headers: { "x-amzn-waf-action": action } }));
+      expect([e.kind, e.details.blocked, e.fingerprint]).toEqual(["network", "aws-waf", undefined]);
+      expect(loginCalls).toEqual([]);
+      expect(calls).toHaveLength(1);
+    }
+    // The header with another value is no block.
+    expect((await blocked(() => new Response(null, { status: 202, headers: { "x-amzn-waf-action": "allow" } }))).e.details.blocked).toBeUndefined();
   });
 
   test("a plain refusal is still what it was: a JSON 403 is auth Drift after a sign-in, an HTML 404 is http Drift", async () => {

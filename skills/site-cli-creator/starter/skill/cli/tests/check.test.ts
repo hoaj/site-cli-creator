@@ -282,6 +282,14 @@ describe("check over writes", () => {
     expect(matchesOperation(site, gql, origin, req("POST", `${origin}/graphql`, { operationName: "other" }))).toBe(false);
   });
 
+  test("a :name+ variable matches one or more segments, and check --writes reads it back whole (#265)", () => {
+    const byCategory = defineOperation({ name: "GET /:category+/items", effect: "read", rest: { method: "GET", path: "/:category+/items" }, variables: z.object({ category: z.string() }), response: z.unknown() });
+    expect(matchesOperation(site, byCategory, origin, req("GET", `${origin}/a/items`))).toBe(true);
+    expect(matchesOperation(site, byCategory, origin, req("GET", `${origin}/a/b/c/items`))).toBe(true);
+    expect(matchesOperation(site, byCategory, origin, req("GET", `${origin}/items`))).toBe(false);
+    expect(capturedVariables(byCategory, req("GET", `${origin}/a/b%20c/items`))).toEqual({ category: "a/b c" });
+  });
+
   test("declared reads pass: a REST read, a GraphQL batch only if every document is a read", () => {
     const createQuote = { operationName: "createQuote", query: "mutation createQuote { x }" };
     const persisted = { operationName: "listProducts", extensions: { persistedQuery: { sha256Hash: "h" } } };
