@@ -528,10 +528,21 @@ describe("jsVar: the JSON literal an inline script assigns to a variable (#112)"
       ["var a = 5 /* note */;", 5],
       ["var a = [1] // note\nvar b = 2", [1]],
       ['var a = JSON.parse("[1]") /* x */ // y', [1]],
+      // A closing bracket ends the value.
+      ['(window.a = {"k":1})', { k: 1 }],
+      ["f(window.a = 5)", 5],
+      ["x[window.a = [1]]", [1]],
+      ['f(window.a = JSON.parse("[1]"))', [1]],
+      // A block comment with a line break in it is a line break.
+      ["var a = [1] /* multi\nline */;", [1]],
+      ["var a = 5 /* multi\nline */\nvar b = 2", 5],
+      ['var a = JSON.parse("[1]") /* multi\r\nline */ var b = 2', [1]],
+      ['var a = {"k":1} /* multi\nline */', { k: 1 }],
+      ["var a = 5 /* multi\nline */ ++b", 5],
     ] as const) {
       expect(read(wrap(script), v("a")), script).toEqual(value(want));
     }
-    for (const script of ["var a = 5 /* note */ + 1", "var a = [1] // note\n  .concat(more)", "var a = 5 /2"]) {
+    for (const script of ["var a = 5 /* note */ + 1", "var a = [1] // note\n  .concat(more)", "var a = 5 /2", "var a = [1] /* multi\nline */ .concat(more)", "var a = 5 /* multi\nline */\n  + 1", "var a = 5 /* multi\nline */ /* x */ // y\n  + 1"]) {
       expect(read(wrap(script), v("a")), script).toEqual(value(null));
     }
   });

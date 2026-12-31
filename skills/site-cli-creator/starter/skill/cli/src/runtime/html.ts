@@ -481,11 +481,14 @@ const BLANK = String.raw`(?:\s|//[^\n\r]*(?![^\n\r])|/\*(?:[^*]|\*(?!/))*\*/)`;
 const GOES_ON = String.raw`(?:[*%.?:\[(=<>&|^\x60]|\+(?!\+)|-(?!-)|/(?![/*])|!=|(?:in|instanceof)(?![\w$]))`;
 /** White space or a block comment on the value's own line. */
 const SAME_LINE = String.raw`(?:[ \t]|/\*(?:[^*\n\r]|\*(?!/))*\*/)`;
+/** A block comment with a line break in it: JavaScript reads it as that line break. */
+const LINES_COMMENT = String.raw`/\*(?:[^*\n\r]|\*(?!/))*[\n\r](?:[^*]|\*(?!/))*\*/`;
 /**
  * What may follow a value (a literal, a single value, a `JSON.parse(…)` call): the statement ends here, so it is the
- * whole value. Comments on its line are skipped (a `// …` one runs to the line's end).
+ * whole value. A closing bracket ends it too (`(window.a = 5)`). Comments on its line are skipped (a `// …` one runs
+ * to the line's end).
  */
-const END = String.raw`(?=${SAME_LINE}*(?:[;,}]|(?://[^\n\r]*)?(?:[\n\r](?!${BLANK}*${GOES_ON})|$)))`;
+const END = String.raw`(?=${SAME_LINE}*(?:[;,})\]]|(?:(?://[^\n\r]*)?[\n\r]|${LINES_COMMENT})(?!${BLANK}*${GOES_ON})|(?://[^\n\r]*)?$))`;
 const JSON_PARSE = /JSON\s*\.\s*parse\s*\(\s*/y;
 const PAYLOAD_END = new RegExp(String.raw`\s*\)` + END, "y");
 const LITERAL_END = new RegExp(END, "y");
