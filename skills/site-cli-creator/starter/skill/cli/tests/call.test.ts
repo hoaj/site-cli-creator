@@ -2412,6 +2412,29 @@ describe("notFound (#273)", () => {
     expect([renews, calls.length]).toEqual([0, 2]);
     expect(loginCalls).toEqual([]);
   });
+
+  test("on a login skill, a rest.host Operation the site answered without the Session (no rest.sends.cookie or authorization) does not show it current: a redirect to notFound.redirectTo still renews first (#263, review)", async () => {
+    let renews = 0;
+    const site = loginSite({ login: { ...loginSite().login!, refresh: { renew: async (ctx) => (renews++, { headers: ctx.headers }) } } });
+    saveSession(home.dir, { headers: { authorization: "Bearer old" }, ids: { customerId: "C-1" }, refresh: { token: "r1" } });
+    const onApi = (sends?: { authorization?: true; cookie?: true }) =>
+      defineOperation({ ...getListing, notFound: undefined, rest: { method: "GET", path: "/api/listings/:id", host: "api.shop.example.test", ...(sends && { sends }) } });
+    const go = async (op: ReturnType<typeof onApi>) => {
+      renews = 0;
+      const { fetch } = fakeFetch((r) => (new URL(r.url).pathname.startsWith("/lot/") ? to("/lots") : json({ id: "X-1" })));
+      const { deps, loginCalls } = makeDeps(fetch, home.dir);
+      const c = client(site, deps);
+      expect(await c.call(op, { id: "X-1" })).toEqual({ id: "X-1" });
+      const answered = c.answered;
+      expect(await c.call(getLot, { id: "X-2" })).toBeNull();
+      expect(loginCalls).toEqual([]);
+      return [answered, renews];
+    };
+    expect(await go(onApi())).toEqual([false, 1]);
+    // With the Session's authorization or cookie the site did take it: no renewal.
+    expect(await go(onApi({ authorization: true }))).toEqual([true, 0]);
+    expect(await go(onApi({ cookie: true }))).toEqual([true, 0]);
+  });
 });
 
 describe("a hook's request answered 429 (#314)", () => {

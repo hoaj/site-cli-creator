@@ -16,7 +16,7 @@
 // | none: 401/403 (a persisted-query row below aside)      | rerun bootstrap, retry; still → drift auth |
 // | none, a read: a redirect to a signInWall path, or a 2xx HTML answer showing signInWall.selector | network, blocked "sign-in-wall", not retried |
 // | a GraphQL write that ran (root data) with UNAUTHENTICATED | drift auth, not sent again, no renew (no login step) |
-// | a read's answer its Contract declares notFound (a listed status, or a redirect hop to notFound.redirectTo on the origin) | null; under check (notFoundIsDrift): drift http (code = the status, or the 3xx); login: a redirect to it before the run has shown the Session current (fresh, renewed, sessionProbe 2xx, an earlier Operation answered) first reauthenticates and sends once more |
+// | a read's answer its Contract declares notFound (a listed status, or a redirect hop to notFound.redirectTo on the origin) | null; under check (notFoundIsDrift): drift http (code = the status, or the 3xx); login: a redirect to it before the run has shown the Session current (fresh, renewed, sessionProbe 2xx, an earlier Operation answered with the Session) first reauthenticates and sends once more |
 // | 404/405                                                | drift http (code = status)           |
 // | GraphQL validation error                               | drift graphql                        |
 // | GraphQL: a persisted query's hash unknown (with persistedQuery) | drift graphql PERSISTED_QUERY_NOT_FOUND |
@@ -286,6 +286,12 @@ export function restHostHeaders(op: Operation, req: Request, site: Pick<Site, "h
     headers[k] = v;
   }
   return sends.cookie ? { ...req, headers } : { ...req, headers, credentials: "same-origin" };
+}
+
+/** Whether an Operation's request carries the Session: one on the origin, or on rest.host with rest.sends.cookie or .authorization. */
+function carriesSession(op: Operation): boolean {
+  const rest = op.rest;
+  return rest?.host === undefined || !!rest.sends?.cookie || !!rest.sends?.authorization;
 }
 
 /** A request built without the session's headers, with them added as buildRequest adds them (requestHeaders). */
@@ -818,7 +824,7 @@ export class Client {
 
   /**
    * This run has shown the Session current: it signed in, renewed or bootstrapped, login.sessionProbe answered 2xx, or the
-   * site answered an earlier Operation of the run with it (`answered`; #154, #273 review).
+   * site answered an earlier Operation of the run with it (`answered`, never a rest.host one sent without it; #154, #273 review).
    */
   private sessionProven(): boolean {
     return this.fresh || this.renewed || this.probeSignedIn || this.log.answered;
@@ -973,8 +979,9 @@ export class Client {
     if (res.end?.kind === "blocked") throw this.blockedFailure(op, res.end.by);
     if (this.isAuthFailure(op, res)) throw this.authFailure(op, res);
     // The site took the Session (after any renewal or sign-in), whatever classify makes of the answer. Not a hook's
-    // own session: renew's ctx.call to a token Operation answered says nothing about the Session (#198).
-    if (!this.hook) this.log.answered = true;
+    // own session: renew's ctx.call to a token Operation answered says nothing about the Session (#198). Nor a rest.host
+    // request that carried neither its cookie nor its authorization (restHostHeaders): the site never saw it (#263 review).
+    if (!this.hook && carriesSession(op)) this.log.answered = true;
     // Set before classify, whose Contract check may still fail. After a write that ran, it is another write's (writeNotice).
     if (op.effect === "write" && answeredWithSuccess(op, res)) {
       if (this.log.writeRan) this.log.otherWriteSent = true;
@@ -1205,8 +1212,9 @@ export class Client {
 
   /**
    * The site answered an Operation of this run without an auth failure or a bot wall: the Session works (remote mode marks
-   * it valid only then, #198). A run that sent no Operation, a dry run's write, a refused or signed-out answer and a hook's
-   * ctx.call on a session of its own (renew's, postLogin's, bootstrap's) never set it.
+   * it valid only then, #198). A run that sent no Operation, a dry run's write, a refused or signed-out answer, a hook's
+   * ctx.call on a session of its own (renew's, postLogin's, bootstrap's) and a rest.host Operation sent without the Session
+   * (carriesSession) never set it.
    * A write not sent again clears it, so after one it means an answer after that write's renewal (#199).
    */
   get answered(): boolean { return this.log.answered; }
