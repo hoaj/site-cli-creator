@@ -130,6 +130,7 @@ describe("ctx.callEach (#296)", () => {
         refresh: {
           renew: async (ctx) => {
             renews++;
+            await Bun.sleep(30); // slow: the other workers' 401s arrive while it is in flight
             return { headers: { ...ctx.headers, authorization: "Bearer new" } };
           },
         },
@@ -140,7 +141,7 @@ describe("ctx.callEach (#296)", () => {
       ids(6),
       async (r) => {
         const ok = indexOf(r) === 0 || r.headers.authorization === "Bearer new";
-        await Bun.sleep(idOf(r) === late && !ok ? 40 : 5);
+        await Bun.sleep(idOf(r) === late && !ok ? 80 : 5);
         return ok ? found(r) : json({}, 401);
       },
       { site },
