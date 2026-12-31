@@ -26,7 +26,7 @@ An explore Capture drops what a page sends over a WebSocket after a click, as a 
 
 When the output lists `sockets` and `hints` says the site sends data over a WebSocket, read it as [add-task.md](add-task.md) step 2 says (WebSockets): propose no Task whose data came only over a socket. When that holds for every page the user wants, no Task can be built: tell the user why (SPEC §11) and stop the mode here, before any card.
 
-Read the REST paths in `index.json` and the page paths in `pages` once, as for any Capture (add-task step 2): a segment that is still a name, a place or a word the user typed is a value; rename it to `:id`.
+Read the REST paths in `index.json` and the page paths in `pages` once, as for any Capture (add-task step 2): a segment that is still a name, a place or a word the user typed is a value; rename it to `:id` with `rename-segment.ts --task explore` (add-task step 2).
 
 ## 2. Candidate Tasks
 

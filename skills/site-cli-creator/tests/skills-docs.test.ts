@@ -36,7 +36,7 @@ describe("manifests", () => {
   test("version 0.37.0, both skills exist", () => {
     manifests.forEach((m) => {
       expect(m.name).toBe("site-cli-creator");
-      expect(m.version).toBe("0.46.1");
+      expect(m.version).toBe("0.47.0");
       expect(m.skills).toEqual(["./skills/site-cli-creator", "./skills/site-cli-creator-feedback"]);
       for (const s of m.skills) expect(existsSync(join(PLUGIN, s, "SKILL.md"))).toBe(true);
     });
@@ -101,7 +101,7 @@ describe("skills", () => {
 
   test("tool commands in the generator SKILL.md match the architecture", () => {
     const md = read(skills.generator);
-    for (const t of ["new.ts --dir", "add-skill.ts --dir", "capture.ts --skill-dir", "draft-contract.ts", "regen.ts --skill-dir", "upgrade.ts --dir"]) expect(md).toContain(t);
+    for (const t of ["new.ts --dir", "add-skill.ts --dir", "capture.ts --skill-dir", "draft-contract.ts", "regen.ts --skill-dir", "upgrade.ts --dir", "rename-segment.ts --skill-dir"]) expect(md).toContain(t);
   });
 
   test.each(["login", "none"] as const)("starter skill SKILL.md follows SPEC §8 (auth %s)", (auth) => {
