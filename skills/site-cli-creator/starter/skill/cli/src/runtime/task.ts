@@ -3,7 +3,7 @@
 import { withBrowserHeaders, defaultSources } from "./browser-headers";
 import type { Client, Deps } from "./call";
 import type { WriteChecker } from "./check";
-import type { CallEach, Command } from "./command";
+import type { CallEach, Command, PartialReason } from "./command";
 import type { Exec } from "./doctor";
 import { ContractError, DryRun, EXIT, Failure, errorEnvelope, note, type FailureDetails, type Surface } from "./envelope";
 import { bugFrame, bugKey, errorName, redactStack } from "./fingerprint";
@@ -127,17 +127,34 @@ export async function runTask(client: Client, command: Command, args: unknown, a
     // A refusal the command caught (a fallback) still ends it: the user does that step on the site. So does a write not
     // sent again (#194): the user checks on the site first. It ends with what refuseResend threw (its session failure, or
     // a bug renewing the sign-in there), marked writeNotResent below.
+    let usedEach = false;
+    let partial: PartialReason | undefined;
+    const callEach = (async (op, varsList) => {
+      usedEach = true;
+      const each = await client.callEach(op, varsList);
+      partial ??= each.stopped;
+      return each.items;
+    }) as CallEach;
     const result = await client.withRefusals(() => command.run(args as never, {
       call: client.call,
-      callEach: (async (op, varsList) => (await client.callEach(op, varsList)).items) as CallEach,
+      callEach,
       session: { get ids() { return client.peek()?.ids ?? {}; } },
       account: chosen,
       note: deps.note,
     }));
-    const value = result ?? null;
+    let value: unknown = result ?? null;
     // An undefined result the schema accepts is fine; otherwise what prints (null) is what is checked.
     const skip = result === undefined && command.output?.safeParse(undefined).success === true;
     if (!skip) checkOutput(site, command, value);
+    // After the check, which is of the command's own value (#293). Whether it stopped or not, so a command that cannot
+    // carry `partial` is found while it is written.
+    if (usedEach) {
+      if (value === null || typeof value !== "object" || Array.isArray(value)) {
+        throw new ContractError(`${command.name}: it uses callEach, so it returns an object: the CLI adds partial: { reason } to it when a sign-in wall or rate limit stops callEach part way`);
+      }
+      if (Object.hasOwn(value, "partial")) throw new ContractError(`${command.name}: partial is the runtime's key (callEach's partial result); name the command's own field otherwise`);
+      if (partial) value = { ...value, partial: { reason: partial } };
+    }
     return new Checked(value, command.output !== undefined && !skip);
   } catch (e) {
     throw afterWrite(client, e);

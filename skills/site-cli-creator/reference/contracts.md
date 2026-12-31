@@ -341,6 +341,7 @@ export default defineOperation({
 - Reads sent as requests only (REST, GraphQL, HTML): no write, no WebMCP Operation.
 - An item gone between the search and its detail call (sold, deleted) is skipped when the detail Operation declares how the site says so (`notFound`); without it, that answer is Drift and ends the command.
 - A 429 pauses every call once for its `Retry-After` (60 s at most); a 429 after that wait ends the run with exit 5 and `blocked: "rate-limit"`.
+- When a sign-in wall or that rate limit stops it after at least one item, it returns what it got, and the CLI adds `partial: { reason: "sign-in-wall" | "rate-limit" }` to the command's output (after the `output` check, so `output` need not name it) and says so on stderr. So a command that uses `callEach` returns an object, never a list, with no `partial` key of its own. Anything else (a bot block, Drift, a lost session, nothing gathered) fails the command as `call` would. A command never catches a failure to go on (it has no import for one): this is the only way to return less than all.
 
 ```ts
 // cli/src/commands/listing-search.ts

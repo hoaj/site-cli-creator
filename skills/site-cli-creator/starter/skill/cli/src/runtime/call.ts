@@ -33,7 +33,7 @@
 // the table holds as it is. A WebMCP Operation calls its page's tool instead (callTool, runtime/webmcp.ts): its page's
 // sign-in, 401/403, bot-wall, sign-in-wall, 5xx/429 and site.never answers are classified as a request's are.
 import { existsSync } from "node:fs";
-import { CALL_EACH_CONCURRENCY, CALL_EACH_MAX, type Call } from "./command";
+import { CALL_EACH_CONCURRENCY, CALL_EACH_MAX, type Call, type PartialReason } from "./command";
 import { ContractError, DryRun, Failure, NeverConflict, ProfileUnavailable, notResentNext, rateLimitFailure, signInStep, signInWallFailure, type Account, type DiffEntry, type Surface } from "./envelope";
 import { blockHost, blockSignal, retryAfterMs, RETRY_AFTER_CAP_MS, RATE_LIMIT } from "./bot-wall";
 import { PAGE_REQUEST_TIMEOUT_MS, type PageSeen } from "./chrome-context";
@@ -300,6 +300,12 @@ function requestUrl(input: Parameters<Fetch>[0], origin: string): string {
 /** A 429 handed back to callEach, which waits once for all its calls; thrown only where `send` is asked to. */
 class RateLimited {
   constructor(readonly waitMs: number | undefined) {}
+}
+
+/** The failures callEach may stop on with a partial result (#293): a sign-in wall or a rate limit, never another. */
+function partialReason(e: unknown): PartialReason | undefined {
+  const blocked = e instanceof Failure ? e.details.blocked : undefined;
+  return blocked === SIGN_IN_WALL || blocked === RATE_LIMIT ? (blocked as PartialReason) : undefined;
 }
 
 export class Client {
@@ -887,8 +893,9 @@ export class Client {
    * ctx.callEach (#296): one read Operation per item. Every item's variables are checked before anything is sent. The first
    * item goes alone, so a sign-in, renewal or bootstrap happens once; then at most CALL_EACH_CONCURRENCY at once. A 429
    * pauses all of them once. Items whose answer is `notFound` are left out; the rest keep the order of `varsList`.
+   * A sign-in wall or that rate limit after at least one item returns them with `stopped` (#293); any other failure throws.
    */
-  async callEach(op: Operation, varsList: unknown[]): Promise<{ items: { vars: unknown; result: unknown }[] }> {
+  async callEach(op: Operation, varsList: unknown[]): Promise<{ items: { vars: unknown; result: unknown }[]; stopped?: PartialReason }> {
     if (op.effect !== "read" || op.webmcp) throw new ContractError(`callEach(${op.name}): callEach takes a read Operation sent as a request (REST, GraphQL or HTML), not a write or a WebMCP tool`);
     const n = varsList.length;
     if (n > CALL_EACH_MAX) throw new ContractError(`callEach(${op.name}): ${n} items, more than CALL_EACH_MAX (${CALL_EACH_MAX}): pass at most the command's --limit, and give --limit .max(CALL_EACH_MAX)`);
@@ -906,6 +913,7 @@ export class Client {
     const one = async (i: number) => {
       for (;;) {
         await pause;
+        if (stopped) return; // failed meanwhile: a wall is sent no more requests
         const epoch = waits;
         try {
           const result = await this.perform(op, varsList[i], true);
@@ -930,7 +938,8 @@ export class Client {
       try {
         await one(i);
       } catch (error) {
-        stopped ??= { error };
+        // A failure that fails the command wins over an earlier one that would only make the result partial.
+        if (!stopped || (partialReason(stopped.error) && !partialReason(error))) stopped = { error };
       }
     };
     const worker = async () => {
@@ -941,8 +950,11 @@ export class Client {
 
     const items = [...got.keys()].sort((a, b) => a - b).map((i) => ({ vars: varsList[i], result: got.get(i) }));
     if (skipped) this.deps.note(`${op.name}: ${skipped} of ${n} items no longer exist (notFound) and are left out`);
-    if (stopped) throw stopped.error;
-    return { items };
+    if (!stopped) return { items };
+    const reason = partialReason(stopped.error);
+    if (!reason || items.length === 0) throw stopped.error;
+    this.deps.note(`${op.name}: ${(stopped.error as Failure).message} Stopped after ${items.length} of ${n} items: the result is partial (partial.reason "${reason}").`);
+    return { items, stopped: reason };
   }
 
   /** Ends a write that may have taken effect (unsafeToResend): it is never sent again, and the user checks on the site first. */

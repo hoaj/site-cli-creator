@@ -18,6 +18,8 @@ export const CALL_EACH_MAX = 50;
 export const CALL_EACH_CONCURRENCY = 3;
 
 export type Each<O extends Operation> = { vars: z.input<O["variables"]>; result: z.output<O["response"]> };
+/** Why callEach stopped part way with a partial result (#293). */
+export type PartialReason = "sign-in-wall" | "rate-limit";
 export type CallEach = <O extends Operation>(op: O, varsList: z.input<O["variables"]>[]) => Promise<Each<O>[]>;
 
 export type CommandCtx = {

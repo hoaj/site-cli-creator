@@ -2,12 +2,12 @@
 // Retry-After wait, partial results.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { z } from "zod";
-import { run } from "../src/main";
+import { mcpServer, run } from "../src/main";
 import type { Deps } from "../src/runtime/call";
 import { CALL_EACH_MAX, defineCommand } from "../src/runtime/command";
 import { defineOperation } from "../src/runtime/operation";
 import { saveSession } from "../src/runtime/session";
-import { errorOf, fakeFetch, getItem, json, loginSite, makeApp, makeDeps, makeSite, renameItem, tempHome, type Recorded } from "./helpers";
+import { callTool, errorOf, fakeFetch, getItem, html, json, listTools, loginSite, makeApp, makeDeps, makeSite, renameItem, tempHome, type Recorded } from "./helpers";
 
 let home: ReturnType<typeof tempHome>;
 beforeEach(() => (home = tempHome()));
@@ -149,5 +149,82 @@ describe("ctx.callEach (#296)", () => {
     expect(renews).toBe(1);
     expect(out.loginCalls).toEqual([]);
     expect(itemIds(out.output)).toEqual(ids(6).map((i) => i.id));
+  });
+});
+
+describe("partial results (#293)", () => {
+  const walled = () => makeSite({ signInWall: { paths: ["/login"] } });
+  const wall = () => new Response(null, { status: 302, headers: { location: "/login" } });
+  const after2 = (answer: () => Response) => (r: Recorded) => (indexOf(r) >= 2 ? answer() : found(r));
+
+  test("a sign-in wall after some items: output carries partial sign-in-wall, a note on stderr, exit 0", async () => {
+    const out = await details(ids(10), after2(wall), { site: walled() });
+    expect(out.code).toBe(0);
+    expect(itemIds(out.output)).toEqual(["I0", "I1"]);
+    expect(out.output.partial).toEqual({ reason: "sign-in-wall" });
+    expect(out.notes.join("\n")).toContain("the result is partial");
+    expect(out.calls.filter((c) => indexOf(c) >= 5)).toHaveLength(0);
+  });
+
+  test("a rate limit after the one wait: partial rate-limit", async () => {
+    const out = await details(ids(6), after2(() => json({}, 429, { "retry-after": "1" })));
+    expect(out.code).toBe(0);
+    expect(out.output.partial).toEqual({ reason: "rate-limit" });
+    expect(itemIds(out.output)).toEqual(["I0", "I1"]);
+    expect(out.slept).toEqual([1000]);
+  });
+
+  test("a wall at the first item fails as before", async () => {
+    const out = await details(ids(5), wall, { site: walled() });
+    expect(out.code).toBe(5);
+    expect(errorOf(out.output).blocked).toBe("sign-in-wall");
+    expect(out.output.partial).toBeUndefined();
+  });
+
+  test("a bot block, Drift or a lost session mid-way fails the command", async () => {
+    const challenge = "<!doctype html><title>Just a moment...</title><div id=cf-chl-widget>Checking your browser</div>";
+    const blocked = await details(ids(5), after2(() => html(challenge, 403, { "cf-mitigated": "challenge" })));
+    expect([blocked.code, errorOf(blocked.output).blocked]).toEqual([5, "cloudflare"]);
+    const drift = await details(ids(5), (r) => (indexOf(r) === 2 ? json({}, 404) : found(r)));
+    expect(drift.code).toBe(3);
+    saveSession(home.dir, { headers: { authorization: "Bearer old" }, ids: { customerId: "C-1" } });
+    const lost = await details(ids(5), after2(() => json({}, 401)), { site: loginSite() });
+    expect(lost.code).toBe(4);
+  });
+
+  test("a Drift from a request still in flight when the wall is met fails the command, never a partial result", async () => {
+    const out = await details(
+      ids(4),
+      async (r) => {
+        if (indexOf(r) !== 2) return indexOf(r) === 1 ? wall() : found(r);
+        await Bun.sleep(20);
+        return json({}, 404);
+      },
+      { site: walled() },
+    );
+    expect(out.code).toBe(3);
+  });
+
+  test("a command that uses callEach must return an object without its own partial", async () => {
+    for (const result of [(list: unknown) => list, () => ({ partial: 1 })]) {
+      const cmd = defineCommand({ name: "item details", summary: "x", args: z.object({}), uses: [getItem], run: async (_, { callEach }) => result(await callEach(getItem, ids(2))) });
+      const { fetch } = fakeFetch(found);
+      const { output, code } = await run(["item", "details"], makeApp(makeSite(), makeDeps(fetch, home.dir).deps, { operations: [getItem], commands: [cmd] }));
+      expect(code).toBe(1);
+      expect(errorOf(output).message).toContain("callEach");
+    }
+  });
+
+  test("MCP: outputSchema lists an optional partial; a partial result is structured content that matches", async () => {
+    const { fetch } = fakeFetch(after2(wall));
+    const app = makeApp(walled(), makeDeps(fetch, home.dir).deps, { operations: [getItem], commands: [eachCommand(getItem, ids(5))] });
+    const server = mcpServer(app);
+    const schema = (await listTools(server)).find((t) => t.name === "item_details").outputSchema;
+    expect(schema.properties.partial.properties.reason.enum).toEqual(["sign-in-wall", "rate-limit"]);
+    expect(schema.required).not.toContain("partial");
+    expect(JSON.stringify(schema)).not.toContain("additionalProperties");
+    const result = await callTool(server, "item_details");
+    expect(result.structuredContent.partial).toEqual({ reason: "sign-in-wall" });
+    expect(result.isError).toBeUndefined();
   });
 });
