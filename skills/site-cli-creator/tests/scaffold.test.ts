@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { copyExpected } from "../fixtures/expected/copy";
 import { generatorVersion, SKILL_ROOT } from "../tools/lib/paths";
+import { PLUGIN_LOCK } from "../tools/lib/plugin-files";
 import { unmetRequirements, versionAtLeast, type Gh, type Probe } from "../tools/lib/requirements";
 import { applyAuth, applyLayout, copyTemplate, findTokens } from "../tools/lib/template";
 import { cleanEnv, runTool, toolPath, type ToolResult } from "./tool";
@@ -478,6 +479,14 @@ describe.skipIf(!realStarterReady)("against the real Starter code", () => {
     expect(deploy).toMatch(/^---\n[\s\S]*?\n---\n<!-- version: 0\.1\.0 -->\n/);
   });
 
+  test("the plugin's .gitignore keeps add-skill's lock out of a commit (#309)", () => {
+    const dir = join(work, "lock-ignored");
+    expect(run(NEW, newArgs(dir, ["--no-labels"]), { STARTER_DIR: REAL_STARTER }).code).toBe(0);
+    Bun.spawnSync(["git", "init", "-q"], { cwd: dir });
+    writeFileSync(join(dir, PLUGIN_LOCK), "");
+    expect(Bun.spawnSync(["git", "check-ignore", "-q", PLUGIN_LOCK], { cwd: dir }).exitCode).toBe(0);
+  });
+
   test("add-skill wires a login skill's session into the daily drift check, and says when it cannot (#184)", () => {
     const dir = join(work, "wired");
     const env = { STARTER_DIR: REAL_STARTER };
@@ -575,6 +584,25 @@ describe.skipIf(!realStarterReady)("against the real Starter code", () => {
     expect(findTokens(dir)).toEqual([]);
   }, 30_000);
 
+  test("add-skill records the site in site.ts and its output: --site, else the origin (#308)", () => {
+    const dir = join(work, "site-record");
+    const env = { STARTER_DIR: REAL_STARTER };
+    expect(run(NEW, newArgs(dir, ["--no-labels"]), env).code).toBe(0);
+    const add = (skill: string, args: string[]) => run(ADD_SKILL, ["--dir", dir, "--skill", skill, "--daily-check", "off", ...args], env);
+    const site = (skill: string) => readFileSync(join(dir, "skills", skill, "cli/src/site.ts"), "utf8");
+
+    const api = add("api", ["--origin", "https://api.shop.example", "--site", "https://www.shop.example/some/page", "--auth", "none"]);
+    expect(api.code, JSON.stringify(api.out)).toBe(0);
+    expect(api.out).toMatchObject({ origin: "https://api.shop.example", site: "https://www.shop.example" });
+    expect(site("api")).toContain('origin: "https://api.shop.example",');
+    expect(site("api")).toContain('site: "https://www.shop.example",');
+
+    const plain = add("plain", ["--origin", "https://www.shop.example", "--auth", "login"]);
+    expect(plain.code, JSON.stringify(plain.out)).toBe(0);
+    expect(plain.out.site).toBe("https://www.shop.example");
+    expect(site("plain")).toContain('site: "https://www.shop.example",');
+  }, 30_000);
+
   test("--from moves a CLI skill built in another plugin: its site code, site.ts set for this plugin, its description, and warnings for what still names the old one (#282)", () => {
     const env = { STARTER_DIR: REAL_STARTER };
     const old = join(work, "move-from");
@@ -624,11 +652,12 @@ describe.skipIf(!realStarterReady)("against the real Starter code", () => {
     const r = move(["--skill", "shop", "--from", src, "--daily-check", "off"]);
     expect(r.code, JSON.stringify(r.out)).toBe(0);
     expect(r.out).toMatchObject({ plugin: "shop", skill: "shop", origin: "https://api.shop.example", auth: "login", dailyCheck: false, from: src });
+    expect(r.out.site).toBe("https://www.shop.example");
     const moved = join(to, "skills/shop");
     for (const [rel, text] of Object.entries(siteFiles)) expect(readFileSync(join(moved, rel), "utf8"), rel).toBe(text);
     expect(existsSync(join(moved, "cli/tests/ids.test.ts"))).toBe(false);
     const site = readFileSync(join(moved, "cli/src/site.ts"), "utf8");
-    for (const s of ['plugin: "shop"', 'skill: "shop"', 'repo: "acme/shop-plugin"', 'version: "0.1.0"', `generatedWith: "${generatorVersion()}"`, originLine, "dailyCheck: false,", userAgent]) {
+    for (const s of ['plugin: "shop"', 'skill: "shop"', 'repo: "acme/shop-plugin"', 'version: "0.1.0"', `generatedWith: "${generatorVersion()}"`, originLine, 'site: "https://www.shop.example",', "dailyCheck: false,", userAgent]) {
       expect(site).toContain(s);
     }
     const md = readFileSync(join(moved, "SKILL.md"), "utf8");
@@ -720,6 +749,73 @@ describe.skipIf(!realStarterReady)("against the real Starter code", () => {
     expect(lost[0]).toContain("## Store names");
     for (const kept of ["## Commands", "## When it fails", "a comment"]) expect(lost[0]).not.toContain(kept);
     expect(warnings.some((w) => w.includes("never:start"))).toBe(false);
+  }, 60_000);
+
+  test("--from writes a site line below origin for a skill made before site.ts had one, from the site its SKILL.md names (#308)", () => {
+    const { src, move } = movable("move-site");
+    const sitePath = join(src, "cli/src/site.ts");
+    writeFileSync(sitePath, readFileSync(sitePath, "utf8").replace(/^ *site: .*\n/m, ""));
+    const mdPath = join(src, "SKILL.md");
+    const before = readFileSync(mdPath, "utf8");
+    const after = before.replace("is a CLI for https://www.shop.example;", "is a CLI for https://shop.example;");
+    expect(after).not.toBe(before);
+    writeFileSync(mdPath, after);
+    move();
+    const moved = join(work, "move-site-to", "skills/shop");
+    expect(readFileSync(join(moved, "cli/src/site.ts"), "utf8")).toContain('origin: "https://www.shop.example",\n  site: "https://shop.example",');
+    expect(readFileSync(join(moved, "SKILL.md"), "utf8")).toContain("is a CLI for https://shop.example;");
+  }, 60_000);
+
+  test("--from does not read a nested site key in the site code as the site (#308)", () => {
+    const { src, move } = movable("move-nested");
+    const sitePath = join(src, "cli/src/site.ts");
+    const source = readFileSync(sitePath, "utf8").replace(/^ *site: .*\n/m, "");
+    const nested = source.replace(/^ *needsChrome: .*\n/m, (line) => `${line}  labels: {\n    site: "main",\n  },\n`);
+    expect(nested).not.toBe(source);
+    writeFileSync(sitePath, nested);
+    move();
+    const moved = join(work, "move-nested-to", "skills/shop");
+    const written = readFileSync(join(moved, "cli/src/site.ts"), "utf8");
+    expect(written).toContain('origin: "https://www.shop.example",\n  site: "https://www.shop.example",');
+    expect(written).toContain('    site: "main",');
+    expect(readFileSync(join(moved, "SKILL.md"), "utf8")).toContain("is a CLI for https://www.shop.example;");
+  }, 60_000);
+
+  test("--from names what still lists the skill in the old plugin, writing nothing there (#310)", () => {
+    const { src, move } = movable("move-old");
+    const old = dirname(dirname(src));
+    const rels = [".claude-plugin/plugin.json", ".cursor-plugin/plugin.json", ".codex-plugin/plugin.json", ".github/plugin/plugin.json", "generated.json", ".github/workflows/drift-check.yml"];
+    const texts = () => rels.map((rel) => readFileSync(join(old, rel), "utf8"));
+    const before = texts();
+    const found = move().filter((w) => w.startsWith("the skill is still in the old plugin"));
+    expect(found.length).toBe(1);
+    for (const part of [
+      "delete skills/shop/",
+      "rm -rf skills/shop",
+      'remove "./skills/shop" from .claude-plugin/plugin.json, .cursor-plugin/plugin.json, .github/plugin/plugin.json',
+      "remove skills.shop from generated.json",
+      "ACCOUNT_OLDSHOP_SHOP and SESSION_OLDSHOP_SHOP",
+      "gh secret delete <name> --repo acme/oldshop-plugin",
+      "acme/shop-plugin",
+      "bun run bump major",
+    ]) {
+      expect(found[0]).toContain(part);
+    }
+    expect(found[0]).not.toContain(".codex-plugin");
+    expect(texts()).toEqual(before);
+    expect(existsSync(src)).toBe(true);
+  }, 60_000);
+
+  test("--from reads the old plugin's names as whole names, not inside this plugin's (#282)", () => {
+    const { src, move } = movable("move-names");
+    const manifest = join(dirname(dirname(src)), ".claude-plugin/plugin.json");
+    // The old repo's name starts this plugin's (acme/shop-plugin), and this plugin's Feedback skill ends another name.
+    writeFileSync(manifest, JSON.stringify({ ...readJson(manifest), repository: "https://github.com/acme/shop" }));
+    write(join(src, "cli/src/lib/names.ts"), "// https://github.com/acme/shop-plugin and myoldshop-feedback\n");
+    write(join(src, "cli/src/lib/old.ts"), "// https://github.com/acme/shop.git\n");
+    const named = move().filter((w) => w.includes("still names the old plugin"));
+    expect(named.length, named.join("\n")).toBe(1);
+    expect(named[0]).toContain("cli/src/lib/old.ts");
   }, 60_000);
 
   test("the generated skill's runtime tests pass once the placeholders are filled", () => {
@@ -864,6 +960,10 @@ describe.skipIf(!realStarterReady)("new.ts --into a shared marketplace repo", ()
       expect(existsSync(join(root, f)), f).toBe(false);
     }
     expect(findTokens(root)).toEqual([]);
+  });
+
+  test("the plugin's .gitignore lists add-skill's lock, which sits in the plugin's folder (#309)", () => {
+    expect(readFileSync(join(root, "plugins/shop/.gitignore"), "utf8").split("\n")).toContain(PLUGIN_LOCK);
   });
 
   test("adds one entry to each root marketplace file, keeping its formatting and the other plugins", () => {

@@ -13,7 +13,7 @@ import { neverList } from "./never";
 import { outputJsonSchema } from "./output";
 import type { Session } from "./session";
 import type { SessionCheck } from "./setup";
-import type { Site } from "./site";
+import { siteUrl, type Site } from "./site";
 import { afterWrite, assertOutputSchemas, Checked, defaultDeps, failed, ok, runTask, signedIn, type App } from "./task";
 
 const CHECK_SUMMARY = "Call every read Operation live and validate it against its Contract, to tell whether the site changed";
@@ -193,14 +193,14 @@ function signInTool(site: Site, deps: Deps, waitMs: number) {
   let open: Promise<unknown> | null = null;
   const assertClosed = () => {
     if (!open) return;
-    throw new Failure("session", `A sign-in to ${site.origin} is still open in a Chrome window.`, {
+    throw new Failure("session", `A sign-in to ${siteUrl(site)} is still open in a Chrome window.`, {
       next: "Ask the user to finish signing in in the Chrome window, then call this tool again.",
     });
   };
   const start = () => {
     const client = new Client(site, deps);
     return client.signIn(false).then((session) => {
-      if (!session) throw new Failure("session", `Sign-in to ${site.origin} did not complete in the Chrome window.`, { next: "Ask the user whether they want to try again; if so, call login again and have them finish signing in in the Chrome window." });
+      if (!session) throw new Failure("session", `Sign-in to ${siteUrl(site)} did not complete in the Chrome window.`, { next: "Ask the user whether they want to try again; if so, call login again and have them finish signing in in the Chrome window." });
       return signedIn(client, session);
     }, (e) => {
       // The login tool's own failure (no Chrome, a profile in use): pointing back at login would loop. A postLogin write
@@ -225,7 +225,7 @@ function signInTool(site: Site, deps: Deps, waitMs: number) {
 function instructions(site: Site, remote: boolean): string {
   const never = neverList(site);
   return [
-    `These tools run Tasks on ${site.origin}${site.auth === "login" ? " as the signed-in user" : ""}; every result is JSON.`,
+    `These tools run Tasks on ${siteUrl(site)}${site.auth === "login" ? " as the signed-in user" : ""}; every result is JSON.`,
     `A tool with a confirm argument writes: call it without confirm first, show the user the dry run it returns, and call it again with confirm: true only after the user's explicit yes.`,
     `A failed call returns {"error": {kind, message, next}}: do what next says. On kind drift, stop and do not work around it.`,
     `A result with partial: {reason} is incomplete: the site's sign-in wall or rate limit stopped the tool part way; tell the user so and why, and do not call it again at once.`,

@@ -48,7 +48,7 @@ import { notFoundProblem, type Operation } from "./operation";
 import { rejectedFields } from "./rejected-fields";
 import { schemaDiff, type ToolAnswer, type ToolFound, type ToolSignedOut, type WebMcpTransport } from "./webmcp";
 import { bootstrapStamp, loadSession, saveSession, stateDir, withRenewLock, type Session } from "./session";
-import { decodeJwt, effectiveOrigin, isRedirectHost, isSignInWall, nonInteractive, SIGN_IN_WALL, signedOutSelector, signedOutUrl, signInWallSelector, type BootstrapCtx, type Env, type Fetch, type NeverRule, type PageRequest, type RefreshConfig, type Site, type SiteCtx } from "./site";
+import { decodeJwt, effectiveOrigin, isRedirectHost, isSignInWall, nonInteractive, SIGN_IN_WALL, signedOutSelector, signedOutUrl, signInWallSelector, siteUrl, type BootstrapCtx, type Env, type Fetch, type NeverRule, type PageRequest, type RefreshConfig, type Site, type SiteCtx } from "./site";
 
 // Where these lived before 0.27.0: a plugin's own code or tests may import them from here.
 export { blockHost, blockSignal } from "./bot-wall";
@@ -395,7 +395,7 @@ export class Client {
     if (cached) this.deps.note("bootstrap or the plugin version changed since session.json was saved: rerunning bootstrap");
     if (this.site.auth === "login" && this.surface === "mcp") {
       // Never signed in: nothing for a headless refresh to find, so don't spend Chrome launches on it.
-      throw new Failure("session", `There is no sign-in to ${this.site.origin} yet.`);
+      throw new Failure("session", `There is no sign-in to ${siteUrl(this.site)} yet.`);
     }
     if (this.site.auth === "login") return this.signInOrFail();
     if (this.site.bootstrap && this.reauth === true) return this.bootstrap();
@@ -585,7 +585,7 @@ export class Client {
   /** One renew call (under the lock when the session is saved): see renew(). */
   private async trade(refresh: RefreshConfig, current: Session): Promise<boolean> {
     if (refresh.from !== undefined && Object.keys(current.refresh ?? {}).length === 0) return false; // nothing kept to trade
-    this.deps.note(`renewing the sign-in to ${this.site.origin} with its refresh token`);
+    this.deps.note(`renewing the sign-in to ${siteUrl(this.site)} with its refresh token`);
     let renewed: Awaited<ReturnType<typeof refresh.renew>>;
     const adopt = ({ headers, refresh: rotated }: NonNullable<typeof renewed>) => this.adopt({ ...current, headers, ...(rotated && { refresh: rotated }), savedAt: new Date().toISOString() });
     // A refusal is remembered even when renew catches it: nothing left, so the record stays.
@@ -744,13 +744,13 @@ export class Client {
       throw new Failure(
         "session",
         this.surface === "mcp"
-          ? `The saved sign-in to ${this.site.origin} has expired, and a tool call does not open Chrome to sign in.`
-          : `The saved sign-in to ${this.site.origin} has expired and SITE_CLI_NONINTERACTIVE=1 is set, so Chrome was not opened.`,
+          ? `The saved sign-in to ${siteUrl(this.site)} has expired, and a tool call does not open Chrome to sign in.`
+          : `The saved sign-in to ${siteUrl(this.site)} has expired and SITE_CLI_NONINTERACTIVE=1 is set, so Chrome was not opened.`,
       );
     }
     this.deps.note("opening Chrome: sign in there to continue");
     const s = await this.signIn(false, { keepRefresh: true });
-    if (!s) throw new Failure("session", `Sign-in to ${this.site.origin} did not complete.`);
+    if (!s) throw new Failure("session", `Sign-in to ${siteUrl(this.site)} did not complete.`);
     return s;
   }
 

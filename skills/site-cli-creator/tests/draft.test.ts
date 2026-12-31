@@ -303,7 +303,7 @@ describe("draftOperation", () => {
   test("a GraphQL variable whose type is no built-in scalar gets a comment pointing to where its values come from (#278)", async () => {
     const [search] = capture([{ req: { url: `${ORIGIN}/graphql`, method: "POST", postData: json({ operationName: "search", query: "query search($sort: SearchSorting, $filters: SearchFiltersInput!, $first: Int, $ids: [ID!]) {\n  search(sort: $sort, filters: $filters, first: $first, ids: $ids) { total }\n}", variables: { sort: "NEWEST", filters: { area: "x" }, first: 1, ids: ["1"] } }) }, body: { data: { search: { total: 1 } } } }]) as [OperationShape];
     const { source } = draftOperation(search);
-    expect(source).toContain("  // $sort: SearchSorting, $filters: SearchFiltersInput: no built-in scalar, so an enum, an input type or a custom scalar. The Capture\n  // kept only the type of what the page sent: take the values or fields a flag needs from the frontend's\n  // JavaScript (reference/contracts.md, GraphQL enums and input types).\n  variables:");
+    expect(source).toContain("  // $sort: SearchSorting, $filters: SearchFiltersInput!: no built-in scalar, so an enum, an input type or a custom scalar. The Capture\n  // kept only the type of what the page sent: take the values or fields a flag needs from the frontend's\n  // JavaScript (reference/contracts.md, GraphQL enums and input types).\n  variables:");
     expect(draftOperation(graphqlOp).source).not.toContain("GraphQL enums and input types");
     expect(readFileSync(join(SKILL_ROOT, "reference", "contracts.md"), "utf8")).toContain("\n### GraphQL enums and input types\n");
     expect((await importDraft("search.ts", source)).variables.safeParse({ sort: "A", filters: { area: "x" }, first: 1, ids: ["1"] }).success).toBe(true);
@@ -316,6 +316,34 @@ describe("draftOperation", () => {
     const [gql] = capture([{ req: { url: `${ORIGIN}/graphql`, method: "POST", postData: json({ operationName: "getFilters", query: "query getFilters { filters { name filterOptions { name filterOptions { name } } } }" }) }, body: { data: tree } }]) as [OperationShape];
     expect(draftOperation(gql).source).not.toContain("z.lazy");
     expect(draftOperation(restOp).source).not.toContain("z.lazy");
+  });
+
+  test("a list-of-enum variable keeps its brackets in the draft's comment, and contracts.md types it z.array(z.string()) (#316)", () => {
+    const [search] = capture([{ req: { url: `${ORIGIN}/graphql`, method: "POST", postData: json({ operationName: "search", query: "query search($kinds: [ListingKind!]!, $tags: [[Tag]], $min: Price, $first: Int) {\n  search(kinds: $kinds, tags: $tags, min: $min, first: $first) { total }\n}", variables: { kinds: ["A"], tags: [["b"]], min: 1, first: 1 } }) }, body: { data: { search: { total: 1 } } } }]) as [OperationShape];
+    expect(draftOperation(search).source).toContain("  // $kinds: [ListingKind!]!, $tags: [[Tag]], $min: Price: no built-in scalar, so an enum, an input type or a custom scalar. The Capture\n");
+    const enums = readFileSync(join(SKILL_ROOT, "reference", "contracts.md"), "utf8").split("### GraphQL enums and input types")[1]!.split("### An Operation the frontend never sends")[0]!;
+    expect(enums).toContain("`z.array(z.string())`");
+    expect(enums).toContain("`z.number()`");
+  });
+
+  test("a tree whose field names alternate by level drafts the z.lazy comment too, and a list under a plain object does not (#316)", () => {
+    const [categories] = capture([{ req: { url: `${ORIGIN}/api/categories` }, body: { categories: [{ name: "a", groups: [{ name: "b", categories: [{ name: "c" }] }] }] } }]) as [OperationShape];
+    expect(draftOperation(categories).source).toContain("  // categories: a list whose objects hold the same field again, a tree of unknown depth. Write it as one\n");
+    const [products] = capture([{ req: { url: `${ORIGIN}/api/products` }, body: { items: [{ product: { variants: { items: [{ sku: "x" }] } } }] } }]) as [OperationShape];
+    expect(draftOperation(products).source).not.toContain("z.lazy");
+    const cutting = readFileSync(join(SKILL_ROOT, "reference", "contracts.md"), "utf8").split("### Cutting `response` down")[1]!.split("### Persisted queries")[0]!;
+    expect(cutting).toContain("alternate by level");
+    expect(cutting).toContain("the Capture saw one level of");
+  });
+
+  test("a field named like an outer list deeper down, but no list of objects there, drafts no z.lazy comment (#316, review)", () => {
+    const [counts] = capture([{ req: { url: `${ORIGIN}/api/items` }, body: { items: [{ variants: [{ sku: "x", items: 3 }] }] } }]) as [OperationShape];
+    expect(draftOperation(counts).source).not.toContain("z.lazy");
+    const [nested] = capture([{ req: { url: `${ORIGIN}/api/items` }, body: { items: [{ variants: [{ sku: "x", items: { total: 1 } }] }] } }]) as [OperationShape];
+    expect(draftOperation(nested).source).not.toContain("z.lazy");
+    // The direct child keeps #288's rule: the same name one level down is a tree even when the Capture saw it only empty.
+    const [leaves] = capture([{ req: { url: `${ORIGIN}/api/filters` }, body: { filters: [{ name: "a", filterOptions: [{ name: "b", filterOptions: [] }] }] } }]) as [OperationShape];
+    expect(draftOperation(leaves).source).toContain("  // filterOptions: a list whose objects hold the same field again");
   });
 
   // A server-rendered page (#102): no </li>, inline JSON, a link and a date per item, a data id.

@@ -51,6 +51,7 @@ Every mode that adds or changes a Task runs this loop. Steps are in [reference/a
      uses:    getCustomer → listFtpdProducts   (dropped: 4, with reasons)
      effect:  read
    ```
+   With nobody to accept them (an unattended run), the cards come from a spec in the run's instructions and go in the PR, which stays unmerged until the maintainer accepts them: [reference/add-task.md](reference/add-task.md#4-card).
 5. **Generate.** One Contract per Operation, one command file, then `regen.ts`, then `check --writes`.
 
 ## Rules
@@ -62,6 +63,7 @@ Every mode that adds or changes a Task runs this loop. Steps are in [reference/a
 - GraphQL Operations carry a trimmed query: only the fields the Contract reads, under the frontend's `operationName`.
 - A CLI that runs from hosted addresses, or on a site that blocks the user's, may send through the user's own proxy (`SITE_CLI_PROXY`, off unless set): asked once in [reference/add-skill.md](reference/add-skill.md#1-ask).
 - Personal data is never stored or logged: `postLogin` returns chain-root ids only, and nothing writes values into captures, issues, PR text or commit messages. Shapes and type names only.
+- On a public site, other people's data is personal data too: the card flags each output field shaped like a private person's address, phone, email or name, for a keep, coarsen or drop choice ([reference/contracts.md](reference/contracts.md#cutting-response-down)).
 - Command names are `<noun> <verb>` in English (`subscription show`, `bill list`), one per Task; the file is `commands/<noun>-<verb>.ts`.
 - `registry.ts` and the `## Commands` table are written only by `regen.ts`. Edit everything else in the plugin freely: it owns its files.
 - Only the release build compiles. Run the CLI from source while developing: `cd <skill>/cli && bun src/main.ts <command>`. Set `SITE_CLI_NONINTERACTIVE=1` on those runs: an expired login then exits 4 at once instead of opening Chrome and waiting up to 10 minutes (run `login`, then rerun a read; a write that got the sign-in page may have taken effect: check on the site first, see [contracts.md](reference/contracts.md#sitets)). Those runs keep their state in `~/.site-cli-creator/clis/<plugin>/` (or `.../<plugin>-<skill>/`), the same dir the installed skill uses; for a throwaway or test build, make one temp dir (`mktemp -d`) and start every run with `SITE_CLI_HOME=<that dir>` (an `export` is lost where each command gets a fresh shell).
@@ -120,7 +122,7 @@ Every mode that opens a PR bumps in that PR with `bun run bump`: `fix` patch, `a
 ## Pull requests
 
 - Branch `<mode>/<short-slug>`; title `<mode>: <what changed>`; body lists Tasks, Operations and Contracts touched, the `check` result, and `Fixes #<n>` for every issue it resolves (the release labels those issues `fixed-in:vX.Y.Z`, `fixed-in:<plugin>-vX.Y.Z` in a shared repo).
-- In Claude Code, review and merge every PR you open yourself; any other agent merges only a Drift `fix` without `unverified`. Wait for green, fix what your review finds, merge. When the pipeline fails, fix it and review again before merging. Steps and the three cases that stop for the maintainer's answer: [reference/merge.md](reference/merge.md).
+- In Claude Code, review and merge every PR you open yourself; any other agent merges only a Drift `fix` without `unverified`. A PR whose cards came from a spec, with no person to accept them, stays unmerged until the maintainer accepts them there. Wait for green, fix what your review finds, merge. When the pipeline fails, fix it and review again before merging. Steps and the three cases that stop for the maintainer's answer: [reference/merge.md](reference/merge.md).
 ## Maintainer handover
 
 The maintainer is whoever ran `new`, named in `generated.json` (`maintainer`) and the plugin's `README.md`. A handover is an ordinary PR with a patch bump in which a person with admin rights on the repo and their own site account updates both. After it merges, reopen the `needs-account` issues their account can perform and run `add-task` for them.
