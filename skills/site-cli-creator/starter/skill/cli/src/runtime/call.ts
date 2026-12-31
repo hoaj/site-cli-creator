@@ -326,6 +326,8 @@ export class Client {
   /** True once this run signed in or bootstrapped, and from the start with reauth false: a further 401/403 is Drift. */
   fresh = false;
   private reauthing?: Promise<boolean>;
+  /** Bumped when the Session's headers are replaced (a renewal, a sign-in, a bootstrap); dropRefresh, onDisk and listAccounts keep the headers and leave it. */
+  private sessionGeneration = 0;
   /** The blocks this Client's hooks met (a bot wall, a 429): a renew that caught one and returned null keeps its token (#314). */
   private readonly hookBlocks: { count: number; last?: Failure } = { count: 0 };
   /** check sets it: its ids come from `needs` and name items that exist, so a notFound answer is Drift (#273). */
@@ -532,6 +534,7 @@ export class Client {
     const keepOld = !!options?.keepRefresh && !signedIn.exchanged && !!previous && sameLogin(previous, ids) && previous.fromProfile === options?.fromProfile;
     const refresh = signedIn.refresh ?? (keepOld ? previous!.refresh : undefined);
     this.session = saveSession(this.dir, { headers, ids, ...(refresh && { refresh }), ...(options?.fromProfile && { fromProfile: options.fromProfile }) });
+    this.sessionGeneration++;
     this.persisted = true;
     this.fresh = true;
     this.signedInHere = true;
@@ -692,6 +695,7 @@ export class Client {
    */
   private async adopt(next: Session, fromDisk = false): Promise<true> {
     this.session = this.persisted && !fromDisk ? saveSession(this.dir, next) : next;
+    this.sessionGeneration++;
     this.renewed = true;
     await this.deps.release?.();
     return true;
@@ -756,6 +760,7 @@ export class Client {
     const ctx = (): BootstrapCtx => ({ ...this.siteCtx(empty, false), pageRequest: (url, match) => this.pageRequest(url, match) });
     const r = await this.withRefusals(() => this.site.bootstrap!(ctx()), true);
     this.session = saveSession(this.dir, { headers: r.headers ?? {}, ids: r.ids ?? {}, bootstrapStamp: bootstrapStamp(this.site) });
+    this.sessionGeneration++;
     this.persisted = true;
     this.fresh = true;
     this.endIfNotResent(mark);
@@ -852,9 +857,16 @@ export class Client {
     return new Failure("network", `${name}: the site refused the request as automated traffic${how} (bot protection: ${blocked}).`, { blocked });
   }
 
-  /** Concurrent auth failures (callEach) share one renewal or sign-in. */
+  /**
+   * Concurrent auth failures (callEach) share one renewal or sign-in. One that failed (false, or thrown) stays the answer for
+   * the rest of the run, so no sign-in is tried twice; one that succeeded is forgotten, for a refusal of the new Session.
+   */
   private reauthenticate(): Promise<boolean> {
-    return (this.reauthing ??= this.reauthenticateOnce().finally(() => (this.reauthing = undefined)));
+    if (this.reauthing) return this.reauthing;
+    const once = this.reauthenticateOnce();
+    this.reauthing = once;
+    once.then((ok) => { if (ok && this.reauthing === once) this.reauthing = undefined; }, () => {});
+    return once;
   }
 
   /**
@@ -901,19 +913,20 @@ export class Client {
     await this.ensureSession();
     await this.probeSession();
     if (op.webmcp) return this.callTool(op, data);
-    let sentWith: Session | null = null;
+    let sentGen = 0;
     const attempt = async (): Promise<Answer> => {
-      sentWith = this.session;
+      sentGen = this.sessionGeneration;
       const answer = await this.send(op, data, built?.req, pause);
       const why = unsafeToResend(op, answer);
       // Whichever answer it is: the first, or the resend's after a renew.
       return why ? this.refuseResend(op, answer, why) : answer;
     };
+    // Sent again at once when a renewal, sign-in or bootstrap replaced the Session since it was sent (callEach), else after reauthenticating.
+    const anew = async (): Promise<boolean> => sentGen !== this.sessionGeneration || (await this.reauthenticate());
     let res = await attempt();
     // Renew, then sign in (or rerun bootstrap): each at most once a run, so this ends. A bot wall
     // is no sign-out: no sign-in gets past it, so none is spent on it.
-    // A refusal of a session that another call has replaced since (callEach) is only sent again with the new one.
-    while (res.end?.kind !== "blocked" && this.isAuthFailure(op, res) && (sentWith !== this.session || (await this.reauthenticate()))) res = await attempt();
+    while (res.end?.kind !== "blocked" && this.isAuthFailure(op, res) && (await anew())) res = await attempt();
     if (res.end?.kind === "blocked") throw this.blockedFailure(op, res.end.by);
     if (this.isAuthFailure(op, res)) throw this.authFailure(op, res);
     // The site took the Session (after any renewal or sign-in), whatever classify makes of the answer. Not a hook's

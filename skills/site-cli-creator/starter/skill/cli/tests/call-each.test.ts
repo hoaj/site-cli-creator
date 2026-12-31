@@ -195,6 +195,25 @@ describe("ctx.callEach (#296)", () => {
     expect(duringPause).toEqual([]);
     expect(itemIds(out.output)).toEqual(ids(6).map((i) => i.id));
   });
+
+  test("a 401 that arrives after a failed shared renewal is not sent again with the same headers, and no second sign-in is tried (review)", async () => {
+    let renews = 0;
+    const site = loginSite({ login: { ...loginSite().login!, refresh: { renew: async () => (renews++, null) } } });
+    saveSession(home.dir, { headers: { authorization: "Bearer old" }, ids: { customerId: "C-1" }, refresh: { token: "r1" } });
+    const out = await details(
+      ids(4),
+      async (r) => {
+        if (indexOf(r) === 0) return found(r);
+        await Bun.sleep(idOf(r) === "I3" ? 80 : 5); // I3's 401 arrives after the renewal and the sign-in have failed
+        return json({}, 401);
+      },
+      { site },
+    );
+    expect(out.code).toBe(4);
+    expect(renews).toBe(1);
+    expect(out.loginCalls).toEqual([true, false]);
+    expect(out.calls.filter((c) => idOf(c) === "I3")).toHaveLength(1);
+  });
 });
 
 describe("partial results (#293)", () => {
