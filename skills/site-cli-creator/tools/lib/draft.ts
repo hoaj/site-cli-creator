@@ -81,12 +81,27 @@ function successBody(op: OperationShape): BodyShape | undefined {
   return body;
 }
 
-/** What a 2xx answer looks like, for telling one call at several depths from another page (#312): the body kind, plus the top-level JSON keys or the drafted HTML list item. */
+/** The sorted keys of an object, or of an array's object items; none for any other shape. */
+function keysOf(shape: Shape): string[] | undefined {
+  const object = shape.type === "array" ? shape.items : shape;
+  return object?.type === "object" ? Object.keys(object.fields).sort() : undefined;
+}
+
+/**
+ * What a 2xx answer looks like, for telling one call at several depths from another page (#312): the body kind, plus
+ * a JSON object's keys and those one level down, a JSON array's item keys, or the drafted HTML list item. Undefined,
+ * so never folded, without a 2xx body or for HTML without a repeated list.
+ */
 export function answerSignature(op: OperationShape): string | undefined {
   const body = successBody(op);
-  if (body?.kind === "json") return `json:${body.shape.type === "object" ? Object.keys(body.shape.fields).sort().join(",") : body.shape.type}`;
-  if (body?.kind === "html") return `html:${draftedListItem(body.outline ?? []) ?? ""}`;
-  return body?.kind;
+  if (body?.kind === "html") {
+    const item = draftedListItem(body.outline ?? []);
+    return item && `html:${item}`;
+  }
+  if (body?.kind !== "json") return body?.kind;
+  const { shape } = body;
+  const fields = shape.type === "object" ? (keysOf(shape) ?? []).map((k) => [k, keysOf(shape.fields[k]!)]) : keysOf(shape);
+  return `json:${shape.type}:${JSON.stringify(fields)}`;
 }
 
 /** HTML strings inside the successful JSON answers, by path. */

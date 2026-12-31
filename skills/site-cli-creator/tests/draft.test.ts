@@ -978,6 +978,38 @@ describe("draft-contract.ts", () => {
     expect(r.out.source).toContain("Also seen at other depths, with a different answer, so not folded in: GET /shop/:id/:id/:id/");
   }, 30_000);
 
+  /** Plants the same path at two depths with their own answers, drafts the first and expects the second only named. */
+  const expectNotFolded = (name: string, contentType: string, one: unknown, two: unknown) => {
+    const dir = join(work, name, "captures", "apart");
+    mkdirSync(dir, { recursive: true });
+    const [first] = [["/x/1001", one], ["/x/1001/2002", two]].map(([path, body], i) => {
+      const r = new CaptureRecorder({ origin: ORIGIN });
+      const plan = r.plan({ method: "GET", url: `${ORIGIN}${path}`, headers: {}, postData: null, resourceType: contentType === "text/html" ? "document" : "fetch" })!;
+      r.record(plan, { response: { status: 200, headers: { "content-type": contentType }, body: Buffer.from(typeof body === "string" ? body : JSON.stringify(body)) } });
+      const file = join(dir, `${i}.shape.json`);
+      writeFileSync(file, JSON.stringify(r.operations()[0]));
+      return file;
+    });
+    const r = run(first!);
+    expect(r.code).toBe(0);
+    expect(r.out.operation).toBe("GET /x/:id");
+    expect(r.out.depths).toBeUndefined();
+    expect(r.out.source).toContain("Also seen at other depths, with a different answer, so not folded in: GET /x/:id/:id (captures/apart/1.shape.json)");
+  };
+
+  test("two depths answering arrays with different item keys are not folded (#312)", () => {
+    expectNotFolded("apart-arrays", "application/json", [{ id: "x", name: "y" }], [{ id: "x", price: 1 }]);
+  }, 30_000);
+
+  test("two depths answering the same envelope with different data are not folded (#312)", () => {
+    expectNotFolded("apart-object", "application/json", { data: { name: "y" }, meta: { page: 1 } }, { data: { price: 1 }, meta: { page: 1 } });
+    expectNotFolded("apart-list", "application/json", { data: [{ name: "y" }], meta: { page: 1 } }, { data: [{ price: 1 }], meta: { page: 1 } });
+  }, 30_000);
+
+  test("two HTML pages without a repeated list are not folded (#312)", () => {
+    expectNotFolded("apart-html", "text/html", `<main><h1 class="name">N</h1></main>`, `<main><p class="price">P</p></main>`);
+  }, 30_000);
+
   test("--help prints the usage and every flag's meaning, exit 0", () => {
     const r = run("--help");
     expect(r.code).toBe(0);
