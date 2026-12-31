@@ -105,19 +105,22 @@ const allowReadValue = (op: { operation: string; kind?: string; path?: string })
  * index.json records none (an older Capture), each `allowedRead` of the earlier Capture. A shape file's path may have
  * redacted a value the request's path holds (redactValues), so a path is named only when `matches` (as plan() matches,
  * against the URL this run sent: CaptureRecorder.allowReadMatches) says it lets the read through; a lost one no flag
- * lets through does not keep the earlier Capture, which would be kept again on every run (#249).
+ * lets through does not keep the earlier Capture, which would be kept again on every run (#249). An Operation a flag of
+ * this run (`allowRead`) lets through, as when it matched only some of its calls, is never lost (#315).
  */
 export function allowReadLost(
   operations: OperationShape[],
   earlier: EarlierOperation[],
   matches: (op: OperationShape, flag: string) => boolean,
   earlierIndex: { wrote?: string[]; allowRead?: string[] } = {},
+  thisRun: string[] = [],
 ): { lost: string[]; flags: string[] } {
   const { wrote = [], allowRead } = earlierIndex;
   const byName = new Map(earlier.map((e) => [e.operation, e]));
   const lost = operations.flatMap((op): { op: OperationShape; flag?: string }[] => {
     const before = byName.get(op.operation);
     if (!before || op.aborted === 0 || op.allowedRead || op.loginFlow) return [];
+    if (thisRun.some((flag) => matches(op, flag))) return [];
     const answered = op.effectUnknown && before.responses.some((r) => r.status >= 200 && r.status < 300) && !wrote.includes(op.operation);
     if (!before.allowedRead && !answered) return [];
     if (allowRead?.some((flag) => matches(op, flag))) return [{ op }];

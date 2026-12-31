@@ -764,7 +764,7 @@ await runTool(async () => {
   // Reads the earlier Capture of the Task let through with --allow-read that this one aborted without it: it would
   // replace that Capture with one that lacks them and every call they lead to, so it is kept (cold read 1, #249).
   const dropped =
-    earlier ? allowReadLost(operations, earlierOperations(dir), (op, flag) => recorder.allowReadMatches(op, flag), earlierIndex(dir)) : { lost: [], flags: [] };
+    earlier ? allowReadLost(operations, earlierOperations(dir), (op, flag) => recorder.allowReadMatches(op, flag), earlierIndex(dir), options.allowRead) : { lost: [], flags: [] };
   // A read Capture that aborted persisted queries (#249), or reads the earlier one let through: this same Capture
   // again, with one --allow-read for each. Never for --write: running it again would send the Task's write again.
   const persisted = options.write ? [] : persistedAborted(operations);

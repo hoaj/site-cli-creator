@@ -415,7 +415,11 @@ export class CaptureRecorder {
       );
     if (loginFlow) for (const c of writes) c.shape.loginFlow = true;
     if (loginFlow && signInHost) this.noteSignInHost(host);
-    if (allowedRead) for (const c of writes) c.shape.allowedRead = true;
+    if (allowedRead)
+      for (const c of writes) {
+        c.shape.allowedRead = true;
+        if (method === "POST" && c.shape.graphql?.operationType !== "mutation") c.shape.effect = "read";
+      }
     return { seq: this.seq++, calls, effect, loginFlow, allowedRead, url: url.href, where };
   }
 
@@ -446,7 +450,7 @@ export class CaptureRecorder {
     const shape: OperationShape = {
       operation: `${method} ${path}`,
       kind: "rest",
-      effect,
+      effect: allowedRead && method === "POST" ? "read" : effect,
       ...(loginFlow ? { loginFlow: true as const } : {}),
       ...(navigation ? { navigation: true as const } : {}),
       ...(allowedRead ? { allowedRead: true as const } : {}),

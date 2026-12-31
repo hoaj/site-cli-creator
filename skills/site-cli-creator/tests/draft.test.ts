@@ -240,7 +240,7 @@ describe("draftOperation", () => {
 
   test("a POST --allow-read let through drafts as a read, with no trigger(page) note (#259)", async () => {
     const [search] = capture([{ req: { url: `${ORIGIN}/rest/search`, method: "POST", headers: { "content-type": "application/json" }, postData: json({ q: "x", page: 1 }) }, body: { total: 1, hits: [{ id: "1" }] } }], { allowRead: ["/rest/search"] }) as [OperationShape];
-    expect(search).toMatchObject({ effect: "write", allowedRead: true });
+    expect(search).toMatchObject({ effect: "read", allowedRead: true });
     const { source } = draftOperation(search);
     expect(source).toContain('  effect: "read",');
     expect(source).toContain("Let through by --allow-read, so drafted as a read");
@@ -250,7 +250,7 @@ describe("draftOperation", () => {
 
   test("a persisted query --allow-read let through drafts as a read, without the treated-as-a-write comment (#259)", async () => {
     const [apq] = capture([{ req: { url: `${ORIGIN}/graphql`, method: "POST", postData: json({ operationName: "getPlan", variables: {}, extensions: { persistedQuery: { sha256Hash: "ab" } } }) }, body: { data: { getPlan: { name: "x" } } } }], { allowRead: ["getPlan"] }) as [OperationShape];
-    expect(apq).toMatchObject({ effect: "write", effectUnknown: true, allowedRead: true });
+    expect(apq).toMatchObject({ effect: "read", effectUnknown: true, allowedRead: true });
     const { source } = draftOperation(apq);
     expect(source).toContain('  effect: "read",');
     expect(source).toContain("Let through by --allow-read");
@@ -924,6 +924,23 @@ describe("draft-contract.ts", () => {
     expect(alone).toMatchObject({ operation: "GET /webshop", file: "src/operations/getWebshop.ts" });
 
     expect(operationFileName("GET /api/items (xhr)")).toBe("listItemsFragment");
+  }, 30_000);
+
+  test("#315: a persisted query an older Capture let through as a hash (effect write, allowedRead) merges with another Task's text query and drafts as a read", () => {
+    const post = (body: unknown) => ({ url: `${ORIGIN}/graphql`, method: "POST", headers: { "content-type": "application/json" }, postData: json(body) });
+    const [hashOnly] = capture([{ req: post({ operationName: "getPlan", variables: {}, extensions: { persistedQuery: { sha256Hash: "ab" } } }), body: { data: { getPlan: { name: "x" } } } }], { allowRead: ["getPlan"] });
+    const [text] = capture([{ req: post({ operationName: "getPlan", query: "query getPlan { getPlan { name } }", variables: {} }), body: { data: { getPlan: { name: "x" } } } }]);
+    const [a, b] = ([["plan-a", { ...hashOnly!, effect: "write" }], ["plan-b", text]] as const).map(([task, op]) => {
+      const dir = join(work, "plan", "captures", task);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "getPlan.shape.json"), JSON.stringify(op));
+      return join(dir, "getPlan.shape.json");
+    });
+    const first = run(a!).out;
+    expect(first.mergedFrom).toEqual(["captures/plan-b/getPlan.shape.json"]);
+    expect(first.source).toContain('  effect: "read",');
+    expect(first.source).toContain("Let through by --allow-read");
+    expect(run(b!).out.source).toContain('  effect: "read",');
   }, 30_000);
 
   test("--help prints the usage and every flag's meaning, exit 0", () => {

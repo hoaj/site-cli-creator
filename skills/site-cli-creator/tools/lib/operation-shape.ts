@@ -32,6 +32,7 @@ export function markers(op: Markers): Markers {
 export type OperationShape = {
   operation: string;
   kind: "graphql" | "rest";
+  /** `read` for a POST --allow-read let through that is no GraphQL mutation: the effect its draft declares (#315), though the Capture still treated the call as a write when deciding what to abort. */
   effect: Effect;
   /** A persisted GraphQL query sent by POST with only a hash: nothing shows whether it writes, so the Capture treated it as a write. Decide its effect yourself. */
   effectUnknown?: true;
@@ -39,7 +40,7 @@ export type OperationShape = {
   loginFlow?: true;
   /** A page load (a document request), not an API call. */
   navigation?: true;
-  /** Let through because --allow-read named it; a merged Operation keeps it only when every observation had it. */
+  /** Let through because --allow-read named it; a merged Operation drops it when another observation is a write without it (#259, #315). */
   allowedRead?: true;
   /** A Next.js server action (a POST with a `next-action` header): an RPC into the page's server code, never an Operation. */
   serverAction?: true;
@@ -147,8 +148,9 @@ export function mergeOperation(a: OperationShape, b: OperationShape): OperationS
     seen: a.seen + b.seen,
     aborted: a.aborted + b.aborted,
   };
-  // Unlike the other markers: one --allow-read observation must not draft another's write as a read (#259).
-  if (!(a.allowedRead && b.allowedRead)) delete merged.allowedRead;
+  // One ordinary write (a write without --allow-read) keeps a merged Operation a write (#259); an observation that is itself a read keeps the other's (#315).
+  const plainWrite = (o: OperationShape) => o.effect === "write" && !o.allowedRead;
+  if (!(a.allowedRead || b.allowedRead) || plainWrite(a) || plainWrite(b)) delete merged.allowedRead;
   return merged;
 }
 

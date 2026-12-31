@@ -8,6 +8,7 @@ import { LinkedSlugs, slugHint } from "../tools/lib/linked-slugs";
 import { isSignInStep } from "../tools/lib/sign-in-steps";
 import { htmlInJson, htmlOutline, mergeOutlines, outlineHasData, type HtmlNode } from "../tools/lib/html-outline";
 import { accountPage } from "../fixtures/site/pages";
+import { draftedEffect } from "../tools/lib/draft";
 import { isIdLike, isValueLikeKey, mergeShapes, redactPath, shapeOf } from "../tools/lib/shape";
 import { schemaDiff } from "../starter/skill/cli/src/runtime/webmcp";
 
@@ -1871,5 +1872,53 @@ describe("persisted queries and client headers, cold read 1 (#249, #250)", () =>
     // An older index.json records no flags: the shape's path is named only where it would match. Here it cannot, so the
     // read does not keep the earlier Capture (a flag that never matches would keep it on every run).
     expect(allowReadLost(now.ops, earlier.ops, matches)).toEqual({ lost: [], flags: [] });
+  });
+});
+
+describe("--allow-read through merges (#315)", () => {
+  const origin = "https://www.example.com";
+  const ok = (body: unknown) => ({ response: { status: 200, headers: { "content-type": "application/json" }, body: json(body) } });
+  const post = (path: string, body: unknown) => req({ url: `${origin}${path}`, method: "POST", headers: { "content-type": "application/json" }, postData: json(body) });
+
+  test("#315: a persisted query let through as a hash only, then retried with its text, keeps allowedRead and is a read in the shape and the draft", () => {
+    const r = new CaptureRecorder({ origin, allowRead: ["getPlan"] });
+    const sent = { operationName: "getPlan", variables: {}, extensions: { persistedQuery: { version: 1, sha256Hash: "ab" } } };
+    const hashOnly = r.plan(post("/graphql", sent))!;
+    expect(hashOnly.effect).toBe("write");
+    expect(r.shouldAbort(hashOnly)).toBe(false);
+    r.record(hashOnly, ok({ errors: [{ message: "PersistedQueryNotFound" }] }));
+    r.record(r.plan(post("/graphql", { ...sent, query: "query getPlan { plan { name } }" }))!, ok({ data: { plan: { name: "x" } } }));
+    const [op] = r.operations();
+    expect(op).toMatchObject({ operation: "getPlan", effect: "read", allowedRead: true });
+    expect(draftedEffect(op!)).toBe("read");
+    expect(op!.graphql?.query).toBeDefined();
+  });
+
+  test("#315: a POST --allow-read let through is recorded with the effect its draft declares; DELETE, PUT, PATCH and a mutation stay writes; the call is still let through", () => {
+    const r = new CaptureRecorder({ origin, allowRead: ["/api/search", "/api/notes", "cancelPlan"] });
+    const search = r.plan(post("/api/search", { q: "x" }))!;
+    expect(search.effect).toBe("write");
+    expect(r.shouldAbort(search)).toBe(false);
+    expect(search.calls[0]!.shape).toMatchObject({ effect: "read", allowedRead: true });
+    const remove = r.plan(req({ url: `${origin}/api/notes/1001`, method: "DELETE" }))!;
+    expect(remove.calls[0]!.shape).toMatchObject({ effect: "write", allowedRead: true });
+    const cancel = r.plan(post("/graphql", { operationName: "cancelPlan", query: "mutation cancelPlan { cancelPlan { ok } }" }))!;
+    expect(cancel.calls[0]!.shape).toMatchObject({ effect: "write", allowedRead: true });
+  });
+
+  test("#315: an --allow-read POST merged with a call the flag did not match stays a write; a run that had that flag loses nothing (allowReadLost)", () => {
+    const r = new CaptureRecorder({ origin, allowRead: ["/api/search/1001"] });
+    for (const id of [1001, 2002]) {
+      const plan = r.plan(post(`/api/search/${id}`, { page: 1 }))!;
+      r.record(plan, r.shouldAbort(plan) ? { aborted: true } : ok({ hits: [] }));
+    }
+    const ops = r.operations();
+    expect(ops).toHaveLength(1);
+    expect(ops[0]).toMatchObject({ operation: "POST /api/search/:id", effect: "write", aborted: 1 });
+    expect(ops[0]!.allowedRead).toBeUndefined();
+    const earlier = [{ operation: "POST /api/search/:id", kind: "rest" as const, path: "/api/search/:id", allowedRead: true as const, responses: [{ status: 200 }] }];
+    const matches = (op: OperationShape, flag: string) => r.allowReadMatches(op, flag);
+    expect(allowReadLost(ops, earlier, matches, { allowRead: ["/api/search/1001"] }, ["/api/search/1001"])).toEqual({ lost: [], flags: [] });
+    expect(allowReadLost(ops, earlier, matches, { allowRead: ["/api/search/1001"] }).lost).toEqual(["POST /api/search/:id"]);
   });
 });
