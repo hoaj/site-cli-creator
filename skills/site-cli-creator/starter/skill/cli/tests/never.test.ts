@@ -270,6 +270,20 @@ describe("host, one segment and except (#260)", () => {
     expect(scan('fetch("https://search.example.test/api/cart", { method: "DELETE" })')).toEqual([]);
   });
 
+  test("an Operation with rest.host is judged on that host; a rule without host matches it by path (#263)", () => {
+    const why = "Deleting an item";
+    const onApi = makeSite({ never: [{ method: "DELETE", host: "api.shop.example.test", path: "/api/items/*", why }] });
+    const anyHost = makeSite({ never: [{ method: "DELETE", path: "/api/items/*", why }] });
+    const del = (host?: string) =>
+      defineOperation({ name: "DELETE /api/items/:id", effect: "write", rest: { method: "DELETE", path: "/api/items/:id", ...(host && { host }) }, variables: z.object({ id: z.string() }), response: z.unknown() });
+    expect(forbiddenOperation(onApi, del("api.shop.example.test"))?.why).toBe(why);
+    expect(forbiddenOperation(onApi, del("API.Shop.Example.Test"))?.why).toBe(why);
+    expect(forbiddenOperation(onApi, del())).toBeUndefined();
+    expect(forbiddenOperation(anyHost, del("api.shop.example.test"))?.why).toBe(why);
+    expect(forbiddenOperation(anyHost, del())?.why).toBe(why);
+    expect(neverProblems(onApi, [del("api.shop.example.test"), del()])).toEqual([`DELETE /api/items/:id matches site.never DELETE /api/items/* on api.shop.example.test (${why})`]);
+  });
+
   test("a host with a trailing dot is the same host for a rule's host, in requests, Operations and source (review)", () => {
     const why = "Adding to the search index";
     const s = makeSite({

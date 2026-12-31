@@ -227,7 +227,8 @@ export function forbiddenRequest(site: Site, req: { method: string; url: string;
 }
 
 /**
- * The rule an Operation's declared request breaks, if any, on the origin's host. A REST template matches
+ * The rule an Operation's declared request breaks, if any, on the host it is sent to: its rest.host when it
+ * names one (#263), else the origin's. A REST template matches
  * when the rule's glob covers the template as written (`/api/orders/*` and `/api/orders/:x` cover
  * `/api/orders/:id`); an except entry that covers the template lets it pass. A template that only
  * some variables fill to a forbidden path (`/api/order/:step` with step "place") is left to the
@@ -244,8 +245,8 @@ export function forbiddenOperation(site: Site, op: Operation): NeverRule | undef
     return list.find((r) => ruleMatches(r, "POST", hosts, [path], names));
   }
   if (!op.rest) return undefined;
-  const { method, path } = op.rest;
-  return list.find((r) => ruleMatches(r, method, hosts, [path], []));
+  const { method, path, host } = op.rest;
+  return list.find((r) => ruleMatches(r, method, typeof host === "string" ? [bareHost(host)] : hosts, [path], []));
 }
 
 const describeRule = (rule: NeverRule) => `${neverRuleLabel(rule)} (${rule.why})`;
