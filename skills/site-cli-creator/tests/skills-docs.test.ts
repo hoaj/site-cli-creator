@@ -407,6 +407,8 @@ describe("SPEC behaviours in the skills", () => {
     expect(read(join(GEN, "reference/new.md")).split("## 5. Push")[1]!.split("## 6.")[0]).toContain("commit, but don't push");
     // Scoped to its own repo: `new --into` also has a step 5, which pushes and opens a PR.
     expect(read(join(GEN, "reference/new.md")).split("\n").find((l) => l.startsWith("Done when"))).toContain("In its own repo, with cards taken from a spec");
+    expect(read(join(GEN, "reference/new.md")).split("\n").find((l) => l.startsWith("Done when"))).toContain("Into a shared repo, with cards taken from a spec and no person to accept them, done when its PR is green and reviewed with its cards in its body, unmerged ([add-task.md](add-task.md#4-card))");
+    expect(read(join(GEN, "reference/add-skill.md")).split("\n").find((l) => l.startsWith("Done when"))).toContain("or, when the cards came from a spec with no person to accept them, is green and reviewed with its cards in its body ([add-task.md](add-task.md#4-card))");
     const spec = read(join(REPO, "SPEC.md"));
     expect(spec.split("\n").find((l) => l.startsWith("In Claude Code, the agent that runs a mode"))).toContain("cards an unattended run took from a spec");
     expect(spec.split("## 3. The Task loop")[1]!.split("## 4.")[0]).toContain("issues/290");
@@ -415,6 +417,7 @@ describe("SPEC behaviours in the skills", () => {
   test("add-task step 5 says how to look at a field's value: from source with a loose schema, on stdout only (#292)", () => {
     const generate = read(join(GEN, "reference/add-task.md")).split("## 5. Generate")[1]!.split("## 6.")[0]!;
     for (const s of ["**A choice that depends on what a field holds**", "`z.unknown()`", "SITE_CLI_NONINTERACTIVE=1 bun src/main.ts <noun> <verb>", "on stdout only", "outside the Capture's guards"]) expect(generate).toContain(s);
+    for (const s of ["never put a record's data (the user's or another person's values) in any file, Capture, issue, PR or commit message", "The site's own fixed codes (an enum's values, `__typename` names, status codes) may go into a schema, a constant list in `cli/src/lib/` or a `.describe()`", "(contracts.md#an-operation-the-frontend-never-sends)"]) expect(generate.split("\n").find((l) => l.startsWith("**A choice that depends on what a field holds**"))).toContain(s);
     const cutting = read(join(GEN, "reference/contracts.md")).split("### Cutting `response` down")[1]!.split("### Persisted queries")[0]!;
     expect(cutting).toContain("[add-task.md](add-task.md#5-generate)");
   });

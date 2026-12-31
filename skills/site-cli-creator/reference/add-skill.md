@@ -2,7 +2,7 @@
 
 Adds `skills/<skill>/` for one site with one login or none. Run it for a new site, or for the same site under a second kind of login (each login is its own CLI skill).
 
-Done when the skill's Tasks pass `check --writes`, and (outside `new`) the PR, with a minor bump, is reviewed and merged ([merge.md](merge.md)).
+Done when the skill's Tasks pass `check --writes`, and (outside `new`) the PR, with a minor bump, is reviewed and merged ([merge.md](merge.md)), or, when the cards came from a spec with no person to accept them, is green and reviewed with its cards in its body ([add-task.md](add-task.md#4-card)).
 
 ## 1. Ask
 

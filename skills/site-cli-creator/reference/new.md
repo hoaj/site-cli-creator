@@ -4,7 +4,7 @@ Creates a plugin repo from the Starter code, then its first CLI skill. The perso
 
 A plugin lives in one of two places: the root of **its own repo**, which is also its own marketplace (`--dir`), or the folder `plugins/<plugin>` of a **shared repo** that holds other plugins and one marketplace (`--into`, see [Into a shared repo](#into-a-shared-repo)). Steps 1–6 are for its own repo.
 
-Done when `main` holds the plugin with at least one CLI skill whose Tasks pass `check --writes`, and the `v0.1.0` release workflow (`<plugin>-v0.1.0` in a shared repo) has started. In its own repo, with cards taken from a spec and no person to accept them, done when the commit is made and reported, unpushed (step 5).
+Done when `main` holds the plugin with at least one CLI skill whose Tasks pass `check --writes`, and the `v0.1.0` release workflow (`<plugin>-v0.1.0` in a shared repo) has started. In its own repo, with cards taken from a spec and no person to accept them, done when the commit is made and reported, unpushed (step 5). Into a shared repo, with cards taken from a spec and no person to accept them, done when its PR is green and reviewed with its cards in its body, unmerged ([add-task.md](add-task.md#4-card)): no release has started.
 
 ## 1. Ask
 
