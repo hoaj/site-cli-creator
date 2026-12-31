@@ -36,7 +36,7 @@ describe("manifests", () => {
   test("version 0.37.0, both skills exist", () => {
     manifests.forEach((m) => {
       expect(m.name).toBe("site-cli-creator");
-      expect(m.version).toBe("0.45.1");
+      expect(m.version).toBe("0.46.0");
       expect(m.skills).toEqual(["./skills/site-cli-creator", "./skills/site-cli-creator-feedback"]);
       for (const s of m.skills) expect(existsSync(join(PLUGIN, s, "SKILL.md"))).toBe(true);
     });
@@ -465,6 +465,12 @@ describe("SPEC behaviours in the skills", () => {
     const md = read(join(GEN, "starter/skill/SKILL.md"));
     expect(md).toContain("except what the lines at the end of this list name");
     expect(md).not.toContain("does on the site");
+  });
+
+  test("add-task.md closes a forbidden Task's issue naming the entry's why, never saying the user does it on the site (#311)", () => {
+    const para = read(join(GEN, "reference/add-task.md")).split("\n").find((l) => l.includes("`never` list forbids")) ?? "";
+    expect(para).toContain("names the entry's `why`");
+    expect(para).not.toContain("on the site");
   });
 
   test("upgrade's site.ts step says siteTemplateDiff holds both auths' blocks, so a skill takes only its own (#240)", () => {
