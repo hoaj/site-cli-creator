@@ -1,9 +1,12 @@
 // HTML Operations (#102): a page (or an HTML fragment, or HTML inside JSON) whose values the Contract
 // picks with CSS selectors, then parses with Zod like any other response.
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import * as DomUtils from "domutils";
+import * as parse5 from "parse5";
 import { z } from "zod";
 import { buildRequest, decodeBody } from "../src/runtime/call";
-import { extractHtml, fastScriptJson, type HtmlFields } from "../src/runtime/html";
+import { extractHtml, fastScriptJson, htmlMatches, HtmlPage, type HtmlFields } from "../src/runtime/html";
+import { ContractError } from "../src/runtime/envelope";
 import { defineOperation } from "../src/runtime/operation";
 import { client, failure, fakeFetch, html as htmlResponse, makeDeps, makeSite, tempHome } from "./helpers";
 
@@ -277,6 +280,84 @@ describe("{ css: \"script#<id>\", json: true } without parse5 (#238)", () => {
       expect(fastScriptJson(html, fields), JSON.stringify(fields)).toBeUndefined();
     }
   });
+
+  test("a jsVar in script#<id> is read without parse5, as parse5 reads it (#295)", () => {
+    const html = page(`<script>window.total = 1</script><script id="cfg">var other = 1; window.total = 83; let items = [{"a":1}];</script><script id="__NEXT_DATA__" type="application/json">${DATA}</script>`);
+    const fields: HtmlFields = {
+      total: { css: "script#cfg", jsVar: "total" },
+      items: { css: "script#cfg", jsVar: "items" },
+      gone: { css: "script#cfg", jsVar: "missing" },
+      data: FIELDS.data,
+    };
+    const viaTree = extractHtml(html, { ...fields, off: "p" });
+    if (viaTree.ok) delete viaTree.value.off;
+    const fast = fastScriptJson(html, fields);
+    expect(fast).toBeDefined();
+    expect(viaTree).toEqual({ ok: true, value: fast! });
+    const spies = [spyOn(parse5, "parse"), spyOn(parse5, "parseFragment")];
+    try {
+      expect(extractHtml(html, fields)).toEqual(viaTree);
+      for (const spy of spies) expect(spy).toHaveBeenCalledTimes(0);
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+  });
+
+  test("a jsVar left to parse5: a literal that is no JSON, a name that is no identifier, a field with another option (#295)", () => {
+    const notJson = page(`<script id="cfg">let items = [{a: 1}]</script>`);
+    const fields: HtmlFields = { items: { css: "script#cfg", jsVar: "items" } };
+    expect(fastScriptJson(notJson, fields)).toBeUndefined();
+    expect(extractHtml(notJson, fields)).toEqual({ ok: false, path: "items", code: "invalid_json" });
+    const bad: HtmlFields = { v: { css: "script#cfg", jsVar: "not-a-name" } };
+    expect(fastScriptJson(notJson, bad)).toBeUndefined();
+    expect(() => extractHtml(notJson, bad)).toThrow(/jsVar/);
+  });
+});
+
+describe("an HTML answer is parsed at most once (#295)", () => {
+  const doc = (body: string) => `<!doctype html><html><body>${body}</body></html>`;
+  const parses = (run: () => void) => {
+    const spies = [spyOn(parse5, "parse"), spyOn(parse5, "parseFragment")];
+    try {
+      run();
+      return spies[0]!.mock.calls.length + spies[1]!.mock.calls.length;
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+  };
+
+  test("htmlMatches and extractHtml share one HtmlPage's tree", () => {
+    const page = new HtmlPage(doc('<h1>Planted</h1>'));
+    expect(
+      parses(() => {
+        expect(htmlMatches(page, 'form[action="/login"]')).toBe(false);
+        expect(extractHtml(page, { t: "h1" })).toEqual({ ok: true, value: { t: "Planted" } });
+      }),
+    ).toBe(1);
+    DomUtils.removeElement(DomUtils.findOne((el) => el.name === "h1", page.doc.children, true)!);
+    expect(extractHtml(page, { t: "h1" })).toEqual({ ok: true, value: { t: null } });
+  });
+
+  test("htmlMatches skips the parse when a plain selector names an id or class the page's text lacks, however it is written", () => {
+    const plain = doc("<p>x</p><div>y</div>");
+    expect(
+      parses(() => {
+        expect(htmlMatches(plain, "div.sign-in-wall")).toBe(false);
+        expect(htmlMatches(plain, "div.no-a, #no-b")).toBe(false);
+      }),
+    ).toBe(0);
+    for (const [body, css] of [
+      ['<div class="sign&#45;in&#x2D;wall">', "div.sign-in-wall"],
+      ['<div class="a&lowbar;b">', ".a_b"],
+      ['<div class="&fjlig;x">', ".fjx"],
+      ['<div id="&#102;oo">', "#foo"],
+    ] as const) {
+      expect(htmlMatches(doc(body), css), css).toBe(true);
+    }
+    expect(htmlMatches(plain, "div.absent, p")).toBe(true);
+    for (const css of ["div[data-wall]", "form:has(.x)"]) expect(parses(() => htmlMatches(plain, css)), css).toBe(1);
+    expect(() => htmlMatches(plain, ".zz-absent,")).toThrow(ContractError);
+  });
 });
 
 describe("jsVar: the JSON literal an inline script assigns to a variable (#112)", () => {
@@ -350,6 +431,139 @@ describe("jsVar: the JSON literal an inline script assigns to a variable (#112)"
     // @ts-expect-error
     extractHtml("", { v: { css: "script", jsVar: "x", lines: true } });
   });
+
+  const v = (name: string) => ({ css: "script", jsVar: name });
+  const value = (x: unknown) => ({ ok: true as const, value: { v: x } });
+  const notJson = { ok: false as const, path: "v", code: "invalid_json" as const };
+
+  test("reads a JSON.parse payload, single- or double-quoted, unescaped as JavaScript (#256)", () => {
+    expect(read(wrap(String.raw`window.__staticRouterHydrationData = JSON.parse("{\"loaderData\":{\"a\":[1]}}");`), v("__staticRouterHydrationData"))).toEqual(value({ loaderData: { a: [1] } }));
+    expect(read(wrap(String.raw`var d = JSON.parse('{"t":"it\'s \x41\u00e6 \u{1F600}","p":"a\\\\b","n":"x\\ny"}');`), v("d"))).toEqual(value({ t: "it's Aæ 😀", p: "a\\b", n: "x\ny" }));
+    expect(read(wrap('var d = JSON.parse("[1,\\\n2]");'), v("d"))).toEqual(value([1, 2]));
+    expect(read(wrap('var d = JSON.parse( "[1]" ) ;'), v("d"))).toEqual(value([1]));
+  });
+
+  test("a JSON.parse payload that does not unescape or is no JSON is Drift (invalid_json) (#256)", () => {
+    for (const script of [
+      String.raw`var d = JSON.parse("{bad}");`,
+      String.raw`var d = JSON.parse('\1');`,
+      'var d = JSON.parse("[\n1]");',
+      String.raw`var d = JSON.parse("{\"a\":\"x\ny\"}");`,
+    ]) {
+      expect(read(wrap(script), v("d")), script).toEqual(notJson);
+    }
+  });
+
+  test("a JSON.parse of anything but one quoted string is not read (#256)", () => {
+    for (const script of ["var v = JSON.parse(text);", 'var v = JSON.parse("[" + x + "]");', "var v = JSON.parse(`[1]`);", 'var v = JSON.parse("[1]").items;']) {
+      expect(read(wrap(script), v("v")), script).toEqual(value(null));
+    }
+    expect(read(wrap("var v = JSON.parse(x); window.v = [1]"), v("v"))).toEqual(value([1]));
+  });
+
+  test("reads a single value: a number, a JSON string, true, false or null (#256)", () => {
+    for (const [script, name, want] of [
+      ["window.objectsInList = 83;", "objectsInList", 83],
+      ["var n = -1.5e3, m = 2", "n", -1500],
+      [String.raw`const s = "a\"b"`, "s", 'a"b'],
+      ["{ let f = false }", "f", false],
+      ["var z = null\n", "z", null],
+    ] as const) {
+      expect(read(wrap(script), v(name)), script).toEqual(value(want));
+    }
+    for (const [script, name] of [
+      ["var x = 83 + y;", "x"],
+      ["var x = 0x1F;", "x"],
+      ["var s = 'single';", "s"],
+      ["var x = 1.;", "x"],
+      ["var t = trueish;", "t"],
+    ] as const) {
+      expect(read(wrap(script), v(name)), script).toEqual(value(null));
+    }
+  });
+
+  test("a value whose expression goes on at the next line is not read, never cut short (#256)", () => {
+    for (const next of ["+ extra", "- extra", "* 2", "/ 2", "% 2", ".toFixed()", "?.toFixed()", "? a : b", ": 0", "[0]", "(1)", ", m = 2", "= 2", "< 2", "> 2", "& 1", "| 1", "^ 1", "!= 1", "`x`", "in seen", "instanceof Number", "// sum\n  + extra", "/* sum */ + extra"]) {
+      expect(read(wrap(`var total = 5\n  ${next};`), v("total")), next).toEqual(value(null));
+      expect(read(wrap(`var d = JSON.parse("[1]")\r\n  ${next};`), v("d")), next).toEqual(value(null));
+    }
+    expect(read(wrap(String.raw`window.__data = JSON.parse("{\"loaderData\":{}}")` + "\n  .loaderData;"), v("__data"))).toEqual(value(null));
+  });
+
+  test("a line break ends a value when the next line starts a new statement (#256)", () => {
+    for (const next of ["var b = 6", "index = 1", "instances.push(a)", "}", "!function () {}()", "// + extra", "// + extra\nvar b = 6", "/* + extra */\nvar b = 6", "/* a */ init(); /* b */", ""]) {
+      expect(read(wrap(`var a = 5\n${next}`), v("a")), next).toEqual(value(5));
+      expect(read(wrap(`var d = JSON.parse("[1]")\n${next}`), v("d")), next).toEqual(value([1]));
+    }
+  });
+
+  test("a literal or JSON.parse payload wins over a single value of the same name, in any script (#256)", () => {
+    expect(read(wrap("var state = null;", 'window.state = {"a":1}'), v("state"))).toEqual(value({ a: 1 }));
+    expect(read(wrap("var data = 0; window.data = [1]"), v("data"))).toEqual(value([1]));
+    expect(read(wrap("var n = 1", "var n = 2"), v("n"))).toEqual(value(1));
+    expect(read(wrap("var d = 1; window.d = {a: 1}"), v("d"))).toEqual(notJson);
+  });
+});
+
+describe("find and where: an object found by key or by its values in a page's inline JSON (#277)", () => {
+  const scripts = (type: string, ...json: string[]) => `<!doctype html><html><body>${json.map((j) => `<script type="${type}">${j}</script>`).join("")}</body></html>`;
+  const relay = scripts(
+    "application/json",
+    '{"a":',
+    '{"require":[["x",{"other":1}]]}',
+    '{"require":[["y",{"__bbox":{"result":{"data":{"viewer":{"items":[1,2]}}}}}]]}',
+    '{"viewer":{"items":[3],"viewer":{"items":[4]}}}',
+  );
+  const ld = (...json: string[]) => scripts("application/ld+json", ...json);
+  const LD = 'script[type="application/ld+json"]';
+  const noMatch = { ok: false as const, path: "v", code: "no_match" as const };
+
+  test("find returns the value under a key, depth-first, script by script; all: true lists every hit", () => {
+    const css = 'script[type="application/json"]';
+    expect(extractHtml(relay, { v: { css, json: true, find: "viewer" } })).toEqual({ ok: true, value: { v: { items: [1, 2] } } });
+    expect(extractHtml(relay, { v: { css, json: true, find: "viewer", all: true } })).toEqual({
+      ok: true,
+      value: { v: [{ items: [1, 2] }, { items: [3], viewer: { items: [4] } }, { items: [4] }] },
+    });
+  });
+
+  test("where picks the JSON-LD block of a @type among several, or an object inside one; find reads a key of it", () => {
+    const two = ld('{"@type":"BreadcrumbList","itemListElement":[]}', '{"@type":"Product","name":"Planted Product","offers":{"price":1}}');
+    expect(extractHtml(two, { v: { css: LD, json: true, where: { "@type": "Product" } } })).toEqual({ ok: true, value: { v: { "@type": "Product", name: "Planted Product", offers: { price: 1 } } } });
+    expect(extractHtml(two, { v: { css: LD, json: true, where: { "@type": "Product" }, find: "offers" } })).toEqual({ ok: true, value: { v: { price: 1 } } });
+    const graph = ld('{"@context":"x","@graph":[{"@type":"Organization"},{"@type":"Product","sku":"a"}]}');
+    expect(extractHtml(graph, { v: { css: LD, json: true, where: { "@type": "Product" } } })).toEqual({ ok: true, value: { v: { "@type": "Product", sku: "a" } } });
+    expect(extractHtml(ld('{"@type":["Product"]}'), { v: { css: LD, json: true, where: { "@type": "Product" } } })).toEqual(noMatch);
+  });
+
+  test("no hit is Drift (no_match) at the field's path, with all: true and inside a list too", () => {
+    const page = ld('{"other":1}');
+    expect(extractHtml(page, { v: { css: "script", json: true, find: "k" } })).toEqual(noMatch);
+    expect(extractHtml(page, { v: { css: "script", json: true, find: "k", all: true } })).toEqual(noMatch);
+    expect(extractHtml(`<ul><li><script>{"other":1}</script></li></ul>`, { items: { each: "li", fields: { v: { css: "script", json: true, find: "k" } } } })).toEqual({ ok: false, path: "items[].v", code: "no_match" });
+  });
+
+  test("find and where need json: true and a key or scalar values; a Contract bug otherwise", () => {
+    const page = ld('{"k":1}');
+    for (const field of [
+      { css: "script", find: "k" },
+      { css: "script", json: true, where: { a: { b: 1 } } },
+      { css: "script", json: true, where: {} },
+      { css: "script", json: true, find: "" },
+      { css: "script", json: true, find: "k", attr: "x" },
+    ]) {
+      expect(() => extractHtml(page, { v: field as any }), JSON.stringify(field)).toThrow(ContractError);
+    }
+    const types = () => {
+      // @ts-expect-error
+      extractHtml("", { v: { css: "script", find: "k" } });
+      // @ts-expect-error
+      extractHtml("", { v: { css: "script", json: true, find: "k", attr: "src" } });
+      extractHtml("", { v: { css: "script", json: true, find: "k", all: true } });
+      extractHtml("", { v: { css: "script", json: true, where: { "@type": "Product", n: 1, b: true, z: null } } });
+    };
+    expect(types).toBeDefined();
+  });
 });
 
 const listEvents = defineOperation({
@@ -410,6 +624,101 @@ describe("an HTML Operation through the Client", () => {
     expect(gone.kind).toBe("drift");
     expect(gone.fingerprint).toBe("acme:shop:GET /calendar:zod:events:invalid_type");
     for (const e of [notJson, gone]) expect(JSON.stringify({ message: e.message, diff: e.diff, fingerprint: e.fingerprint })).not.toContain("Planted");
+  });
+
+  test("a find or where that finds nothing is Drift naming the field, with no page value (#277)", async () => {
+    const product = defineOperation({
+      name: "GET /<path>",
+      effect: "read",
+      rest: { method: "GET", path: "/<path>" },
+      html: { fields: { product: { css: 'script[type="application/ld+json"]', json: true, where: { "@type": "Product" } } } },
+      variables: z.object({}),
+      response: z.object({ product: z.unknown() }),
+    });
+    const page = `<!doctype html><html><body><script type="application/ld+json">{"@type":"BreadcrumbList","name":"Planted"}</script></body></html>`;
+    const { fetch } = fakeFetch(() => htmlResponse(page));
+    const f = await failure(client(makeSite(), makeDeps(fetch, home.dir).deps).call(product, {}));
+    expect(f.fingerprint).toBe("acme:shop:GET /<path>:html:product:no_match");
+    expect(JSON.stringify({ message: f.message, diff: f.diff, fingerprint: f.fingerprint })).not.toContain("Planted");
+  });
+
+  test("one parse per answer: signInWall.selector and html.fields share the page; a fast-path Operation with a plain sign-in selector parses none (#295)", async () => {
+    const data = defineOperation({
+      name: "GET /data",
+      effect: "read",
+      rest: { method: "GET", path: "/data" },
+      html: { fields: { data: { css: "script#__NEXT_DATA__", json: true } } },
+      variables: z.object({}),
+      response: z.object({ data: z.object({ a: z.number() }) }),
+    });
+    const parses = async (selector: string, op: typeof data | typeof listEvents, body: string) => {
+      const spies = [spyOn(parse5, "parse"), spyOn(parse5, "parseFragment")];
+      try {
+        const { fetch } = fakeFetch(() => htmlResponse(body));
+        const site = makeSite({ signInWall: { paths: ["/login"], selector } });
+        await client(site, makeDeps(fetch, home.dir).deps).call(op as typeof listEvents, { categories: [] });
+        return spies[0]!.mock.calls.length + spies[1]!.mock.calls.length;
+      } finally {
+        for (const spy of spies) spy.mockRestore();
+      }
+    };
+    expect(await parses('form[action="/login"]', listEvents, PAGE)).toBe(1);
+    expect(await parses("div.sign-in-wall", data, `<!doctype html><html><body><script id="__NEXT_DATA__">{"a":1}</script></body></html>`)).toBe(0);
+  });
+
+  const search = (html: Record<string, unknown>) =>
+    defineOperation({
+      name: "GET /search",
+      effect: "read",
+      rest: { method: "GET", path: "/search" },
+      html: html as never,
+      variables: z.object({}),
+      response: z.object({ titles: z.array(z.string()).min(1), total: z.number(), totalPages: z.number() }),
+    });
+  const titles = { titles: { css: "h2.title", all: true } };
+  const from = (b: any) => b?.data;
+  const sums = (b: any) => ({ total: b?.total, totalPages: b?.total_pages });
+  const found = (op: ReturnType<typeof search>, body: unknown) => {
+    const { fetch } = fakeFetch(() => new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } }));
+    return client(makeSite(), makeDeps(fetch, home.dir).deps).call(op, {});
+  };
+  const searched = { data: PAGE, total: 987654, total_pages: 3 };
+
+  test("html.extra adds the JSON values beside the HTML to the picked object; a changed one is zod Drift naming it (#266)", async () => {
+    const op = search({ from, extra: sums, fields: titles });
+    expect(await found(op, searched)).toEqual({ titles: ["Koncert i parken", "Foredrag"], total: 987654, totalPages: 3 });
+    const text = await failure(found(op, { ...searched, total: "987654" }));
+    expect(text.fingerprint).toBe("acme:shop:GET /search:zod:total:invalid_type");
+    const gone = await failure(found(op, { data: PAGE, total: 987654 }));
+    expect(gone.fingerprint).toBe("acme:shop:GET /search:zod:totalPages:invalid_type");
+    for (const e of [text, gone]) {
+      const envelope = JSON.stringify({ message: e.message, diff: e.diff, fingerprint: e.fingerprint });
+      for (const planted of ["987654", "Planted"]) expect(envelope).not.toContain(planted);
+    }
+  });
+
+  test("html.extra that throws or returns no object is Drift at extra (#266)", async () => {
+    for (const extra of [
+      () => {
+        throw new Error("Planted");
+      },
+      () => null,
+      () => [1],
+      () => "x",
+    ]) {
+      const f = await failure(found(search({ from, extra, fields: titles }), searched));
+      expect(f.fingerprint).toBe("acme:shop:GET /search:html:extra:no_match");
+      expect(JSON.stringify({ message: f.message, diff: f.diff })).not.toContain("Planted");
+    }
+  });
+
+  test("html.extra naming a field html.fields picks, or without html.from, is a Contract bug (#266)", async () => {
+    const clash = found(search({ from, extra: () => ({ titles: 1 }), fields: titles }), searched);
+    await expect(clash).rejects.toThrow(/html.extra/);
+    await expect(clash).rejects.toBeInstanceOf(ContractError);
+    const { fetch } = fakeFetch(() => htmlResponse(PAGE));
+    const noFrom = client(makeSite(), makeDeps(fetch, home.dir).deps).call(search({ extra: sums, fields: titles }), {});
+    await expect(noFrom).rejects.toBeInstanceOf(ContractError);
   });
 
   test("an empty answer from a fragment endpoint is an empty fragment: no results, not Drift (review)", async () => {

@@ -233,11 +233,18 @@ function holdsList(shape: Shape): boolean {
   }
 }
 
+/** Whether a Shape is one value (a number, a string, true, false or null), not a list or an object. */
+function isSingle(shape: Shape): boolean {
+  if (shape.type === "union") return shape.anyOf.every(isSingle);
+  return shape.type === "string" || shape.type === "number" || shape.type === "boolean" || shape.type === "null";
+}
+
 /**
  * The outline's script variables (`jsVars`): each that holds a list is a top-level `{ css: "script", jsVar }` field
- * under its own name (never camel-cased, so the Fingerprint names the variable); the rest are only named (`others`).
+ * under its own name (never camel-cased, so the Fingerprint names the variable); the rest are only named, those of
+ * one value (`singles`) apart from the objects (`others`).
  */
-function jsVarFields(outline: HtmlNode[], used: Set<string>): { fields: Field[]; others: string[] } {
+function jsVarFields(outline: HtmlNode[], used: Set<string>): { fields: Field[]; others: string[]; singles: string[] } {
   const shapes = new Map<string, Shape>();
   const repeated = new Set<string>();
   for (const n of descendants(outline)) {
@@ -246,15 +253,16 @@ function jsVarFields(outline: HtmlNode[], used: Set<string>): { fields: Field[];
   }
   const fields: Field[] = [];
   const others: string[] = [];
+  const singles: string[] = [];
   for (const [name, shape] of shapes) {
     if (!holdsList(shape)) {
-      others.push(name);
+      (isSingle(shape) ? singles : others).push(name);
       continue;
     }
     const todo = repeated.has(name) ? ` /* TODO: more than one script assigns ${name}: make css match only the one that holds the data, and cut the Zod to its value */` : "";
     fields.push({ name: uniqueName(name, used), source: `{ css: "script"${todo}, jsVar: ${JSON.stringify(name)} }`, zod: zodSource(shape, 2) });
   }
-  return { fields, others };
+  return { fields, others, singles };
 }
 
 function objectLines(fields: Field[], level: number, key: "source" | "zod"): string {
@@ -262,11 +270,14 @@ function objectLines(fields: Field[], level: number, key: "source" | "zod"): str
   return fields.map((f) => `${pad}${f.name}: ${f[key]},`).join("\n");
 }
 
+/** The JSON values beside the HTML in the answer: the keys leading to them, and each one's Shape. */
+type Beside = { parent: string[]; fields: Record<string, Shape> };
+
 /**
  * Source lines for `html: {...}` and `response: ...` (each starting at two spaces' indent), from an outline.
- * `from`: the source of `html.from`, when the HTML sits inside a JSON answer.
+ * `from`: the source of `html.from`, when the HTML sits inside a JSON answer; `beside`: what `html.extra` returns.
  */
-export function draftHtml(outline: HtmlNode[], from?: string): string[] {
+export function draftHtml(outline: HtmlNode[], from?: string, beside?: Beside): string[] {
   const lines: string[] = [];
   const list = findList(outline);
   const used = new Set<string>();
@@ -275,6 +286,14 @@ export function draftHtml(outline: HtmlNode[], from?: string): string[] {
   const sk = new Skeleton(outline);
   let fieldsSource: string;
   let responseSource: string;
+  // Asked for once every field has its name: a JSON key a field already has is left out.
+  let extra: Field[] = [];
+  const extraLines = () => {
+    extra = Object.entries(beside?.fields ?? {})
+      .filter(([k]) => !used.has(k))
+      .map(([k, shape]) => ({ name: k, source: `body${[...beside!.parent, k].map(access).join("")}`, zod: zodSource(shape, 2) }));
+    return extra.length ? [objectLines(extra, 2, "zod")] : [];
+  };
   if (list) {
     const parent = list.above.at(-1);
     // The container is the first element its selector matches on the page (a nav's ul comes first): verified.
@@ -302,6 +321,7 @@ export function draftHtml(outline: HtmlNode[], from?: string): string[] {
       "      }),",
       "    ),",
       ...(vars.fields.length ? [objectLines(vars.fields, 2, "zod")] : []),
+      ...extraLines(),
       "  }),",
     ].join("\n");
     lines.push(`  // The page answers HTML: html.fields picks the values with CSS selectors (the outline is in the shape`);
@@ -311,7 +331,7 @@ export function draftHtml(outline: HtmlNode[], from?: string): string[] {
   } else {
     const fields = [...fieldsOf({ tag: "#root", children: outline }, used, false, sk, null), ...vars.fields];
     fieldsSource = objectLines(fields, 3, "source");
-    responseSource = [`  response: z.object({`, objectLines(fields, 2, "zod"), "  }),"].join("\n");
+    responseSource = [`  response: z.object({`, objectLines(fields, 2, "zod"), ...extraLines(), "  }),"].join("\n");
     lines.push(`  // The page answers HTML: html.fields picks the values with CSS selectors (the outline is in the shape`);
     lines.push("  // file). No repeated element was seen, so each element with text (or a link, a date) is a field.");
   }
@@ -320,6 +340,11 @@ export function draftHtml(outline: HtmlNode[], from?: string): string[] {
     lines.push("  // keep the one that holds the data. A variable that is gone reads null: keep its Zod non-nullable, so that is Drift.");
   }
   if (vars.others.length) lines.push(`  // Other script variables, readable with { css: "script", jsVar: "<name>" }: ${vars.others.join(", ")}.`);
+  if (vars.singles.length) {
+    const more = vars.singles.length > 20 ? `, and ${vars.singles.length - 20} more (jsVars in the shape file)` : "";
+    lines.push(`  // Script variables holding one value (a number, a string, true, false or null), readable with { css: "script", jsVar: "<name>" }: ${vars.singles.slice(0, 20).join(", ")}${more}.`);
+  }
+  if (extra.length) lines.push(`  // html.extra returns the JSON values beside the HTML (${extra.map((f) => f.name).join(", ")}): response parses them with the picked fields. Keep those the command reads.`);
   lines.push("  // Keep the fields the command reads and name them. A field it cannot do without is z.string().min(1),");
   lines.push("  // so an element that moved or emptied is Drift; one another page may lack stays .nullable(). A lines list");
   lines.push("  // is null when its element moved, as text is, and [] when it is empty: one the command cannot do without");
@@ -328,9 +353,31 @@ export function draftHtml(outline: HtmlNode[], from?: string): string[] {
   lines.push("  // when its elements moved too: .min(1) there as well.");
   lines.push("  html: {");
   if (from) lines.push(`    from: ${from},`);
+  if (extra.length) lines.push(`    extra: (body: any) => ({ ${extra.map((f) => `${f.name}: ${f.source}`).join(", ")} }),`);
   lines.push("    fields: {", fieldsSource, "    },", "  },");
   lines.push(responseSource);
   return lines;
+}
+
+const access = (key: string) => (IDENT.test(key) ? `?.${key}` : `?.[${JSON.stringify(key)}]`);
+
+/** A field path `body?.a?.b` reads: no list, and no key that is data. */
+const isPlainPath = (keys: string[]) => keys.every((k) => k && k !== "{}" && !k.includes("[]"));
+
+/**
+ * The values beside the HTML at `path` in the JSON answer, for `html.extra`: the required keys of the same object that
+ * hold one value each, are identifiers and hold no HTML themselves (`htmlPaths`). Undefined when there are none.
+ */
+export function besideHtml(bodyShape: Shape | undefined, path: string, htmlPaths: string[]): Beside | undefined {
+  const keys = path.split(".");
+  if (!isPlainPath(keys)) return undefined;
+  const parent = keys.slice(0, -1);
+  let at = bodyShape;
+  for (const key of parent) at = at?.type === "object" ? at.fields[key] : undefined;
+  if (at?.type !== "object") return undefined;
+  const optional = new Set(at.optional ?? []);
+  const fields = Object.entries(at.fields).filter(([k, shape]) => k !== keys.at(-1) && !optional.has(k) && isSingle(shape) && IDENT.test(k) && !htmlPaths.includes([...parent, k].join(".")));
+  return fields.length ? { parent, fields: Object.fromEntries(fields) } : undefined;
 }
 
 /**
@@ -340,9 +387,8 @@ export function draftHtml(outline: HtmlNode[], from?: string): string[] {
 export function fromSource(path: string): string {
   // The answer is itself one HTML string (a JSON-encoded fragment).
   if (path === "") return "(body: any) => body";
-  const access = (key: string) => (IDENT.test(key) ? `?.${key}` : `?.[${JSON.stringify(key)}]`);
   const keys = path.split(".");
-  if (keys.every((k) => k && k !== "{}" && !k.includes("[]"))) return `(body: any) => body${keys.map(access).join("")}`;
+  if (isPlainPath(keys)) return `(body: any) => body${keys.map(access).join("")}`;
   // The longest string at that key: the outline (and so the fields) came from the richest one (Drupal's `insert`
   // command, not an earlier `add_css` <link>).
   const firstOf = /^\[\]\.([^.[\]{}]+)$/.exec(path);
