@@ -111,7 +111,7 @@ await runTool(async () => {
     0,
     [
       "A value the Capture saw stays :id in an API call's path: a word takes the place of :id (or of another word) there only when another Capture of the skill holds it as a literal in that place (SPEC §3 step 2). A literal may always become :id, and a page path or startPath may take back a word of --url.",
-      "Renames every REST path in the Capture that equals --from: the shape file (operation, path, name) and index.json (the entry, pages, startPath, wrote, allowRead, the explore pages summary); two Operations that become one merge into the first.",
+      "Renames every REST path in the Capture that equals --from: the shape file (operation, path, name) and index.json (the entry, pages, startPath, wrote, allowRead, the explore pages summary); two Operations that become one merge into the first; a page load and an API call to one path stay two (#271).",
     ],
   );
   const skillDir = resolve(values["skill-dir"]);
@@ -164,11 +164,13 @@ await runTool(async () => {
   for (const e of matched) shapes.set(e, { ...readShape(e), operation: `${e.method} ${to}`, path: to });
   const removed = new Set<CaptureEntry>();
   const merged: { entry: CaptureEntry; removed: string[] }[] = [];
-  const keys = new Set(matched.map((e) => `${e.method} ${e.host}`));
+  // A page load and an API call stay apart, as the Capture keys them (#271).
+  const groupKey = (e: CaptureEntry) => `${e.method} ${e.host} ${e.navigation ? "page" : "call"}`;
+  const keys = new Set(matched.map(groupKey));
   for (const key of keys) {
     // Call order: index.json's.
     const [first, ...others] = index.operations.filter(
-      (e) => e.kind === "rest" && `${e.method} ${e.host}` === key && (matched.includes(e) || e.path === to),
+      (e) => e.kind === "rest" && groupKey(e) === key && (matched.includes(e) || e.path === to),
     );
     if (!others.length) continue;
     const shapeFor = (e: CaptureEntry) => shapes.get(e) ?? readShape(e);

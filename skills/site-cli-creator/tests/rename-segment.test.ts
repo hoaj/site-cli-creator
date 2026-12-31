@@ -127,6 +127,35 @@ describe("rename-segment.ts", () => {
     expect([...shape.optional].sort()).toEqual(["name", "price"]);
   }, 30_000);
 
+  test("a page load and an API call that become one path stay two entries and two files (#271)", () => {
+    const summary = (dir: string) => readJson(join(dir, "index.json")).operations.map((e: any) => [e.operation, e.navigation === true, e.file]);
+    const skill = join(work, "apart");
+    const dir = plant(skill, "a", { task: "a", write: false }, [
+      { operation: "GET /items/:id", file: "GET-items-id.shape.json", navigation: true },
+      { operation: "GET /items/shelf", file: "GET-items-shelf.shape.json", fields: ["id"] },
+    ]);
+    const r = rename(skill, "a", "/items/shelf", "/items/:id");
+    expect(r.code, JSON.stringify(r.out) + r.stderr).toBe(0);
+    expect(r.out.merged).toBeUndefined();
+    expect(r.out.renamed).toEqual([{ operation: "GET /items/:id", file: "GET-items-id-2.shape.json" }]);
+    expect(summary(dir)).toEqual([["GET /items/:id", true, "GET-items-id.shape.json"], ["GET /items/:id", false, "GET-items-id-2.shape.json"]]);
+    expect(readJson(join(dir, "GET-items-id.shape.json")).resourceType).toBe("document");
+    const call = readJson(join(dir, "GET-items-id-2.shape.json"));
+    expect(call.resourceType).toBe("fetch");
+    expect(call.navigation).toBeUndefined();
+    expect(existsSync(join(dir, "GET-items-shelf.shape.json"))).toBe(false);
+
+    const reverse = join(work, "apart-page");
+    const other = plant(reverse, "b", { task: "b", write: false }, [
+      { operation: "GET /items/:id", file: "GET-items-id.shape.json", fields: ["id"] },
+      { operation: "GET /items/shelf", file: "GET-items-shelf.shape.json", navigation: true },
+    ]);
+    const back = rename(reverse, "b", "/items/shelf", "/items/:id");
+    expect(back.code, JSON.stringify(back.out) + back.stderr).toBe(0);
+    expect(back.out.merged).toBeUndefined();
+    expect(summary(other)).toEqual([["GET /items/:id", false, "GET-items-id.shape.json"], ["GET /items/:id", true, "GET-items-id-2.shape.json"]]);
+  }, 30_000);
+
   test("refusals change nothing (#270)", () => {
     const skill = join(work, "refused");
     const entry: Entry = { operation: "GET /api/shelf/clock", file: "GET-api-shelf-clock.shape.json" };
