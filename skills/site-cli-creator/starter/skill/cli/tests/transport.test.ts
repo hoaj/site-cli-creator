@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { run, type App } from "../src/main";
 import { findChrome } from "../src/runtime/chrome";
-import { browserTransport } from "../src/runtime/transport";
+import { browserTransport, chromeRequests } from "../src/runtime/transport";
 import { defineCommand } from "../src/runtime/command";
 import { defineOperation } from "../src/runtime/operation";
 import { saveSession, stateDir } from "../src/runtime/session";
@@ -126,6 +126,19 @@ function app(overrides: Parameters<typeof makeSite>[0]): App {
     deps: { env: { SITE_CLI_HOME: `${home.dir}/${site.skill}`, SITE_CLI_TEST: "1", SITE_CLI_NONINTERACTIVE: "1" }, retryDelays: [], note: () => {} },
   };
 }
+
+test("an answer's raw headers that Chrome reports before the request's first event still reach that request (#285)", async () => {
+  // CDP promises no order between the ExtraInfo events and the others, so they are played here in the unlucky one.
+  const on: Record<string, (event: object) => void> = {};
+  const cdp = { on: (name: string, listener: (event: object) => void) => (on[name] = listener), send: async () => ({}) };
+  const requests = await chromeRequests({ newCDPSession: async () => cdp } as never, {} as never);
+  const own = requests.follow("#tag");
+  on["Network.responseReceivedExtraInfo"]!({ requestId: "1", statusCode: 200, headers: { "set-cookie": "a=1\nb=2" } });
+  on["Network.requestWillBeSent"]!({ requestId: "1", type: "Fetch", request: { urlFragment: "#tag" } });
+  on["Network.responseReceived"]!({ requestId: "1", hasExtraInfo: true, response: { status: 200 } });
+  expect(await own.headers(100)).toEqual([["set-cookie", "a=1"], ["set-cookie", "b=2"]]);
+  own.end();
+});
 
 describe.skipIf(skip)("transport browser", () => {
   test("plain fetch lacks the cookie the page sets in JavaScript, so the site's 403 is Drift", async () => {
@@ -393,6 +406,52 @@ describe.skipIf(skip)("transport browser", () => {
     );
     expect(await run(["ok", "show"], app({ origin: mini.url.origin, transport: "browser" }))).toEqual({ output: { id: "ok", total: 0 }, code: 0 });
   }, 60_000);
+
+  test("two requests of one URL sent at once from a tab each get their own redirect and their own headers, with site.never or without (#285)", async () => {
+    // The site holds the two requests of a path until both have come, so Chrome reports both answers together.
+    const held = new Map<string, (() => void)[]>();
+    const together = (path: string) =>
+      new Promise<void>((resolve) => {
+        const list = [...(held.get(path) ?? []), resolve];
+        held.set(path, list);
+        if (list.length === 2) {
+          held.delete(path);
+          for (const go of list) go();
+        }
+        setTimeout(resolve, 5_000); // a request that never gets its pair still answers
+      });
+    const pair = Bun.serve({
+      port: 0,
+      async fetch(req) {
+        const { pathname } = new URL(req.url);
+        if (pathname === "/") return new Response("<!doctype html><title>front</title>", { headers: { "content-type": "text/html" } });
+        const who = req.headers.get("x-who") ?? "none";
+        await together(pathname);
+        if (pathname === "/hop") return new Response(null, { status: 302, headers: { location: `/to/${who}` } });
+        return Response.json({ who }, { headers: { "set-cookie": `who=${who}; Path=/` } });
+      },
+    });
+    minis.push(pair);
+    // Three rounds each, in a tab without site.never and in one with it: until #285 the two read Chrome's network differently.
+    const got: Record<string, unknown[]> = {};
+    for (const [tab, never] of [["plain", []], ["guarded", [{ path: "/never-sent", why: "planted" }]]] as const) {
+      const site = makeSite({ skill: `shop${++n}`, origin: pair.url.origin, needsChrome: true, transport: "browser", never: [...never] });
+      const t = browserTransport(site, { env: { SITE_CLI_HOME: `${home.dir}/${site.skill}`, SITE_CLI_TEST: "1" }, note: () => {} });
+      try {
+        for (let round = 0; round < 3; round++) {
+          const hops = await Promise.all(["A", "B"].map((who) => t.fetch(`${pair.url.origin}/hop`, { redirect: "manual", headers: { "x-who": who } })));
+          (got[`${tab} redirects`] ??= []).push(hops.map((r) => `${r.status} ${r.headers.get("location")}`));
+          const answers = await Promise.all(["A", "B"].map((who) => t.fetch(`${pair.url.origin}/who`, { headers: { "x-who": who } })));
+          (got[`${tab} set-cookie`] ??= []).push(answers.map((r) => r.headers.getSetCookie().join()));
+        }
+      } finally {
+        await t.close();
+      }
+    }
+    const redirects = Array(3).fill(["302 /to/A", "302 /to/B"]);
+    const cookies = Array(3).fill(["who=A; Path=/", "who=B; Path=/"]);
+    expect(got).toEqual({ "plain redirects": redirects, "plain set-cookie": cookies, "guarded redirects": redirects, "guarded set-cookie": cookies });
+  }, 90_000);
 
   test("the tab's own page sends nothing site.never forbids: its scripts' calls and their redirect hops are aborted and noted once, it opens no popup, and the Operation's redirect still comes through (#276)", async () => {
     const got: string[] = [];

@@ -3,6 +3,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { z } from "zod";
 import { Client } from "../src/runtime/call";
 import { check, compareWrite, triggerVerdict, type Captured } from "../src/runtime/check";
+import { neverRequest } from "../src/runtime/chrome-context";
 import { defineCommand } from "../src/runtime/command";
 import { ContractError, DryRun } from "../src/runtime/envelope";
 import { help } from "../src/runtime/help";
@@ -797,4 +798,9 @@ describe("review round 1", () => {
     expect(stripSettings(none, "none")).toBe(`export default defineSite({\n  auth: "none",\n  \n  bootstrap: async (ctx) => ({ headers: {} }),\n});\n`);
     expect(neverInSource(all, [{ path: "src/site.ts", text: stripSettings(none, "login") }])).toEqual(["src/site.ts names /* (Sends the site nothing)"]);
   });
+});
+
+test("a request of a Chrome page is matched and named as sent: without the #fragment Playwright reports", () => {
+  const request = { method: () => "GET", url: () => `${ORIGIN}/api/orders?page=2#tag`, postData: () => null };
+  expect(neverRequest(request as never).url).toBe(`${ORIGIN}/api/orders?page=2`);
 });
