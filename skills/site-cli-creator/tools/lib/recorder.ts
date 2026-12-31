@@ -12,7 +12,7 @@ import { isClientHeader } from "./capture-hints";
 import { graphqlFromBody, graphqlFromSearch, isGraphqlPath, type GraphqlCall } from "./graphql";
 import { embeddedHtml, looksLikeHtml, outlineHasData } from "./html-outline";
 import { LinkedSlugs, PageData } from "./linked-slugs";
-import { mergeOperation, type Effect, type OperationShape, type SocketEntry } from "./operation-shape";
+import { mergeOperation, pageLoad, type Effect, type OperationShape, type SocketEntry } from "./operation-shape";
 import { claimsShape, collectStrings, isIdLike, isNextData, isValueLikeKey, mapSegments, mediaType, parseJson, queryShape, redactPath, safeDecode, shapeOf, type Shape } from "./shape";
 import { isLoginHostName, isSignInForm, isSignInProviderHost, isSignInRequest, isSignInStep, namesChange } from "./sign-in-steps";
 import { LISTED, NAMED, PROSE_KEYS, publishedSchema } from "../../starter/skill/cli/src/runtime/webmcp";
@@ -31,6 +31,39 @@ const VERSION = /^v?\d+(?:\.\d+)+(?:[-+][0-9A-Za-z.-]+)?$/i;
 
 const RECORDED_RESOURCE_TYPES = new Set(["fetch", "xhr", "document", "eventsource"]);
 const READ_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+/** The families of static assets a page fetches that are never an Operation (#307). */
+export type AssetFamily = "tiles" | "glyphs" | "sprites" | "fonts" | "images";
+const TILE_PATH = /\/\d+\/\d+\/\d+(?:@\d+x)?(?:\.\w+)?$/;
+const GLYPH_PATH = /\/\d+-\d+(?:\.pbf)?$/;
+
+/** The asset family a read's path names: a vector tile, a glyph range, a sprite, a font or an image file. */
+function pathAsset(pathname: string): AssetFamily | undefined {
+  if (GLYPH_PATH.test(pathname) && /\.pbf$/i.test(pathname)) return "glyphs";
+  if (/\.(?:pbf|mvt)$/i.test(pathname)) return "tiles";
+  if (/\/sprite[^/]*\.json$/i.test(pathname)) return "sprites";
+  if (/\.(?:woff2?|ttf|otf|eot)$/i.test(pathname)) return "fonts";
+  if (/\.(?:png|jpe?g|gif|webp|avif|svg|ico|bmp)$/i.test(pathname)) return "images";
+  return undefined;
+}
+
+/**
+ * The asset family an answer's content type names. `image/*` is never an asset by type (a QR code, a chart or a
+ * thumbnail an API answers is the Task's data), and protobuf on any other path than a tile's or glyph range's is a
+ * site's own API.
+ */
+function typeAsset(pathname: string, contentType: string | undefined): AssetFamily | undefined {
+  if (contentType === "application/vnd.mapbox-vector-tile") return "tiles";
+  if (/^(?:font\/|application\/(?:x-)?font-)/.test(contentType ?? "")) return "fonts";
+  if (contentType === "application/x-protobuf" || contentType === "application/protobuf") {
+    if (TILE_PATH.test(pathname)) return "tiles";
+    if (GLYPH_PATH.test(pathname)) return "glyphs";
+  }
+  return undefined;
+}
+
+const STREAM_TYPES = new Set(["text/event-stream", "application/x-ndjson", "multipart/x-mixed-replace"]);
+/** Whether a Content-Type names an answer that stays open and keeps sending (#317). */
+export const isStreamType = (contentType: string | undefined) => STREAM_TYPES.has(mediaType(contentType) ?? "");
 
 export type RequestInfo = {
   method: string;
@@ -195,6 +228,8 @@ export class CaptureRecorder {
   private seq = 0;
   /** Each Operation's shape, and the URL of its first call as sent (memory only). */
   private readonly ops = new Map<string, { first: number; shape: OperationShape; url: string }>();
+  /** The requests plan() left out by their path, counted by asset family (#307). */
+  private readonly assetsByPath: Partial<Record<AssetFamily, number>> = {};
   /** The URL each Operation operations() returned was first sent to: memory only, never in a shape (sentUrl). */
   private readonly sentUrls = new WeakMap<OperationShape, string>();
   /** Hosts this Capture's tabs loaded a page from (host names only). */
@@ -335,6 +370,11 @@ export class CaptureRecorder {
     if (!this.inScope(req.url) || blockedBy(req.url, this.block)) return null;
     const method = req.method.toUpperCase();
     if (!RECORDED_RESOURCE_TYPES.has(req.resourceType) && READ_METHODS.has(method)) return null;
+    const asset = READ_METHODS.has(method) ? pathAsset(new URL(req.url).pathname) : undefined;
+    if (asset) {
+      this.assetsByPath[asset] = (this.assetsByPath[asset] ?? 0) + 1;
+      return null;
+    }
     const url = new URL(req.url);
     const host = url.hostname;
     const path = redactPath(url.pathname);
@@ -410,7 +450,11 @@ export class CaptureRecorder {
       );
     if (loginFlow) for (const c of writes) c.shape.loginFlow = true;
     if (loginFlow && signInHost) this.noteSignInHost(host);
-    if (allowedRead) for (const c of writes) c.shape.allowedRead = true;
+    if (allowedRead)
+      for (const c of writes) {
+        c.shape.allowedRead = true;
+        if (method === "POST" && c.shape.graphql?.operationType !== "mutation") c.shape.effect = "read";
+      }
     return { seq: this.seq++, calls, effect, loginFlow, allowedRead, url: url.href, where };
   }
 
@@ -441,7 +485,7 @@ export class CaptureRecorder {
     const shape: OperationShape = {
       operation: `${method} ${path}`,
       kind: "rest",
-      effect,
+      effect: allowedRead && method === "POST" ? "read" : effect,
       ...(loginFlow ? { loginFlow: true as const } : {}),
       ...(navigation ? { navigation: true as const } : {}),
       ...(allowedRead ? { allowedRead: true as const } : {}),
@@ -451,7 +495,7 @@ export class CaptureRecorder {
       request: request({ ...(query ? { query } : {}), ...(body ? { body } : {}) }),
       ...noOutcome(),
     };
-    return { seq: this.seq++, calls: [{ key: `rest ${host} ${method} ${path}`, shape }], effect, loginFlow, allowedRead, serverAction, url: url.href, where };
+    return { seq: this.seq++, calls: [{ key: `rest ${host} ${method} ${path} ${pageLoad(base) ? "page" : "call"}`, shape }], effect, loginFlow, allowedRead, serverAction, url: url.href, where };
   }
 
   /**
@@ -568,8 +612,8 @@ export class CaptureRecorder {
     return planned.calls.some((c) => c.shape.effect === "write" && (c.shape.operation === op || this.nameOf(c.shape) === op)) || planned.where.some((w) => w.includes(op));
   }
 
-  record(planned: Planned, outcome: { response?: ResponseInfo; aborted?: boolean; headers?: Record<string, string> }) {
-    const { response, aborted = false } = outcome;
+  record(planned: Planned, outcome: { response?: ResponseInfo; aborted?: boolean; headers?: Record<string, string>; noAnswer?: "cancelled" | "stream" | "longPoll" }) {
+    const { response, aborted = false, noAnswer } = outcome;
     const contentType = response ? mediaType(header(response.headers, "content-type")) : undefined;
     let splitBodies: unknown[] | null = null;
     let parsed: ReturnType<typeof parseJson> | undefined;
@@ -606,6 +650,9 @@ export class CaptureRecorder {
       }
       shape.seen = 1;
       shape.aborted = aborted ? 1 : 0;
+      if (noAnswer === "cancelled") shape.cancelled = 1;
+      else if (noAnswer === "stream") shape.streams = 1;
+      else if (noAnswer === "longPoll") shape.longPolls = 1;
       if (contentType === "text/x-component") shape.rsc = true;
       if (response) {
         const body: BodyShape =
@@ -807,10 +854,29 @@ export class CaptureRecorder {
     return [...merged.values()];
   }
 
+  /** The asset family of an Operation left out by its content types: a read whose every answer is of that one family. */
+  private typeAssetOf(shape: OperationShape, url: string): AssetFamily | undefined {
+    if (shape.effect !== "read" || shape.responses.length === 0) return undefined;
+    const { pathname } = new URL(url);
+    const families = new Set(shape.responses.map((r) => typeAsset(pathname, r.contentType)));
+    return families.size === 1 ? [...families][0] : undefined;
+  }
+
+  /** The calls left out of operations() as assets, counted by family (#307), so nothing vanishes silently. */
+  assets(): Partial<Record<AssetFamily, number>> {
+    const counts = { ...this.assetsByPath };
+    for (const { shape, url } of this.ops.values()) {
+      const family = this.typeAssetOf(shape, url);
+      if (family) counts[family] = (counts[family] ?? 0) + shape.seen;
+    }
+    return counts;
+  }
+
   /** Operations in the order the frontend first called them, with value-like path segments redacted. */
   operations(): OperationShape[] {
     const merged = new Map<string, { first: number; shape: OperationShape; url: string }>();
     for (const [key, { first, shape, url }] of this.ops) {
+      if (this.typeAssetOf(shape, url)) continue;
       let k = key;
       let s = shape;
       if (shape.pages) s = { ...s, pages: [...new Set(shape.pages.map((p) => this.redactValues(p, true)))] };
@@ -821,7 +887,7 @@ export class CaptureRecorder {
         const path = this.restPath(shape);
         if (path !== shape.path) {
           s = { ...s, path, operation: `${shape.method} ${path}` };
-          k = `rest ${shape.host} ${shape.method} ${path}`;
+          k = `rest ${shape.host} ${shape.method} ${path} ${pageLoad(shape) ? "page" : "call"}`;
         }
       }
       const existing = merged.get(k);

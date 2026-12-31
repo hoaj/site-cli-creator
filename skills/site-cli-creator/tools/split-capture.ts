@@ -35,14 +35,16 @@ function readExplore(skillDir: string): { dir: string; index: ExploreIndex } {
   return { dir, index };
 }
 
-/** The one entry `op` names: its Operation name, or its shape file when the name is on several hosts. */
+/** The one entry `op` names: its Operation name, or its shape file when the name is on several hosts or is both a page load and a call. */
 function choose(entries: CaptureEntry[], op: string): CaptureEntry {
   const byFile = entries.find((e) => e.file === op);
   if (byFile) return byFile;
   const named = entries.filter((e) => e.operation === op);
   if (named.length === 1) return named[0] as CaptureEntry;
   if (named.length > 1) {
-    fail(`${op} is recorded on ${named.length} hosts: pass --op with one of its files instead (${named.map((e) => e.file).join(", ")})`);
+    const what =
+      new Set(named.map((e) => e.host)).size === named.length ? `is recorded on ${named.length} hosts` : "is recorded as a page load and as a call (XHR or fetch) to it";
+    fail(`${op} ${what}: pass --op with one of its files instead (${named.map((e) => e.file).join(", ")})`);
   }
   fail(`not in captures/${EXPLORE}/index.json: ${op}`);
 }
@@ -79,7 +81,7 @@ await runTool(async () => {
       op: {
         type: "string",
         multiple: true,
-        help: "an Operation the Task needs, as captures/explore/index.json names it (operation), or its shape file when the name is on several hosts: the Task's own Operations and the chain that supplies their variables",
+        help: "an Operation the Task needs, as captures/explore/index.json names it (operation), or its shape file when the name is on several hosts or is both a page load and a call: the Task's own Operations and the chain that supplies their variables",
       },
       "start-path": {
         type: "string",
@@ -137,7 +139,9 @@ await runTool(async () => {
       (o) => o !== e && !o.navigation && !o.loginFlow && !o.serverAction && !o.rsc && o.effect === "read" && o.aborted < o.seen && (o.pages ?? []).some((p) => (e.pages ?? []).includes(p)),
     );
     if (reads.length) {
-      warnings.push(`${e.operation} is a page load, and its page also called reads (${reads.map((o) => o.operation).join(", ")}): keep those instead when they carry the Task's data (JSON, or HTML inside JSON), and drop the page load (reference/add-task.md step 3).`);
+      // A call to the page load's own path shares its name (#271): its file tells them apart.
+      const names = reads.map((o) => (o.operation === e.operation ? `${o.operation} (${o.file})` : o.operation));
+      warnings.push(`${e.operation} is a page load, and its page also called reads (${names.join(", ")}): keep those instead when they carry the Task's data (JSON, or HTML inside JSON), and drop the page load (reference/add-task.md step 3).`);
     }
   }
   return { task, dir, startPath, operations: chosen.map((e) => ({ operation: e.operation, file: e.file })), ...(warnings.length ? { warnings } : {}) };
