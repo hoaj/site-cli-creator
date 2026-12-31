@@ -200,7 +200,7 @@ describe("planIssues", () => {
     expect(p!.body).toContain("dailyCheck: false");
   });
 
-  test("a bare 403 on a skill with no sign-in is a possible block of the runner's address, filed as (blocked) after three days; every other auth Drift stays Drift (#299)", () => {
+  test("a bare 403 on a skill with no sign-in is a possible block of the runner's address: held back while a walls file is in use, filed as its Drift after three days; every other auth Drift stays Drift (#299)", () => {
     const NONE: Skill = { ...SKILL, auth: "none" };
     const FP403 = "shop:shop:GET /api/items/{id}:auth::403";
     const check = (...fps: string[]) => classify(3, JSON.stringify({ error: { kind: "drift", message: "m", drifts: fps.map((fingerprint, i) => ({ operation: `op${i}`, fingerprint, diff: [] })) } }));
@@ -222,19 +222,51 @@ describe("planIssues", () => {
     // A login skill's 403 after a fresh sign-in stays Drift.
     const login = check(FP403);
     expect(lastingWall(SKILL, login, {}, now)).toBe(login);
-    // Three days: one check: issue, (blocked), label bug, naming the Fingerprint and how to tell Drift from the runner's address.
+    // Without a walls file from earlier runs (no --walls, an evicted cache), it is Drift at once, and no row starts.
+    const plain = check(FP403);
+    const none: Record<string, string> = {};
+    expect(lastingWall(NONE, plain, none, now, false)).toBe(plain);
+    expect(none).toEqual({});
+    // Three days: its Drift issue, titled with the Fingerprint, label drift, with a note on how to tell Drift from the runner's address.
     const lasting = lastingWall(NONE, check(FP403), { "shop:shop:http-403": "2026-11-14T05:30:00Z" }, now);
-    expect(lasting).toMatchObject({ result: "error", kind: "blocked" });
-    const [p] = planIssues(NONE, lasting, [], undefined, [], "acme/shop-plugin");
-    expect(p).toMatchObject({ title: "check: shop:shop: the daily check failed (blocked)", labels: ["bug"] });
-    expect(p!.body).toContain(`\`${FP403}\``);
+    expect(lasting).toMatchObject({ result: "drift", kind: "http-403" });
+    const [p] = planIssues(NONE, lasting, [], undefined, [], "acme/shop-plugin", now);
+    expect(p).toMatchObject({ title: FP403, labels: ["drift"] });
+    expect(p!.existing).toBeUndefined();
     expect(p!.body).toContain("on every run since 2026-11-14T05:30:00Z");
+    expect(p!.body).toContain("runner's address");
     expect(p!.body).toContain("skills/shop/bin/shop check");
     expect(p!.body).toContain("`fix` mode");
     expect(p!.body).toContain("`SITE_CLI_PROXY` repository secret");
     expect(p!.body).toContain("dailyCheck: false");
     // A bot wall's (blocked) issue keeps its own text.
     expect(planIssues(NONE, classify(5, JSON.stringify({ error: { kind: "network", blocked: "challenge page" } })), [], undefined, [], "acme/shop-plugin")[0]!.body).not.toContain("403");
+  });
+
+  test("a bare 403 that lasted is filed as its Drift, never under the (blocked) check: title that another wall's issue holds (#299, review)", () => {
+    const NONE: Skill = { ...SKILL, auth: "none" };
+    const FP403 = "shop:shop:GET /api/items/{id}:auth::403";
+    const now = Date.parse("2026-11-17T05:20:00Z");
+    const lasting = lastingWall(NONE, classify(3, JSON.stringify({ error: { kind: "drift", message: "m", drifts: [{ operation: "op0", fingerprint: FP403, diff: [] }] } })), { "shop:shop:http-403": "2026-11-14T05:30:00Z" }, now);
+    const wall = "check: shop:shop: the daily check failed (blocked)";
+    const plans = planIssues(NONE, lasting, [{ number: 5, title: wall, state: "OPEN" }], undefined, [{ number: 6, title: wall, state: "CLOSED", closedAt: "2026-11-16T00:00:00Z", labels: [] }], "acme/shop-plugin", now);
+    expect(plans).toHaveLength(1);
+    expect(plans[0]).toMatchObject({ title: FP403, labels: ["drift"] });
+    expect(plans[0]!.existing).toBeUndefined();
+  });
+
+  test("a bare 403 that lasted keeps Drift's fix tracking: an open issue or an unreleased fix stands for it, a released fix that did not work gets a new issue that links it (#299, review)", () => {
+    const NONE: Skill = { ...SKILL, auth: "none" };
+    const FP403 = "shop:shop:GET /api/items/{id}:auth::403";
+    const now = Date.parse("2026-11-17T05:20:00Z");
+    const lasting = lastingWall(NONE, classify(3, JSON.stringify({ error: { kind: "drift", message: "m", drifts: [{ operation: "op0", fingerprint: FP403, diff: [] }] } })), { "shop:shop:http-403": "2026-11-14T05:30:00Z" }, now);
+    expect(planIssues(NONE, lasting, [{ number: 7, title: FP403, state: "OPEN" }], undefined, [], "acme/shop-plugin", now)[0]!.existing).toBe(7);
+    expect(planIssues(NONE, lasting, [], undefined, [{ number: 4, title: FP403, state: "CLOSED", closedAt: "2026-11-10T00:00:00Z", labels: [{ name: "fixed-in:v1.3.0" }] }], "acme/shop-plugin", now)[0]!.existing).toBe(4);
+    const [back] = planIssues(NONE, lasting, [], undefined, [{ number: 3, title: FP403, state: "CLOSED", closedAt: "2026-11-16T00:00:00Z", labels: [{ name: "fixed-in:v1.2.3" }] }], "acme/shop-plugin", now);
+    expect(back).toMatchObject({ title: FP403, labels: ["drift"] });
+    expect(back!.existing).toBeUndefined();
+    expect(back!.body).toContain("reported before in #3");
+    expect(back!.body).toContain("has come back");
   });
 
   test("a secret the workflow does not pass, or one with no session in it, is said in the issue itself", () => {
@@ -472,7 +504,7 @@ test("main: a sign-in wall seen on every run for a day is filed once as a check:
   }
 });
 
-test("main: a bare 403 on a skill with no sign-in opens no Drift issue: only the summary, until every run for three days met it, then one check: issue (#299)", () => {
+test("main: a bare 403 on a skill with no sign-in, while a walls file is in use, opens no issue: only the summary, until every run for three days met it, then its Drift issue (#299)", () => {
   const root = pluginRoot("main-403", "none");
   const dir = join(tmp, "walls-403");
   const walls = join(dir, "walls.json");
@@ -497,6 +529,9 @@ test("main: a bare 403 on a skill with no sign-in opens no Drift issue: only the
     const plant = (since: string) => (mkdirSync(dir, { recursive: true }), writeFileSync(walls, JSON.stringify({ "shop:shop:http-403": since })));
     const titles = () => created.map((c) => c[c.indexOf("--title") + 1]);
     const summary = join(tmp, "summary-403.md");
+    // A walls file from an earlier run.
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(walls, "{}");
     expect(main(args, exec, { GITHUB_STEP_SUMMARY: summary })).toBe(0);
     expect(created).toEqual([]);
     expect(readFileSync(summary, "utf8")).toContain("| shop | 1.2.3 | network |");
@@ -506,9 +541,56 @@ test("main: a bare 403 on a skill with no sign-in opens no Drift issue: only the
     expect(created).toEqual([]);
     plant(hoursAgo(69));
     expect(main(args, exec, {})).toBe(0);
-    expect(titles()).toEqual(["check: shop:shop: the daily check failed (blocked)"]);
-    expect(created[0]).toContain("bug");
-    expect(bodies[0]).toContain(`\`${FP403}\``);
+    expect(titles()).toEqual([FP403]);
+    expect(created[0]).toContain("drift");
+    expect(bodies[0]).toContain("runner's address");
+    expect(bodies[0]).toContain("`SITE_CLI_PROXY` repository secret");
+  } finally {
+    err.mockRestore();
+  }
+});
+
+test("main: without a walls file from earlier runs (no --walls, a cache GitHub evicted, a file that does not parse) a bare 403 on a skill with no sign-in is Drift at once (#299, review)", () => {
+  const root = pluginRoot("main-403-nowalls", "none");
+  const err = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const FP403 = "shop:shop:GET /api/items/{id}:auth::403";
+    const forbidden = { code: 3, stdout: JSON.stringify({ error: { kind: "drift", message: "m", drifts: [{ operation: "GET /api/items/:id", fingerprint: FP403, diff: [] }] } }), stderr: "" };
+    const created: string[][] = [];
+    const bodies: string[] = [];
+    const exec: Exec = (cmd, opts = {}) => {
+      if (cmd[0] === "bash") return { code: 0, stdout: "", stderr: "" };
+      if (cmd[0] === "gh" && cmd[2] === "list") return { code: 0, stdout: "[]", stderr: "" };
+      if (cmd[0] === "gh") {
+        created.push(cmd);
+        bodies.push(opts.stdin ?? "");
+        return { code: 0, stdout: "https://github.com/acme/shop-plugin/issues/9\n", stderr: "" };
+      }
+      return forbidden;
+    };
+    const args = ["--root", root, "--repo", "acme/shop-plugin"];
+    const titles = () => created.map((c) => c[c.indexOf("--title") + 1]);
+    // No --walls.
+    expect(main(args, exec, {})).toBe(0);
+    expect(titles()).toEqual([FP403]);
+    expect(created[0]).toContain("drift");
+    expect(bodies[0]).not.toContain("runner's address");
+    // A file that is not there.
+    const gone = join(tmp, "walls-403-gone", "walls.json");
+    expect(main([...args, "--walls", gone], exec, {})).toBe(0);
+    expect(titles()).toEqual([FP403, FP403]);
+    expect(created[1]).toContain("drift");
+    expect(JSON.parse(readFileSync(gone, "utf8"))).toEqual({});
+    // A file that does not parse.
+    const broken = join(tmp, "walls-403-broken", "walls.json");
+    mkdirSync(join(tmp, "walls-403-broken"), { recursive: true });
+    writeFileSync(broken, '{"shop:shop:http-403":"2026-');
+    expect(main([...args, "--walls", broken], exec, {})).toBe(0);
+    expect(titles()).toEqual([FP403, FP403, FP403]);
+    // The file the second run wrote holds the next one back.
+    expect(main([...args, "--walls", gone], exec, {})).toBe(0);
+    expect(created).toHaveLength(3);
+    expect(Object.keys(JSON.parse(readFileSync(gone, "utf8")))).toEqual(["shop:shop:http-403"]);
   } finally {
     err.mockRestore();
   }

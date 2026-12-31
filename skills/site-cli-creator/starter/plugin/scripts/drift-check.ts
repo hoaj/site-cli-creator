@@ -9,8 +9,9 @@
 //                     the same title the Feedback skill writes, so a user's report and the daily
 //                     check never file the same Drift twice (and, like it, a closed one counts
 //                     while its fix is not released yet); on a skill with no sign-in, a check whose every
-//                     Drift is a bare HTTP 403 (an `auth` Fingerprint ending in 403) is handled like Imunify360
-//                     below instead (kind http-403, filed as (blocked)), since from a runner it is as often a block of its address
+//                     Drift is a bare HTTP 403 (an `auth` Fingerprint ending in 403) is held back like Imunify360
+//                     below (kind http-403, summary only) while --walls reads a file from earlier runs, then filed as
+//                     that Drift with a note that it may be the runner's address; without such a file, as Drift at once
 //   exit 1/2 (error)  "check: <plugin>:<skill>: the daily check failed (<kind>)", label bug
 //   exit 4 (session)  "ci-session: <plugin>:<skill>: …", label ci-session: the CI session expired
 //   exit 5 (network)  reported in the run's summary only; a rate limit (blocked "rate-limit") always; a sign-in wall (blocked "sign-in-wall") too, until it
@@ -33,7 +34,7 @@ export type Result = "ok" | "drift" | "error" | "session" | "no-session" | "netw
 /** `dailyCheck`: site.ts's answer to add-skill's question; false keeps the skill out of the daily check. */
 export type Skill = { plugin: string; skill: string; dir: string; version: string; auth: "login" | "none"; dailyCheck: boolean };
 export type Drift = { operation: string; fingerprint: string; diff: unknown[] };
-/** `unfiled`: Drift entries with no Fingerprint to file under (they turn the run red). `drifts` of a network or error outcome: the bare 403s it stands for (bare403). */
+/** `unfiled`: Drift entries with no Fingerprint to file under (they turn the run red). `drifts` of a network outcome of kind http-403: the bare 403s it holds back (bare403). */
 export type Outcome = { result: Result; detail: string; drifts: Drift[]; kind?: string; unfiled?: number };
 export type Issue = { number: number; title: string; state: "OPEN" | "CLOSED"; closedAt?: string; labels?: { name: string }[] };
 /** `isolated`: the child sees none of this job's secrets (SESSION_*, ACCOUNT_*, GH_TOKEN, GITHUB_TOKEN, and SECRETS_JSON, which older workflows set). */
@@ -149,7 +150,7 @@ const BARE_403 = ":auth::403";
 /**
  * On a skill with no sign-in, a check whose every Drift is a bare 403: the CLI reports it as Drift (SPEC §10), but from a
  * runner it is as often a block of the runner's address, which a home connection passes (#299). A day the site did not
- * answer, kind `http-403`, keeping its Drift entries for the issue lastingWall files. A check with any other Drift, or an
+ * answer, kind `http-403`, keeping its Drift entries, which lastingWall files as Drift once they have lasted. A check with any other Drift, or an
  * entry with no Fingerprint, stays Drift, its 403s with it.
  */
 function bare403(s: Skill, o: Outcome): Outcome {
@@ -161,12 +162,15 @@ function bare403(s: Skill, o: Outcome): Outcome {
 /**
  * A sign-in wall seen on every run for WALL_LASTS_MS is no busy address but a site that now wants a sign-in for the
  * content (SPEC §10): an error, filed once. So is Imunify360 on every run for ADDRESS_WALL_LASTS_MS: it refuses more
- * than the odd address; and so is a bare 403 on a skill with no sign-in (bare403, which runs first), the same way.
+ * than the odd address; and so is a bare 403 on a skill with no sign-in (bare403, which runs first), the same way, but
+ * filed as its Drift (kind `http-403`, which planIssues gives a note that it may be the runner's address).
+ * `held` is false when the run read no walls file (no --walls, a local run, a cache GitHub evicted, a file that does not
+ * parse): no row can be told, so a bare 403 stays Drift at once (#299).
  * `walls` holds, per `<plugin>:<skill>` (Imunify360's with `:imunify360` after it, a bare 403's with `:http-403`), when
  * the wall was first seen in an unbroken row of walled runs (drift-check.yml keeps the file between runs); any other outcome ends the row.
  */
-export function lastingWall(s: Skill, o: Outcome, walls: Record<string, string>, now = Date.now()): Outcome {
-  o = bare403(s, o);
+export function lastingWall(s: Skill, o: Outcome, walls: Record<string, string>, now = Date.now(), held = true): Outcome {
+  if (held) o = bare403(s, o);
   const signIn = `${s.plugin}:${s.skill}`;
   const address = `${signIn}:imunify360`;
   const forbidden = `${signIn}:http-403`;
@@ -180,7 +184,7 @@ export function lastingWall(s: Skill, o: Outcome, walls: Record<string, string>,
   if (now - Date.parse(walls[key]) < (byAddress ? ADDRESS_WALL_LASTS_MS : WALL_LASTS_MS)) return o;
   if (o.kind === "http-403") {
     const ops = o.drifts.map((d) => d.operation || d.fingerprint).join(", ");
-    return { result: "error", detail: `the site has answered a bare HTTP 403 to ${ops} on every run since ${walls[key]}`, drifts: o.drifts, kind: "blocked" };
+    return { result: "drift", detail: `the site has answered a bare HTTP 403 to ${ops} on every run since ${walls[key]}`, drifts: o.drifts, kind: "http-403" };
   }
   if (o.kind === "imunify360") return { result: "error", detail: `the site's Imunify360 has refused the runner on every run since ${walls[key]}`, drifts: [], kind: "blocked" };
   return { result: "error", detail: `the site has shown the runner its sign-in page on every run since ${walls[key]}`, drifts: [], kind: "sign-in-wall" };
@@ -263,6 +267,7 @@ export function planIssues(s: Skill, o: Outcome, open: Issue[], runUrl: string |
           JSON.stringify(d.diff ?? [], null, 2),
           "```",
           back ? `\nThis Drift was reported before in #${back.number}${fixedIn(back) === null ? ", closed without a released fix," : ""} and has come back.` : "",
+          o.kind === "http-403" ? `\n${o.detail[0]!.toUpperCase()}${o.detail.slice(1)}, with no bot protection's page: on a site with no sign-in that is as often the runner's address being refused, which a home connection passes, as a change on the site. Run it locally first (\`skills/${s.skill}/bin/${s.skill} check\`): when it fails there too, it is this Drift (an empty 403 often wants the headers that name the frontend app). When it passes there, it is the runner's address, which no Contract change fixes: a proxy in the \`SITE_CLI_PROXY\` repository secret, which drift-check.yml passes to the check, or \`transport: "browser"\` in \`skills/${s.skill}/cli/src/site.ts\` if Chrome gets through; else set \`dailyCheck: false\` there to leave the skill out.` : "",
           "",
           "Fix it with site-cli-creator's `fix` mode. Filed by the daily drift check." + run,
         ].join("\n"),
@@ -279,9 +284,7 @@ export function planIssues(s: Skill, o: Outcome, open: Issue[], runUrl: string |
     // Its check would pass locally: only the CI session is wrong, and `detail` says how (names, never a value).
     const what = o.kind === "secret"
       ? `The daily check of \`${s.plugin}\` ${s.version}, skill \`${s.skill}\`, has no session to run with: ${o.detail} (README: Daily drift check).`
-      : o.kind === "blocked" && o.drifts.length > 0
-        ? `The daily \`check\` of \`${s.plugin}\` ${s.version}, skill \`${s.skill}\`, reported Drift that may be a block of the runner's address. ${o.detail[0]!.toUpperCase()}${o.detail.slice(1)}, with no bot protection's page (${o.drifts.map((d) => `\`${d.fingerprint}\``).join(", ")}): on a site with no sign-in that is as often the runner's address, which a home connection passes, so it was not filed as Drift. Run it locally (\`skills/${s.skill}/bin/${s.skill} check\`): when it fails there too, it is Drift: fix that Fingerprint with site-cli-creator's \`fix\` mode (an empty 403 often wants the headers that name the frontend app). When it passes there, it is the runner's address: a proxy in the \`SITE_CLI_PROXY\` repository secret, which drift-check.yml passes to the check, or \`transport: "browser"\` in \`skills/${s.skill}/cli/src/site.ts\` if Chrome gets through; else set \`dailyCheck: false\` there to leave the skill out.`
-        : `The daily \`check\` of \`${s.plugin}\` ${s.version}, skill \`${s.skill}\`, failed with kind \`${o.kind}\` instead of passing or reporting Drift.${blocked} Run it locally (\`skills/${s.skill}/bin/${s.skill} check\`) to see the envelope.`;
+      : `The daily \`check\` of \`${s.plugin}\` ${s.version}, skill \`${s.skill}\`, failed with kind \`${o.kind}\` instead of passing or reporting Drift.${blocked} Run it locally (\`skills/${s.skill}/bin/${s.skill} check\`) to see the envelope.`;
     return [{
       title,
       labels: ["bug"],
@@ -417,13 +420,13 @@ export function fileIssues(plans: IssuePlan[], repo: string, exec: Exec, dryRun:
   return numbers;
 }
 
-/** The --walls file, or none when it is missing or does not parse (a run cancelled while writing it): a new row starts. */
-function readWalls(file: string): Record<string, string> {
+/** The --walls file, or null when it is missing or does not parse (a cache GitHub evicted, a run cancelled while writing it): a new row starts, and a bare 403 is not held back this run. */
+function readWalls(file: string): Record<string, string> | null {
   try {
     const walls: unknown = JSON.parse(readFileSync(file, "utf8"));
     if (walls && typeof walls === "object" && !Array.isArray(walls)) return walls as Record<string, string>;
   } catch {}
-  return {};
+  return null;
 }
 
 export function main(argv: string[], exec: Exec = realExec, env: Record<string, string | undefined> = process.env): number {
@@ -431,7 +434,9 @@ export function main(argv: string[], exec: Exec = realExec, env: Record<string, 
   const repo = flag(argv, "--repo") ?? env.GITHUB_REPOSITORY ?? "__REPO__";
   const runUrl = flag(argv, "--run-url");
   const wallsFile = flag(argv, "--walls");
-  const walls = wallsFile ? readWalls(wallsFile) : {};
+  // A bare 403 is held back only when a walls file from earlier runs carries its row (lastingWall's `held`).
+  const read = wallsFile ? readWalls(wallsFile) : null;
+  const walls = read ?? {};
   const dryRun = argv.includes("--dry-run");
   const secrets: Record<string, string> = {};
   for (const [k, v] of Object.entries(env)) if ((k.startsWith("SESSION_") || k.startsWith("ACCOUNT_")) && v) secrets[k] = v;
@@ -453,7 +458,7 @@ export function main(argv: string[], exec: Exec = realExec, env: Record<string, 
       // One skill's crash (a binary install.sh did not leave) must not stop the others.
       o = { result: "error", detail: `check could not run: ${(e as Error).message}`.slice(0, 300), drifts: [], kind: "crash" };
     }
-    o = lastingWall(s, o, walls);
+    o = lastingWall(s, o, walls, Date.now(), read !== null);
     if (wallsFile && !dryRun) {
       mkdirSync(dirname(wallsFile), { recursive: true });
       writeFileSync(wallsFile, JSON.stringify(walls));
