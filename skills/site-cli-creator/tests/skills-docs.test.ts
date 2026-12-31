@@ -418,6 +418,15 @@ describe("SPEC behaviours in the skills", () => {
     expect(spec.split("## 3. The Task loop")[1]!.split("## 4.")[0]).toContain("issues/290");
   });
 
+  test("an unattended run stops at the card step when the spec leaves a personal: field's keep, coarsen or drop choice out, and never keeps it by default (#279, #290, review)", () => {
+    const card = read(join(GEN, "reference/add-task.md")).split("## 4. Card")[1]!.split("## 5. Generate")[0]!;
+    const unattended = card.split("\n").find((l) => l.startsWith("**Without a person to accept it**")) ?? "";
+    for (const s of ["on a public site, whether to keep, coarsen or drop a field the card flags `personal:`", "stop and report instead of guessing", "the `personal:` line with the keep, coarsen or drop choice the spec gave for each field"]) expect(unattended).toContain(s);
+    expect(unattended).not.toContain("the maintainer may still choose to coarsen or drop it");
+    const loop = read(join(REPO, "SPEC.md")).split("## 3. The Task loop")[1]!.split("## 4.")[0]!;
+    expect(loop.split("\n").find((l) => l.trim().startsWith("An unattended run, with nobody to accept the cards"))).toContain("and, on a public site, whether to keep, coarsen or drop each field the card flags `personal:`");
+  });
+
   test("add-task step 5 says how to look at a field's value: from source with a loose schema, on stdout only (#292)", () => {
     const generate = read(join(GEN, "reference/add-task.md")).split("## 5. Generate")[1]!.split("## 6.")[0]!;
     for (const s of ["**A choice that depends on what a field holds**", "`z.unknown()`", "SITE_CLI_NONINTERACTIVE=1 bun src/main.ts <noun> <verb>", "on stdout only", "outside the Capture's guards"]) expect(generate).toContain(s);
