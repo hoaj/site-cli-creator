@@ -1,9 +1,11 @@
 // What a Capture keeps of one Operation (a shape file, and its entry in index.json), and how two
 // observations of it become one. Shapes only: recorder.ts makes them.
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { mergeBodies, type BodyShape } from "./body-shape";
 import type { GraphqlCall } from "./graphql";
 import { mergeHtmlInJson, type HtmlInJson } from "./html-outline";
-import { mergeOptional, mergeShapes, type Shape } from "./shape";
+import { mergeOptional, mergeShapes, parseJson, type Shape } from "./shape";
 
 export type Effect = "read" | "write";
 
@@ -32,6 +34,7 @@ export function markers(op: Markers): Markers {
 export type OperationShape = {
   operation: string;
   kind: "graphql" | "rest";
+  /** `read` for a POST --allow-read let through that is no GraphQL mutation: the effect its draft declares (#315), though the Capture still treated the call as a write when deciding what to abort. */
   effect: Effect;
   /** A persisted GraphQL query sent by POST with only a hash: nothing shows whether it writes, so the Capture treated it as a write. Decide its effect yourself. */
   effectUnknown?: true;
@@ -39,7 +42,7 @@ export type OperationShape = {
   loginFlow?: true;
   /** A page load (a document request), not an API call. */
   navigation?: true;
-  /** Let through because --allow-read named it; a merged Operation keeps it only when every observation had it. */
+  /** Let through because --allow-read named it; a merged Operation drops it when another observation is a write without it (#259, #315). */
   allowedRead?: true;
   /** A Next.js server action (a POST with a `next-action` header): an RPC into the page's server code, never an Operation. */
   serverAction?: true;
@@ -71,7 +74,16 @@ export type OperationShape = {
   responses: ResponseShape[];
   seen: number;
   aborted: number;
+  /** Calls recorded without an answer because the page cancelled them itself (not the Capture's abort, no page load in its tab since): a new Capture cannot change that (#317). Absent when none. */
+  cancelled?: number;
+  /** Calls recorded without an answer because it was a stream still open when the Capture ended (#317). Absent when none. */
+  streams?: number;
+  /** Calls still under way when the Capture ended that were sent after an earlier call of the same Operation in this Capture had answered (a long poll's next round), recorded without an answer (#317). Absent when none. */
+  longPolls?: number;
 };
+
+/** A page load (a `document` request), as against a call (XHR, fetch, event stream) to the same method and path: the Capture keeps them apart (#271). */
+export const pageLoad = (op: Pick<OperationShape, "resourceType">) => op.resourceType === "document";
 
 /** One Operation as a Capture's index.json lists it. */
 export type CaptureEntry = Pick<OperationShape, "operation" | "kind" | "effect" | "method" | "host" | "path" | "pages" | "seen" | "aborted"> &
@@ -144,8 +156,14 @@ export function mergeOperation(a: OperationShape, b: OperationShape): OperationS
     seen: a.seen + b.seen,
     aborted: a.aborted + b.aborted,
   };
-  // Unlike the other markers: one --allow-read observation must not draft another's write as a read (#259).
-  if (!(a.allowedRead && b.allowedRead)) delete merged.allowedRead;
+  for (const k of ["cancelled", "streams", "longPolls"] as const) {
+    const n = (a[k] ?? 0) + (b[k] ?? 0);
+    if (n) merged[k] = n;
+    else delete merged[k];
+  }
+  // One ordinary write (a write without --allow-read) keeps a merged Operation a write (#259); an observation that is itself a read keeps the other's (#315).
+  const plainWrite = (o: OperationShape) => o.effect === "write" && !o.allowedRead;
+  if (!(a.allowedRead || b.allowedRead) || plainWrite(a) || plainWrite(b)) delete merged.allowedRead;
   return merged;
 }
 
@@ -155,16 +173,67 @@ function allOptional(shape: Shape | undefined): Shape | undefined {
   return { ...shape, optional: Object.keys(shape.fields).sort() };
 }
 
-/** File names for the shape files: the Operation name made path-safe, unique within one Capture. */
-export function shapeFileNames(ops: OperationShape[], originHost: string): string[] {
+/**
+ * What a failed Capture's index.json says (#281, #317): undefined when its --script did not fail; else the write that
+ * went through before it failed (`wrote`, by name), the shape files of those that can be drafted (`files`: listed as a
+ * write, with a recorded answer) and the names of those that cannot (`unanswered`: no such file).
+ */
+export function failedCapture(dir: string): { wrote: string[]; files: string[]; unanswered: string[] } | undefined {
+  const read = (file: string): any => {
+    if (!existsSync(file)) return undefined;
+    try {
+      const parsed = parseJson(readFileSync(file, "utf8"));
+      return parsed.ok ? parsed.value : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  const index = read(join(dir, "index.json"));
+  if (index?.scriptFailed !== true) return undefined;
+  const wrote: string[] = typeof index.wrote === "string" ? index.wrote.split(", ") : [];
+  const entries: any[] = Array.isArray(index.operations) ? index.operations : [];
+  const answered = entries.filter((e) => {
+    if (!wrote.includes(e?.operation) || e.effect !== "write") return false;
+    const responses = read(join(dir, String(e.file)))?.responses;
+    return Array.isArray(responses) && responses.length > 0;
+  });
+  return { wrote, files: answered.map((e) => String(e.file)), unanswered: wrote.filter((w) => !answered.some((e) => e.operation === w)) };
+}
+
+/** A REST shape file's name before the clash suffix: the Operation name made path-safe, `call` adding -xhr. */
+function restBase(op: Pick<OperationShape, "method" | "path" | "host">, originHost: string, call: boolean): string {
+  const name = `${op.method}-${op.path.replace(/:id/g, "id").replace(/^\/|\/$/g, "") || "root"}${call ? "-xhr" : ""}`;
+  return pathSafe(op.host === originHost ? name : `${op.host}-${name}`);
+}
+
+const pathSafe = (name: string) => name.replace(/[^A-Za-z0-9_.-]+/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "") || "operation";
+
+/** Whether a shape file is named as a call's `-xhr` file (#271): never a page load's, nor a name its path alone gives. */
+export function isCallFile(file: string, op: OperationShape): boolean {
+  if (op.kind !== "rest" || pageLoad(op)) return false;
+  const base = file.replace(/(?:-\d+)?\.shape\.json$/, "");
+  return base === restBase(op, op.host, true) || base === restBase(op, "", true);
+}
+
+/**
+ * File names for the shape files: the Operation name made path-safe, unique within one Capture. A REST call (no page
+ * load) gets -xhr when this Capture holds the page load of its host, method and path (#271); else when the earlier
+ * Capture of the Task held the call, -xhr exactly when its file there was one; else when any of the skill's Captures
+ * holds that page load. So a call's file name changes only when its page load joins the same Capture.
+ */
+export function shapeFileNames(ops: OperationShape[], originHost: string, skill: { earlier?: CaptureEntry[]; others?: CaptureEntry[] } = {}): string[] {
   const used = new Set<string>();
+  const isCall = (op: OperationShape) => {
+    if (op.kind !== "rest" || pageLoad(op)) return false;
+    const same = (e: Pick<OperationShape, "host" | "method" | "path">) => e.host === op.host && e.method === op.method && e.path === op.path;
+    if (ops.some((o) => o.kind === "rest" && pageLoad(o) && same(o))) return true;
+    // Every earlier match counts: a write page load has no `navigation`, so its entry matches beside the call's.
+    const before = (skill.earlier ?? []).filter((e) => e.kind === "rest" && !e.navigation && same(e));
+    if (before.length) return before.some((e) => isCallFile(e.file, op));
+    return [...(skill.earlier ?? []), ...(skill.others ?? [])].some((e) => e.kind === "rest" && e.navigation === true && same(e));
+  };
   return ops.map((op) => {
-    let base =
-      op.kind === "graphql"
-        ? op.operation
-        : `${op.method}-${op.path.replace(/:id/g, "id").replace(/^\/|\/$/g, "") || "root"}`;
-    if (op.host !== originHost) base = `${op.host}-${base}`;
-    base = base.replace(/[^A-Za-z0-9_.-]+/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "") || "operation";
+    const base = op.kind === "graphql" ? pathSafe(op.host === originHost ? op.operation : `${op.host}-${op.operation}`) : restBase(op, originHost, isCall(op));
     let name = base;
     for (let i = 2; used.has(name.toLowerCase()); i++) name = `${base}-${i}`;
     used.add(name.toLowerCase());

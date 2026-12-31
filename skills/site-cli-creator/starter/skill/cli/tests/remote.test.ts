@@ -25,7 +25,7 @@ afterEach(async () => {
   home.cleanup();
 });
 
-type Start = { env?: Record<string, string>; now?: () => number; port?: number; readOnly?: boolean };
+type Start = { env?: Record<string, string>; now?: () => number; port?: number; readOnly?: boolean; site?: string };
 
 /** On a fresh port (tried again if it was taken meanwhile), unless the test names one. */
 const startRemote = (opts: Start = {}) => (opts.port ? startOn(opts.port, opts) : withFreePort((port) => startOn(port, opts)));
@@ -34,7 +34,7 @@ async function startOn(port: number, opts: Start) {
   const f = fakeFetch(happySite);
   const d = makeDeps(f.fetch, home.dir);
   saveSession(home.dir, { headers: {}, ids: { customerId: "C-1" } });
-  const full = makeApp(makeSite(), d.deps);
+  const full = makeApp(makeSite(opts.site ? { site: opts.site } : {}), d.deps);
   const app = opts.readOnly ? { ...full, commands: [full.commands[0]!] } : full;
   const config = remoteConfig({ OWNER_PASSWORD: PW, PUBLIC_URL: `http://127.0.0.1:${port}`, ...opts.env }, { port });
   const notes: string[] = [];
@@ -139,6 +139,14 @@ describe("Server sign-in over HTTP", () => {
     const call = await (await mcp(base, tokens.access_token, "tools/call", { name: "products_show", arguments: { all: true } })).json();
     const cli = await run(["products", "show", "--all"], makeApp(makeSite(), deps));
     expect(textOf(call.result)).toEqual(cli.output as object);
+  });
+
+  test("the sign-in page names site.ts's site, not the origin, when it is set (#308)", async () => {
+    const { base } = await startRemote({ site: "https://www.acme.example" });
+    const client = await (await register(base)).json();
+    const html = await (await authorizePage(base, client.client_id, pkce().challenge)).text();
+    expect(html).toContain("<b>www.acme.example</b>");
+    expect(html).not.toContain("<b>shop.example.test</b>");
   });
 
   test("the sign-in page names the site and the client, warns about writes, and is not cached", async () => {

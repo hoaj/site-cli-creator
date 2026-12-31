@@ -176,6 +176,27 @@ describe("split-capture.ts", () => {
     expect(r.out.error.message).toContain("capture.ts --skill-dir");
   });
 
+  test("#271: a page load and a call to its path share a name: the error says so, and each is chosen by its file", () => {
+    const both: Entry[] = [
+      { operation: "GET /webshop", kind: "rest", effect: "read", host: "www.example.dk", file: "GET-webshop.shape.json", pages: ["/webshop"], navigation: true, html: true },
+      { operation: "GET /webshop", kind: "rest", effect: "read", host: "www.example.dk", file: "GET-webshop-xhr.shape.json", pages: ["/webshop"], html: true },
+    ];
+    for (const e of both) writeFileSync(join(explore, e.file), shape(e));
+    const index = JSON.parse(readFileSync(join(explore, "index.json"), "utf8"));
+    index.operations.push(...both.map((e) => ({ ...e, method: "GET", path: "/", seen: 1, aborted: 0 })));
+    writeFileSync(join(explore, "index.json"), `${JSON.stringify(index, null, 2)}\n`);
+    const r = split(["--task", "listing-search", "--op", "GET /webshop"]);
+    expect(r.code).toBe(1);
+    expect(r.out.error.message).toContain(
+      "GET /webshop is recorded as a page load and as a call (XHR or fetch) to it: pass --op with one of its files instead (GET-webshop.shape.json, GET-webshop-xhr.shape.json)",
+    );
+    const picked = split(["--task", "listing-search", "--op", "GET-webshop-xhr.shape.json"]);
+    expect(picked.code, JSON.stringify(picked.out)).toBe(0);
+    // The page load's warning names the call by its file, since both share the Operation name.
+    const page = split(["--task", "listing-page", "--op", "GET-webshop.shape.json"]);
+    expect(page.out.warnings?.join("")).toStartWith("GET /webshop is a page load, and its page also called reads (GET /webshop (GET-webshop-xhr.shape.json)): ");
+  });
+
   test("--help lists every flag, exit 0", () => {
     const r = runTool(SPLIT, ["--help"]);
     expect(r.code).toBe(0);

@@ -15,7 +15,7 @@ import { mountsForm } from "./login";
 import { escapeRegExp, forbiddenRequest, neverList, neverRuleLabel } from "./never";
 import type { Operation } from "./operation";
 import { ensureProfileDir } from "./session";
-import { effectiveOrigin, isLoginHost, isSignInWall, refreshGrant, signedOutSelector, signedOutUrl, signInWallSelector, tokenMatches, type NeverRule, type Site } from "./site";
+import { effectiveOrigin, isLoginHost, isSignInWall, refreshGrant, signedOutSelector, signedOutUrl, signInWallSelector, siteUrl, tokenMatches, type NeverRule, type Site } from "./site";
 
 /**
  * Checks write Operations; returns one entry per Operation, null when its request still matches.
@@ -417,11 +417,11 @@ async function checkOne(
   if (!captured && refreshRefused) {
     throw new Failure(
       "session",
-      `The CLI's Chrome profile needed to renew its sign-in to ${site.origin} (a refresh grant to login.refresh.from), which check --writes never lets a page send from that profile: its refresh token is the one the CLI renews with. So ${op.name} could not be checked. A fresh \`login\` helps when the page keeps its access token; if it renews on every load, sign in with \`login --from-profile <the Capture's profile>\` and check again.`,
+      `The CLI's Chrome profile needed to renew its sign-in to ${siteUrl(site)} (a refresh grant to login.refresh.from), which check --writes never lets a page send from that profile: its refresh token is the one the CLI renews with. So ${op.name} could not be checked. A fresh \`login\` helps when the page keeps its access token; if it renews on every load, sign in with \`login --from-profile <the Capture's profile>\` and check again.`,
     );
   }
   if (!captured && (signedOut || onLoginPath)) {
-    throw new Failure("session", `${signIn[0]!.toUpperCase()}${signIn.slice(1)} is signed out of ${site.origin}, so ${op.name} could not be checked.`);
+    throw new Failure("session", `${signIn[0]!.toUpperCase()}${signIn.slice(1)} is signed out of ${siteUrl(site)}, so ${op.name} could not be checked.`);
   }
   // The write was never sent, so unlike a write call this wall is a block too (SPEC §10): it passes with time.
   if (walled) {

@@ -4,7 +4,7 @@
 // | variables fail Zod                                     | input, nothing sent                  |
 // | site.never forbids the request (any hop, any hook)     | bug (NeverSent), nothing sent        |
 // | transport error, 5xx (after retries)                   | network                              |
-// | 429: one wait for a Retry-After of 60 s or less, else the retries (a longer one: none); still 429 | network, blocked "rate-limit" |
+// | 429: one wait for a Retry-After of 60 s or less, else the retries (a longer one: none); still 429; ctx.callEach: one shared wait for all its calls (#296); a hook's ctx.fetch: at once, no wait | network, blocked "rate-limit" |
 // | GraphQL data null + server error code (after retries)  | network (INTERNAL*, SERVICE_UNAVAILABLE) |
 // | a write: a transport error, 5xx or server error code (not a connection that never opened) | network, writeNotResent, not sent again |
 // | login: 401/403, or a read's redirect to a login host   | renew (login.refresh), else sign in again; retry; still → drift auth |
@@ -16,6 +16,7 @@
 // | none: 401/403 (a persisted-query row below aside)      | rerun bootstrap, retry; still → drift auth |
 // | none, a read: a redirect to a signInWall path, or a 2xx HTML answer showing signInWall.selector | network, blocked "sign-in-wall", not retried |
 // | a GraphQL write that ran (root data) with UNAUTHENTICATED | drift auth, not sent again, no renew (no login step) |
+// | a read's answer its Contract declares notFound (a listed status, or a redirect hop to notFound.redirectTo on the origin) | null; under check (notFoundIsDrift): drift http (code = the status, or the 3xx); login: a redirect to it before the run has shown the Session current (fresh, renewed, sessionProbe 2xx, an earlier Operation answered) first reauthenticates and sends once more |
 // | 404/405                                                | drift http (code = status)           |
 // | GraphQL validation error                               | drift graphql                        |
 // | GraphQL: a persisted query's hash unknown (with persistedQuery) | drift graphql PERSISTED_QUERY_NOT_FOUND |
@@ -32,7 +33,7 @@
 // the table holds as it is. A WebMCP Operation calls its page's tool instead (callTool, runtime/webmcp.ts): its page's
 // sign-in, 401/403, bot-wall, sign-in-wall, 5xx/429 and site.never answers are classified as a request's are.
 import { existsSync } from "node:fs";
-import type { Call } from "./command";
+import { CALL_EACH_CONCURRENCY, CALL_EACH_MAX, type Call, type PartialReason } from "./command";
 import { ContractError, DryRun, Failure, NeverConflict, ProfileUnavailable, notResentNext, rateLimitFailure, signInStep, signInWallFailure, type Account, type DiffEntry, type Surface } from "./envelope";
 import { blockHost, blockSignal, retryAfterMs, RETRY_AFTER_CAP_MS, RATE_LIMIT } from "./bot-wall";
 import { PAGE_REQUEST_TIMEOUT_MS, type PageSeen } from "./chrome-context";
@@ -43,11 +44,11 @@ import { extractHtml, extraValues, HtmlPage, htmlMatches, isHtmlType, type HtmlC
 import { driftFingerprint, errorName, fieldPath, zodDiff, type BreakType } from "./fingerprint";
 import { withSiteHeaders } from "./browser-headers";
 import { forbiddenOperation, forbiddenRequest, guardFetch, hopDrops, NeverSent } from "./never";
-import type { Operation } from "./operation";
+import { notFoundProblem, type Operation } from "./operation";
 import { rejectedFields } from "./rejected-fields";
 import { schemaDiff, type ToolAnswer, type ToolFound, type ToolSignedOut, type WebMcpTransport } from "./webmcp";
 import { bootstrapStamp, loadSession, saveSession, stateDir, withRenewLock, type Session } from "./session";
-import { decodeJwt, effectiveOrigin, isRedirectHost, isSignInWall, nonInteractive, SIGN_IN_WALL, signedOutSelector, signedOutUrl, signInWallSelector, type BootstrapCtx, type Env, type Fetch, type NeverRule, type PageRequest, type RefreshConfig, type Site, type SiteCtx } from "./site";
+import { decodeJwt, effectiveOrigin, isRedirectHost, isSignInWall, nonInteractive, SIGN_IN_WALL, signedOutSelector, signedOutUrl, signInWallSelector, siteUrl, type BootstrapCtx, type Env, type Fetch, type NeverRule, type PageRequest, type RefreshConfig, type Site, type SiteCtx } from "./site";
 
 // Where these lived before 0.27.0: a plugin's own code or tests may import them from here.
 export { blockHost, blockSignal } from "./bot-wall";
@@ -155,9 +156,10 @@ function pageOf(answer: Answer): HtmlPage {
  * - "signed-out": its sign-in, as a redirect to a login `host`, a redirect to a login.paths page (`path`)
  *   or a page showing login.signedOutSelector (`selector`);
  * - "offsite": a redirect to another origin (but a read's to a site.redirectHosts host), or more redirects than fetchFollowing follows;
- * - "blocked": the refusal of the bot protection `by` (bot-wall.ts), or a signed-out site's sign-in wall (`by` SIGN_IN_WALL).
+ * - "blocked": the refusal of the bot protection `by` (bot-wall.ts), or a signed-out site's sign-in wall (`by` SIGN_IN_WALL);
+ * - "not-found": a redirect hop to the Operation's notFound.redirectTo.
  */
-type AnswerEnd = { kind: "signed-out"; by: "host" | "path" | "selector" } | { kind: "offsite" } | { kind: "blocked"; by: string };
+type AnswerEnd = { kind: "signed-out"; by: "host" | "path" | "selector" } | { kind: "offsite" } | { kind: "blocked"; by: string } | { kind: "not-found" };
 
 /** A signed-out answer, as a message names it. */
 const SIGN_IN_ANSWERS = { host: "a redirect to a login host", path: "a redirect to its sign-in page", selector: "its sign-in form" };
@@ -319,12 +321,41 @@ function requestUrl(input: Parameters<Fetch>[0], origin: string): string {
   return new URL(url, origin).href;
 }
 
+/** callEach's shared 429 pause (#296): every send of its calls waits it out; `waits` counts the pauses begun. */
+type CallEachPause = { until: Promise<void>; waits: number };
+
+/** Waits out `pause`, also one begun meanwhile; returns the pauses begun by then: the epoch of the request sent next. */
+async function pausedFor(pause: CallEachPause): Promise<number> {
+  for (let p = pause.until; ; p = pause.until) {
+    await p;
+    if (p === pause.until) return pause.waits;
+  }
+}
+
+/** A 429 handed back to callEach, which waits once for all its calls; `epoch`: the pauses begun when it was sent. */
+class RateLimited {
+  constructor(readonly waitMs: number | undefined, readonly epoch: number) {}
+}
+
+/** The failures callEach may stop on with a partial result (#293): a sign-in wall or a rate limit, never another. */
+function partialReason(e: unknown): PartialReason | undefined {
+  const blocked = e instanceof Failure ? e.details.blocked : undefined;
+  return blocked === SIGN_IN_WALL || blocked === RATE_LIMIT ? (blocked as PartialReason) : undefined;
+}
+
 export class Client {
   readonly site: Site;
   readonly deps: Deps & { plainFetch: Fetch };
   readonly confirm: boolean;
   /** True once this run signed in or bootstrapped, and from the start with reauth false: a further 401/403 is Drift. */
   fresh = false;
+  private reauthing?: Promise<boolean>;
+  /** Bumped when the Session's headers are replaced (a renewal, a sign-in, a bootstrap); dropRefresh, onDisk and listAccounts keep the headers and leave it. */
+  private sessionGeneration = 0;
+  /** The blocks this Client's hooks met (a bot wall, a 429): a renew that caught one and returned null keeps its token (#314). */
+  private readonly hookBlocks: { count: number; last?: Failure } = { count: 0 };
+  /** check sets it: its ids come from `needs` and name items that exist, so a notFound answer is Drift (#273). */
+  notFoundIsDrift = false;
   /** True once this run asked login.sessionProbe whether the saved session is still signed in. */
   private probed = false;
   /** True once login.sessionProbe answered 2xx in this run: the Session it sent is current (#154 review). */
@@ -388,7 +419,7 @@ export class Client {
     if (cached) this.deps.note("bootstrap or the plugin version changed since session.json was saved: rerunning bootstrap");
     if (this.site.auth === "login" && this.surface === "mcp") {
       // Never signed in: nothing for a headless refresh to find, so don't spend Chrome launches on it.
-      throw new Failure("session", `There is no sign-in to ${this.site.origin} yet.`);
+      throw new Failure("session", `There is no sign-in to ${siteUrl(this.site)} yet.`);
     }
     if (this.site.auth === "login") return this.signInOrFail();
     if (this.site.bootstrap && this.reauth === true) return this.bootstrap();
@@ -459,16 +490,24 @@ export class Client {
     const send = base ?? this.deps.fetch;
     const chrome = base ? undefined : this.deps.cookies;
     const domain = siteDomain(this.origin);
+    const block = (f: Failure) => {
+      this.hookBlocks.count++;
+      this.hookBlocks.last = f;
+      return f;
+    };
     const fetch: Fetch = async (input, init) => {
       const res = await send(input, init);
       // A hook's request (bootstrap's first one, renew's) meets a bot wall as often as an Operation:
-      // the same block, never a bug in the hook. Read as the Operations read an answer.
+      // the same block, never a bug in the hook. Read as the Operations read an answer. So is a 429: a
+      // hook's own request is never waited for or sent again (#314).
       const location = res.status >= 300 && res.status < 400 ? res.headers.get("location") : null;
       const text = location ? undefined : await res.clone().text().catch(() => undefined);
       const blocked = location
         ? blockHost(new URL(location, requestUrl(input, this.origin)))
         : blockSignal(res.status, res.headers, text === undefined ? undefined : parsedBody(text));
-      if (blocked) throw this.blockedFailure("site.ts", blocked);
+      if (blocked) throw block(this.blockedFailure("site.ts", blocked));
+      // After the wall's check, so a captcha wall's 429 stays the wall's.
+      if (res.status === 429) throw block(rateLimitFailure(this.origin, retryAfterMs(res.headers.get("retry-after"), Date.now())));
       // Only the site's own cookies: a hook may call another host (an identity provider).
       if (onSiteDomain(domain, new URL(requestUrl(input, this.origin)).hostname)) for (const [name, value] of setCookiePairs(res.headers)) set.set(name, value);
       return res;
@@ -482,7 +521,14 @@ export class Client {
       ids: { ...session.ids },
       refresh: { ...session.refresh },
       decodeJwt,
-      call: caller.call,
+      call: (async (op: Operation, vars: unknown) => {
+        try {
+          return await caller.call(op, vars as never);
+        } catch (e) {
+          if (e instanceof Failure && e.details.blocked) block(e);
+          throw e;
+        }
+      }) as Call,
     };
   }
 
@@ -512,6 +558,7 @@ export class Client {
     const keepOld = !!options?.keepRefresh && !signedIn.exchanged && !!previous && sameLogin(previous, ids) && previous.fromProfile === options?.fromProfile;
     const refresh = signedIn.refresh ?? (keepOld ? previous!.refresh : undefined);
     this.session = saveSession(this.dir, { headers, ids, ...(refresh && { refresh }), ...(options?.fromProfile && { fromProfile: options.fromProfile }) });
+    this.sessionGeneration++;
     this.persisted = true;
     this.fresh = true;
     this.signedInHere = true;
@@ -562,12 +609,15 @@ export class Client {
   /** One renew call (under the lock when the session is saved): see renew(). */
   private async trade(refresh: RefreshConfig, current: Session): Promise<boolean> {
     if (refresh.from !== undefined && Object.keys(current.refresh ?? {}).length === 0) return false; // nothing kept to trade
-    this.deps.note(`renewing the sign-in to ${this.site.origin} with its refresh token`);
+    this.deps.note(`renewing the sign-in to ${siteUrl(this.site)} with its refresh token`);
     let renewed: Awaited<ReturnType<typeof refresh.renew>>;
     const adopt = ({ headers, refresh: rotated }: NonNullable<typeof renewed>) => this.adopt({ ...current, headers, ...(rotated && { refresh: rotated }), savedAt: new Date().toISOString() });
     // A refusal is remembered even when renew catches it: nothing left, so the record stays.
     const before = this.refusals.count;
     const refused = () => (this.refusals.count > before ? this.refusals.last : undefined);
+    // So is a block (a bot wall, a 429): the site never took the token.
+    const blocksBefore = this.hookBlocks.count;
+    const blockedBy = () => (this.hookBlocks.count > blocksBefore ? this.hookBlocks.last : undefined);
     const plain = this.deps.plainFetch;
     for (let attempt = 0; ; attempt++) {
       // Plain fetch, never transport "browser"'s Chrome; bounded, and cancelled when time runs out,
@@ -586,14 +636,9 @@ export class Client {
           if (!neverSent(e) && !(e instanceof Failure && e.details.blocked)) this.dropRefresh(current);
           throw caught;
         }
-        // A bot wall refused the token request: the site never took the token, which stays, and
-        // Chrome signs in instead (a real browser may pass where a plain request was refused).
-        if (e instanceof Failure && e.details.blocked) {
-          this.renewBlocked = e.details.blocked;
-          const why = e.details.blocked === RATE_LIMIT ? "was rate limited by the site (HTTP 429)" : `was refused as automated traffic (bot protection: ${e.details.blocked})`;
-          this.deps.note(`renewing the sign-in ${why}; signing in with Chrome instead`);
-          return false;
-        }
+        // A block (a bot wall, a 429) renew met, thrown as it is or caught and followed by an error of its own: the site never took the token (#314 review).
+        const wall = e instanceof Failure && e.details.blocked ? e : blockedBy();
+        if (wall) return this.renewWasBlocked(wall.details.blocked!);
         // The error's name only: its message may carry what the site sent.
         const name = errorName(e);
         if (neverSent(e) && attempt < this.deps.retryDelays.length) {
@@ -619,6 +664,9 @@ export class Client {
       throw refusal;
     }
     if (!renewed?.headers) {
+      // renew caught a block and answered null: no refusal of the token.
+      const wall = blockedBy();
+      if (wall) return this.renewWasBlocked(wall.details.blocked!);
       // Refused: perhaps because another run spent the token meanwhile. Its session wins, and a
       // session.json another run already changed is left as it is.
       const disk = this.onDisk(current);
@@ -627,6 +675,17 @@ export class Client {
       return false;
     }
     return adopt(renewed);
+  }
+
+  /**
+   * A bot wall or a 429 answered the token request: the site never took the token, which stays, and
+   * Chrome signs in instead (a real browser may pass where a plain request was refused).
+   */
+  private renewWasBlocked(blocked: string): false {
+    this.renewBlocked = blocked;
+    const why = blocked === RATE_LIMIT ? "was rate limited by the site (HTTP 429)" : `was refused as automated traffic (bot protection: ${blocked})`;
+    this.deps.note(`renewing the sign-in ${why}; signing in with Chrome instead`);
+    return false;
   }
 
   /** Forgets a refresh record that is spent or may be: it is never sent again. */
@@ -662,6 +721,7 @@ export class Client {
    */
   private async adopt(next: Session, fromDisk = false): Promise<true> {
     this.session = this.persisted && !fromDisk ? saveSession(this.dir, next) : next;
+    this.sessionGeneration++;
     this.renewed = true;
     await this.deps.release?.();
     return true;
@@ -708,13 +768,13 @@ export class Client {
       throw new Failure(
         "session",
         this.surface === "mcp"
-          ? `The saved sign-in to ${this.site.origin} has expired, and a tool call does not open Chrome to sign in.`
-          : `The saved sign-in to ${this.site.origin} has expired and SITE_CLI_NONINTERACTIVE=1 is set, so Chrome was not opened.`,
+          ? `The saved sign-in to ${siteUrl(this.site)} has expired, and a tool call does not open Chrome to sign in.`
+          : `The saved sign-in to ${siteUrl(this.site)} has expired and SITE_CLI_NONINTERACTIVE=1 is set, so Chrome was not opened.`,
       );
     }
     this.deps.note("opening Chrome: sign in there to continue");
     const s = await this.signIn(false, { keepRefresh: true });
-    if (!s) throw new Failure("session", `Sign-in to ${this.site.origin} did not complete.`);
+    if (!s) throw new Failure("session", `Sign-in to ${siteUrl(this.site)} did not complete.`);
     return s;
   }
 
@@ -726,6 +786,7 @@ export class Client {
     const ctx = (): BootstrapCtx => ({ ...this.siteCtx(empty, false), pageRequest: (url, match) => this.pageRequest(url, match) });
     const r = await this.withRefusals(() => this.site.bootstrap!(ctx()), true);
     this.session = saveSession(this.dir, { headers: r.headers ?? {}, ids: r.ids ?? {}, bootstrapStamp: bootstrapStamp(this.site) });
+    this.sessionGeneration++;
     this.persisted = true;
     this.fresh = true;
     this.endIfNotResent(mark);
@@ -753,6 +814,14 @@ export class Client {
     if ("request" in seen) return seen.request;
     if ("blocked" in seen) throw this.blockedFailure("site.ts", seen.blocked, true);
     throw new ContractError(`ctx.pageRequest: ${href} sent no request matching ${String(match)} within ${PAGE_REQUEST_TIMEOUT_MS / 1000} s`);
+  }
+
+  /**
+   * This run has shown the Session current: it signed in, renewed or bootstrapped, login.sessionProbe answered 2xx, or the
+   * site answered an earlier Operation of the run with it (`answered`; #154, #273 review).
+   */
+  private sessionProven(): boolean {
+    return this.fresh || this.renewed || this.probeSignedIn || this.log.answered;
   }
 
   /**
@@ -823,10 +892,22 @@ export class Client {
   }
 
   /**
+   * Concurrent auth failures (callEach) share one renewal or sign-in. One that failed (false, or thrown) stays the answer for
+   * the rest of the run, so no sign-in is tried twice; one that succeeded is forgotten, for a refusal of the new Session.
+   */
+  private reauthenticate(): Promise<boolean> {
+    if (this.reauthing) return this.reauthing;
+    const once = this.reauthenticateOnce();
+    this.reauthing = once;
+    once.then((ok) => { if (ok && this.reauthing === once) this.reauthing = undefined; }, () => {});
+    return once;
+  }
+
+  /**
    * After a 401/403: renew with the refresh token, else sign in again (login), or rerun bootstrap
    * (none). False when there is nothing left to try, so the refusal is Drift.
    */
-  private async reauthenticate(): Promise<boolean> {
+  private async reauthenticateOnce(): Promise<boolean> {
     if (this.fresh) return false;
     if (this.reauth === "renew") return this.renew();
     if (this.site.auth === "login") {
@@ -840,7 +921,8 @@ export class Client {
     return true;
   }
 
-  call: Call = (async (op: Operation, vars: unknown) => {
+  /** The variables as `op.variables` parses them; input, with nothing sent, when they fail it or would leave the Contract's path. */
+  private validVariables(op: Operation, vars: unknown): unknown {
     const v = op.variables.safeParse(vars);
     if (!v.success) {
       const issues = v.error.issues.map((i) => `${fieldPath(i.path, op.variables) || "(variables)"}: ${i.message}`).join("; ");
@@ -848,24 +930,46 @@ export class Client {
     }
     // A path variable that would leave the Contract's path is input, before the dry run (#265).
     if (op.rest) restPath(op, v.data);
+    return v.data;
+  }
+
+  call: Call = ((op: Operation, vars: unknown) => this.perform(op, vars)) as Call;
+
+  private async perform(op: Operation, vars: unknown, pause?: CallEachPause): Promise<unknown> {
+    const problem = notFoundProblem(op, this.site);
+    if (problem) throw new ContractError(problem);
+    const data = this.validVariables(op, vars);
     // Before the dry run too: a request the CLI never sends is no dry run to confirm.
-    const built = this.prebuild(op, v.data);
+    const built = this.prebuild(op, data);
     const never = forbiddenOperation(this.site, op) ?? built?.rule;
     if (never) this.refuse(new NeverSent(never, op.name));
-    if (op.effect === "write" && !this.confirm) throw new DryRun(op.name, v.data);
+    if (op.effect === "write" && !this.confirm) throw new DryRun(op.name, data);
     await this.ensureSession();
     await this.probeSession();
-    if (op.webmcp) return this.callTool(op, v.data);
+    if (op.webmcp) return this.callTool(op, data);
+    let sentGen = 0;
     const attempt = async (): Promise<Answer> => {
-      const answer = await this.send(op, v.data, built?.req);
+      sentGen = this.sessionGeneration;
+      const answer = await this.send(op, data, built?.req, pause);
       const why = unsafeToResend(op, answer);
       // Whichever answer it is: the first, or the resend's after a renew.
       return why ? this.refuseResend(op, answer, why) : answer;
     };
+    // Sent again at once when a renewal, sign-in or bootstrap replaced the Session since it was sent (callEach), else after reauthenticating.
+    const anew = async (): Promise<boolean> => sentGen !== this.sessionGeneration || (await this.reauthenticate());
     let res = await attempt();
     // Renew, then sign in (or rerun bootstrap): each at most once a run, so this ends. A bot wall
     // is no sign-out: no sign-in gets past it, so none is spent on it.
-    while (res.end?.kind !== "blocked" && this.isAuthFailure(op, res) && (await this.reauthenticate())) res = await attempt();
+    let doubted = false;
+    for (;;) {
+      while (res.end?.kind !== "blocked" && this.isAuthFailure(op, res) && (await anew())) res = await attempt();
+      // A login site may send an expired Session to the page notFound.redirectTo names too: before the run has shown the
+      // Session current, renew (else sign in) and send once more; that answer stands, the same redirect then is notFound (#273 review).
+      if (doubted || res.end?.kind !== "not-found" || this.site.auth !== "login" || (sentGen === this.sessionGeneration && this.sessionProven())) break;
+      doubted = true;
+      if (!(await anew())) break;
+      res = await attempt();
+    }
     if (res.end?.kind === "blocked") throw this.blockedFailure(op, res.end.by);
     if (this.isAuthFailure(op, res)) throw this.authFailure(op, res);
     // The site took the Session (after any renewal or sign-in), whatever classify makes of the answer. Not a hook's
@@ -877,7 +981,73 @@ export class Client {
       this.log.writeSent = true;
     }
     return this.classify(op, res);
-  }) as Call;
+  }
+
+  /**
+   * ctx.callEach (#296): one read Operation per item. Every item's variables are checked before anything is sent. The first
+   * item goes alone, so a sign-in, renewal or bootstrap happens once; then at most CALL_EACH_CONCURRENCY at once. A 429
+   * pauses all of them once. Items whose answer is `notFound` are left out; the rest keep the order of `varsList`.
+   * A sign-in wall or that rate limit after at least one item returns them with `stopped` (#293); any other failure throws.
+   */
+  async callEach(op: Operation, varsList: unknown[]): Promise<{ items: { vars: unknown; result: unknown }[]; stopped?: PartialReason }> {
+    if (op.effect !== "read" || op.webmcp) throw new ContractError(`callEach(${op.name}): callEach takes a read Operation sent as a request (REST, GraphQL or HTML), not a write or a WebMCP tool`);
+    const n = varsList.length;
+    if (n > CALL_EACH_MAX) throw new ContractError(`callEach(${op.name}): ${n} items, more than CALL_EACH_MAX (${CALL_EACH_MAX}): pass at most the command's --limit, and give --limit .max(CALL_EACH_MAX)`);
+    const problem = notFoundProblem(op, this.site);
+    if (problem) throw new ContractError(problem);
+    for (const vars of varsList) this.validVariables(op, vars);
+    if (n === 0) return { items: [] };
+
+    const got = new Map<number, unknown>();
+    let next = 0;
+    let skipped = 0;
+    let stopped: { error: unknown } | undefined;
+    const pause: CallEachPause = { until: Promise.resolve(), waits: 0 };
+    const one = async (i: number) => {
+      for (;;) {
+        await pausedFor(pause);
+        if (stopped) return; // failed meanwhile: a wall is sent no more requests
+        try {
+          const result = await this.perform(op, varsList[i], pause);
+          if (result === null && op.notFound) skipped++;
+          else got.set(i, result);
+          return;
+        } catch (e) {
+          if (!(e instanceof RateLimited)) throw e;
+          if (stopped) throw rateLimitFailure(operationOrigin(op, this.site.origin, this.origin), e.waitMs);
+          const wait = e.waitMs ?? this.deps.retryDelays.at(-1) ?? 0;
+          if (e.epoch < pause.waits) continue; // sent before the shared wait started: it goes again after it
+          if (pause.waits > 0 || wait > RETRY_AFTER_CAP_MS) throw rateLimitFailure(operationOrigin(op, this.site.origin, this.origin), e.waitMs);
+          pause.waits++;
+          const seconds = Math.ceil(wait / 1000);
+          this.deps.note(e.waitMs === undefined ? `${op.name}: HTTP 429; pausing every call for ${seconds} s` : `${op.name}: HTTP 429, the site asked to wait ${seconds} s; pausing every call`);
+          pause.until = this.deps.sleep(wait);
+        }
+      }
+    };
+    const take = async () => {
+      const i = next++;
+      try {
+        await one(i);
+      } catch (error) {
+        // A failure that fails the command wins over an earlier one that would only make the result partial.
+        if (!stopped || (partialReason(stopped.error) && !partialReason(error))) stopped = { error };
+      }
+    };
+    const worker = async () => {
+      while (!stopped && next < n) await take();
+    };
+    await take();
+    if (!stopped) await Promise.all(Array.from({ length: Math.min(CALL_EACH_CONCURRENCY, n - 1) }, worker));
+
+    const items = [...got.keys()].sort((a, b) => a - b).map((i) => ({ vars: varsList[i], result: got.get(i) }));
+    if (skipped) this.deps.note(`${op.name}: ${skipped} of ${n} items no longer exist (notFound) and are left out`);
+    if (!stopped) return { items };
+    const reason = partialReason(stopped.error);
+    if (!reason || items.length === 0) throw stopped.error;
+    this.deps.note(`${op.name}: ${(stopped.error as Failure).message} Stopped after ${items.length} of ${n} items: the result is partial (partial.reason "${reason}").`);
+    return { items, stopped: reason };
+  }
 
   /** Ends a write that may have taken effect (unsafeToResend): it is never sent again, and the user checks on the site first. */
   private async refuseResend(op: Operation, res: Answer, why: "ran" | "signed-out"): Promise<never> {
@@ -898,7 +1068,7 @@ export class Client {
     // Session current: it signed in, renewed or bootstrapped, login.sessionProbe answered 2xx, or the site answered an earlier
     // Operation with it. A server that takes an expired token as no sign-in (a guest) still runs a guest-capable mutation and
     // refuses only the field that needs the user, so before that the Session is treated as one that may have expired (#154 review).
-    const stale = why === "signed-out" || !(this.fresh || this.renewed || this.probeSignedIn || this.log.answered);
+    const stale = why === "signed-out" || !this.sessionProven();
     // The write is not sent again, but the sign-in is still renewed where reauthenticate() would, so the next run is signed
     // in: login.refresh (plain fetch), else the headless sign-in from the profile, never headed Chrome (#150); on auth "none"
     // the bootstrap is rerun. Nothing proves the renewal took, so `next` keeps the login step for a run that ends this way
@@ -1113,7 +1283,7 @@ export class Client {
     return op.graphql !== undefined && unauthenticated(res.body);
   }
 
-  private async send(op: Operation, vars: unknown, prebuilt?: Request): Promise<Answer> {
+  private async send(op: Operation, vars: unknown, prebuilt?: Request, pause?: CallEachPause): Promise<Answer> {
     const session = this.session ?? (await this.ensureSession());
     const origin = operationOrigin(op, this.site.origin, this.origin);
     const built = prebuilt ? withSessionHeaders(op, prebuilt, session.headers) : buildRequest(op, vars, { origin, graphqlPath: this.site.graphqlPath, headers: session.headers });
@@ -1125,8 +1295,10 @@ export class Client {
       let res: Answer | undefined;
       let transport: string | undefined;
       let left = true;
+      // Under callEach every send, a resend after a renewal or a 5xx retry included, waits out the shared pause (#296 review).
+      const epoch = pause ? await pausedFor(pause) : 0;
       try {
-        res = await this.fetchFollowing(req);
+        res = await this.fetchFollowing(req, op.notFound?.redirectTo);
       } catch (e) {
         if (e instanceof Failure || e instanceof NeverSent) throw e; // no Chrome to send from (transport "browser"), or site.never
         transport = transportName(e);
@@ -1139,6 +1311,7 @@ export class Client {
       if (transport === undefined && res!.status === 429) {
         // A rate limit (SPEC §10): the site's own Retry-After, waited for once when it is short, else the retries; then blocked "rate-limit".
         const wait = retryAfterMs(res!.retryAfter, Date.now());
+        if (pause) throw new RateLimited(wait, epoch);
         if (!this.retry429) throw rateLimitFailure(where, wait);
         if (wait !== undefined && wait <= RETRY_AFTER_CAP_MS && !waited) {
           waited = true;
@@ -1167,7 +1340,7 @@ export class Client {
   }
 
   /** fetch with redirects followed by hand: a login-host redirect means logged out, an off-site one is reported. */
-  private async fetchFollowing(req: Request): Promise<Answer> {
+  private async fetchFollowing(req: Request, notFoundPath?: string): Promise<Answer> {
     let { url, method, body, headers, credentials } = req;
     // A read may pass through the site's own sign-in page on its way to the page (a valid session forwarded on): only an
     // answer that ends on a login.paths page is signed out. Any other method stops at the first hop onto one.
@@ -1200,6 +1373,7 @@ export class Client {
       if (read && isSignInWall(this.site, next.href, this.origin)) return redirect({ kind: "blocked", by: SIGN_IN_WALL });
       const signIn = signInPage(next.href); // `next` is resolved, so a relative Location counts too
       if (signIn === "host" || (signIn === "path" && !read)) return redirect({ kind: "signed-out", by: signIn });
+      if (notFoundPath !== undefined && next.origin === new URL(this.origin).origin && next.pathname === notFoundPath) return redirect({ kind: "not-found" });
       if (next.origin !== new URL(url).origin) {
         // site.redirectHosts: a read may follow the site to one of its own other hosts, without the headers fetch drops.
         if (!read || !isRedirectHost(this.site, next)) return redirect({ kind: "offsite" });
@@ -1225,6 +1399,7 @@ export class Client {
   private classify(op: Operation, res: Answer): unknown {
     const { status, body } = res;
     if (res.end?.kind === "offsite") return this.fail(op, "http", "", String(status), `the site now redirects this request elsewhere (HTTP ${status})`);
+    if (res.end?.kind === "not-found" || (!res.end && op.notFound?.status?.includes(status))) return this.notFound(op, res);
     if (status === 404 || status === 405) return this.fail(op, "http", "", String(status), `the site no longer serves this request (HTTP ${status})`);
     if (op.graphql !== undefined) {
       const errors = gqlErrors(body);
@@ -1252,6 +1427,13 @@ export class Client {
     }
     if (status < 200 || status >= 300) return this.fail(op, "http", "", String(status), `unexpected HTTP ${status}`);
     return this.parse(op, op.html ? this.pickHtml(op, op.html, res) : body);
+  }
+
+  /** The answer the Contract's `notFound` declares: null, or Drift under check (notFoundIsDrift). */
+  private notFound(op: Operation, res: Answer): null {
+    if (!this.notFoundIsDrift) return null;
+    const what = res.end?.kind === "not-found" ? `redirects this request to ${op.notFound!.redirectTo} (HTTP ${res.status})` : `answered HTTP ${res.status}`;
+    return this.fail(op, "http", "", String(res.status), `the site ${what}, which the Contract reads as notFound, though check sent an id from its needs`);
   }
 
   /** What `response` makes of the answer's value; a mismatch is zod Drift. */

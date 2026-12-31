@@ -2,13 +2,13 @@
 // its Contract. With --writes (or --op <write>) it also drives each write's trigger(page) in Chrome
 // (a window with site.browserWindow), intercepts the write request, compares its shape and aborts
 // it. A WebMCP Operation's tool, a write's too, is compared with its Contract on its page first, calling nothing
-// (Client.toolDrift). Never writes.
+// (Client.toolDrift). Never writes. Its ids come from `needs`, so an answer a Contract declares notFound is Drift (#273).
 import type { Client } from "./call";
 import { ContractError, Failure, type DriftEntry } from "./envelope";
 import { operationSegment } from "./fingerprint";
 import { isConstantNeed, isPickNeed, isSessionNeed, neverCheckable, neverCheckedWarning } from "./needs";
 import { neverProblems, NeverSent } from "./never";
-import type { Operation } from "./operation";
+import { notFoundProblem, type Operation } from "./operation";
 import { chromeWriteChecker, type WriteChecker } from "./write-check";
 
 // The write half, where it lived before 0.27.0: a plugin's own tests may import it from here.
@@ -105,6 +105,9 @@ export async function check(client: Client, operations: Operation[], options: Ch
   // A Contract for a request the CLI never sends is a bug in the plugin, whatever --op selects.
   const forbidden = neverProblems(client.site, operations);
   if (forbidden.length) throw new ContractError(`check: site.never forbids Operations in the registry: ${forbidden.join("; ")}`);
+  const notFound = operations.map((op) => notFoundProblem(op, client.site)).filter((p): p is string => p !== undefined);
+  if (notFound.length) throw new ContractError(`check: ${notFound.join("; ")}`);
+  client.notFoundIsDrift = true;
   const target = options.op ? findOperation(operations, options.op) : undefined;
   const selected = chainOrder(target ? withChain(operations, target.name) : operations);
   const rows: CheckRow[] = [];

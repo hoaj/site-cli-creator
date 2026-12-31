@@ -20,13 +20,13 @@ It takes the read Task's flags (`--origin`, `--login-host`, `--allow-read`, `--b
 - to show a write an agent should be able to make (add a note, change a setting), fill in the form and submit it once: every write is aborted before it leaves Chrome, so nothing changes on the site (the page may show an error), but the Capture records the write as a candidate;
 - then close the window, or press Enter in the terminal.
 
-The Capture lands in `<skill>/captures/explore/`, shapes only, like any other; capturing `--explore` again replaces it, unless the site refused the new walk (a refused page load, [add-task.md](add-task.md#2-capture-each-task)) or its `--script` failed: then it keeps the earlier one and exits 1. The output's `pages` lists each page in the order it was visited, as a path with ids and seen values redacted (`/bills/:id`; `host/path` on another host), with the calls it made. A page's own load is its `document` when it answered HTML: on a site whose data arrives in no JSON call, that page load is the Operation to keep ([contracts.md](contracts.md#html-operations)); elsewhere it is page chrome. Sign-in steps, server actions and RSC streams are left out of `pages`; they stay in `index.json`, where every Operation also has its own `pages`.
+The Capture lands in `<skill>/captures/explore/`, shapes only, like any other; capturing `--explore` again replaces it, unless the site refused the new walk (a refused page load, [add-task.md](add-task.md#2-capture-each-task)) or its `--script` failed: then it keeps the earlier one and exits 1. The output's `pages` lists each page in the order it was visited, as a path with ids and seen values redacted (`/bills/:id`; `host/path` on another host), with the calls it made (a call to a page load's own path shares its name, so it is listed with its shape file in parentheses: pass that file as `--op`). A page's own load is its `document` when it answered HTML: on a site whose data arrives in no JSON call, that page load is the Operation to keep ([contracts.md](contracts.md#html-operations)); elsewhere it is page chrome. Sign-in steps, server actions and RSC streams are left out of `pages`; they stay in `index.json`, where every Operation also has its own `pages`.
 
 An explore Capture drops what a page sends over a WebSocket after a click, as a read Capture does (add-task.md step 2, WebSockets): a page that updates live may stop updating or keep reconnecting until the next page load. When the site updates live, also tell the user that reloading such a page brings it back.
 
 When the output lists `sockets` and `hints` says the site sends data over a WebSocket, read it as [add-task.md](add-task.md) step 2 says (WebSockets): propose no Task whose data came only over a socket. When that holds for every page the user wants, no Task can be built: tell the user why (SPEC §11) and stop the mode here, before any card.
 
-Read the REST paths in `index.json` and the page paths in `pages` once, as for any Capture (add-task step 2): a segment that is still a name, a place or a word the user typed is a value; rename it to `:id`.
+Read the REST paths in `index.json` and the page paths in `pages` once, as for any Capture (add-task step 2): a segment that is still a name, a place or a word the user typed is a value; rename it to `:id` with `rename-segment.ts --task explore` (add-task step 2).
 
 ## 2. Candidate Tasks
 
@@ -47,7 +47,7 @@ For each chosen read Task, copy the Operations its card keeps (its own and the c
 bun <gen>/tools/split-capture.ts --skill-dir <skill> --task <slug> --op <operation> [--op <operation>]... [--start-path <path>]
 ```
 
-- `--op` is the Operation's name in `captures/explore/index.json`; when the same name was recorded on two hosts, pass its shape file instead (the error names both).
+- `--op` is the Operation's name in `captures/explore/index.json`; when the same name was recorded on two hosts, or as a page load and a call to its path, pass its shape file instead (the error names both).
 - The Task's start page (`startPath` in its `index.json`, which `fix` re-captures from) is the page that called the most of them. Pass `--start-path` with a path from `pages` when the Task starts elsewhere.
 - It refuses sign-in steps (they go in `site.ts`), page loads that answered no HTML, calls the explore Capture aborted (capture that Task on its own: `--write` for a write, `--allow-read` for a POST that only reads), and a slug that already has a Capture.
 

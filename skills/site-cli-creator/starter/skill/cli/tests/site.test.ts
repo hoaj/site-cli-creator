@@ -66,6 +66,13 @@ describe("siteProblems", () => {
     }
   });
 
+  test("site, when set, must be an http(s) URL (#308)", () => {
+    expect(siteProblems(makeSite({ site: "https://www.shop.example" }))).toEqual([]);
+    for (const site of ["www.shop.example", "ftp://shop.example", "", "Shop"]) {
+      expect(siteProblems(makeSite({ site })), JSON.stringify(site)).toContain("site must be an http(s) URL");
+    }
+  });
+
   // add-skill replaces the placeholders in this file too; then the unfilled case can't be built here.
   const starterCopy = ("__AUTH__" as string).startsWith("__");
   test.skipIf(!starterCopy)("unfilled placeholders are reported", () => {

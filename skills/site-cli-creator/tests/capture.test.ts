@@ -103,6 +103,11 @@ load();
 // A search word typed into --url (#249): capture.ts's next repeats it, and nothing else in the output does.
 const PLANTED_SEARCH = "Strandkiosken";
 
+// A page that fetches static assets next to its data (#307): a vector tile, a glyph range and an image file.
+const ASSETS_PAGE = `<!doctype html><html><body><script>
+Promise.all(["/tiles/14/8765/5123.pbf", "/glyphs/0-255.pbf", "/logo.png", "/data/profile"].map((u) => fetch(u))).then(() => (window.loaded = true));
+</script></body></html>`;
+
 // A frontend that names itself to its GraphQL server in request headers, as Apollo Client does (#250).
 const CLIENT_HEADERS_PAGE = `<!doctype html><html><body><script>
 fetch("/graphql", { method: "POST", headers: { "content-type": "application/json", "apollographql-client-name": "shop-web", "apollographql-client-version": "4.2.0" },
@@ -387,6 +392,16 @@ const UNANSWERED_PAGE = `<!doctype html><html><body><script>
 fetch("/data/profile").then((r) => r.json()).then(() => { fetch("/never-answers").catch(() => {}); window.loaded = true; });
 </script></body></html>`;
 
+const NO_ANSWER_PAGE = `<!doctype html><html><body><script>
+fetch("/api/stream").then((r) => { r.body.getReader().read(); window.streaming = true; });
+fetch("/api/poll").then((r) => r.json()).then(() => fetch("/api/poll?wait=1").catch(() => {}));
+fetch("/api/slow-report").catch(() => {});
+const c = new AbortController();
+fetch("/api/held-search", { signal: c.signal }).catch(() => {});
+setTimeout(() => c.abort(), 200);
+fetch("/data/profile").then((r) => r.json()).then(() => { window.loaded = true; });
+</script></body></html>`;
+
 function json(body: unknown, init: ResponseInit = {}) {
   return new Response(JSON.stringify(body), {
     ...init,
@@ -407,6 +422,7 @@ beforeAll(() => {
   work = mkdtempSync(join(tmpdir(), "capture-test-"));
   writeFileSync(join(work, "script.ts"), SCRIPT);
   writeFileSync(join(work, "loaded.ts"), "export default async (page) => {\n  await page.waitForFunction(() => window.loaded === true);\n};\n");
+  writeFileSync(join(work, "broken-write.ts"), `${SCRIPT.replace("export default", "const run =")}\nexport default async (page) => {\n  await run(page);\n  throw new Error('nope after the write');\n};\n`);
   writeFileSync(join(work, "broken.ts"), "export default async () => { throw new Error('nope'); };\n");
   writeFileSync(join(work, "signed-in.ts"), "export default async (page) => {\n  await page.waitForFunction(() => !!window.loaded);\n  const state = await page.evaluate(() => window.loaded);\n  if (state !== 'yes') throw new Error('page did not load: ' + state);\n};\n");
   // Opens the shop in a second window, closes the Task window, then never finishes on its own.
@@ -462,6 +478,7 @@ beforeAll(() => {
   writeFileSync(join(work, "events.ts"), "export default async (page) => {\n  await page.waitForFunction(() => window.loaded === true);\n  await page.click('#detail');\n  await page.waitForLoadState();\n};\n");
   writeFileSync(join(work, "pf.ts"), "export default async (page) => {\n  await page.click('#signin');\n  await page.waitForURL(/localhost/);\n  await page.waitForFunction(() => window.done === true);\n  if (await page.evaluate(() => window.token) !== 'yes') throw new Error('token exchange blocked');\n};\n");
   writeFileSync(join(work, "pf-stall.ts"), "export default async (page) => {\n  await page.waitForFunction(() => window.done === true);\n  throw new Error('signing in never finished');\n};\n");
+  writeFileSync(join(work, "long-poll.ts"), "export default async (page) => {\n  await page.waitForFunction(() => window.loaded === true && window.streaming === true);\n  await page.waitForTimeout(6_000);\n};\n");
   server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -477,6 +494,22 @@ beforeAll(() => {
       if (url.pathname === "/stuck-stylesheet") return new Response(STUCK_STYLESHEET_PAGE, { headers: { "content-type": "text/html" } });
       if (url.pathname === "/never-answers") {
         srv.timeout(req, 0); // Bun would close the idle connection after 10 s, and `load` would fire
+        return new Promise<Response>(() => {});
+      }
+      if (url.pathname === "/webshop") {
+        const fragment = req.headers.has("x-requested-with");
+        const body = fragment ? "<ul><li>b</li></ul>" : `<!doctype html><html><body><ul><li>a</li></ul><script>fetch("/webshop?page=2", { headers: { "x-requested-with": "XMLHttpRequest" } }).then((r) => r.text()).then(() => { window.loaded = true; });</script></body></html>`;
+        return new Response(body, { headers: { "content-type": "text/html" } });
+      }
+      if (url.pathname === "/no-answer") return new Response(NO_ANSWER_PAGE, { headers: { "content-type": "text/html" } });
+      if (url.pathname === "/api/stream") {
+        srv.timeout(req, 0);
+        const body = new ReadableStream({ start: (c) => c.enqueue(new TextEncoder().encode("data: 1\n\n")) });
+        return new Response(body, { headers: { "content-type": "text/event-stream" } });
+      }
+      if (url.pathname === "/api/poll" && !url.searchParams.has("wait")) return json({});
+      if (url.pathname === "/api/poll" || url.pathname === "/api/held-search" || url.pathname === "/api/slow-report") {
+        srv.timeout(req, 0);
         return new Promise<Response>(() => {});
       }
       if (url.pathname === "/guarded") return new Response(GUARDED_PAGE, { headers: { "content-type": "text/html" } });
@@ -558,6 +591,7 @@ beforeAll(() => {
       }
       if (url.pathname === "/partner/4711") return new Response('0:{"P":null}', { headers: { "content-type": "text/x-component" } });
       if (url.pathname === "/api/partners/4711") return json({ id: "4711", name: "Shop" });
+      if (url.pathname === "/assets-page") return new Response(ASSETS_PAGE, { headers: { "content-type": "text/html" } });
       if (url.pathname === "/search") return new Response(SEARCH_PAGE, { headers: { "content-type": "text/html" } });
       if (url.pathname === "/api/search/suppliers") return json({ items: [{ name: `${SEARCH_WORD} ApS`, id: CUSTOMER_ID }] });
       if (url.pathname === "/side-effect") return new Response(SIDE_EFFECT_PAGE, { headers: { "content-type": "text/html" } });
@@ -763,6 +797,26 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
     expect(add.aborted).toBe(1);
   }, 120_000);
 
+  test("#317: a --write Capture whose --script fails after the write names it and how to draft it; kept over an earlier Capture, it says the write went through", async () => {
+    writesReceived = [];
+    const skill = join(work, "failed-write-skill");
+    const first = await capture(skill, ["--script", join(work, "broken-write.ts"), "--write"]);
+    expect(first.code).toBe(1);
+    assertNoValues(first.everything);
+    expect(writesReceived).toEqual(["POST /api/notes"]);
+    expect(first.out.error.wrote).toBe("POST /api/notes");
+    expect(first.out.error.message).toContain("The write POST /api/notes went through before the script failed, so a new --write Capture would send it again: draft it from this Capture first");
+    expect(first.out.error.message).toContain(join(first.dir, "POST-api-notes.shape.json"));
+    expect(first.out.error.message).not.toContain("the next Capture of the Task replaces them");
+
+    const over = join(work, "failed-write-earlier-skill");
+    earlierCapture(over, "profile-show");
+    const second = await capture(over, ["--script", join(work, "broken-write.ts"), "--write"]);
+    expect(second.code).toBe(1);
+    expect(second.out.error.wrote).toBe("POST /api/notes");
+    expect(second.out.error.message).toContain("The write POST /api/notes went through all the same, and nothing of this Capture was written");
+  }, 180_000);
+
   test("read Task on a site that signs in: token and post-login steps go through, other writes do not", async () => {
     writesReceived = [];
     const r = await capture(join(work, "signed-in-skill"), ["--script", join(work, "signed-in.ts")], "/signed-in");
@@ -947,6 +1001,13 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
     expect(error.next).toMatch(/capture\.ts --skill-dir \S+ --task profile-show .*--allow-read searchEvents --allow-read listCategories$/);
   }, 180_000);
 
+  test("#307: the Capture output counts the asset calls left out, by family", async () => {
+    const r = await capture(join(work, "assets-skill"), ["--script", join(work, "loaded.ts")], "/assets-page");
+    expect(r.code, JSON.stringify(r.out) + r.stderr).toBe(0);
+    expect(r.out.assets).toMatchObject({ tiles: 1, glyphs: 1, images: 1 });
+    expect(r.out.operations.map((o: { operation: string }) => o.operation)).toEqual(["GET /assets-page", "GET /data/profile"]);
+  }, 120_000);
+
   test("a REST GET with ?query=<word>: one REST Operation, the word in no file, and draft-contract keeps `query` (#33)", async () => {
     const r = await capture(join(work, "search-skill"), ["--script", join(work, "loaded.ts")], "/search");
     expect(r.code, JSON.stringify(r.out) + r.stderr).toBe(0);
@@ -1077,6 +1138,12 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
     // Page lists stay in index.json: shape files are what draft-contract reads.
     const bills = JSON.parse(readFileSync(join(r.dir, entry("GET /api/bills").file), "utf8"));
     expect(bills.pages).toBeUndefined();
+  }, 120_000);
+
+  test("#271: the explore pages name a call to its page load's own path by its file too", async () => {
+    const r = await explore(join(work, "same-path-skill"), ["--script", join(work, "loaded.ts")], "/webshop");
+    expect(r.code, JSON.stringify(r.out) + r.stderr).toBe(0);
+    expect(r.out.pages).toEqual([{ path: "/webshop", document: "GET /webshop", operations: ["GET /webshop (GET-webshop-xhr.shape.json)"] }]);
   }, 120_000);
 
   test("a site with no JSON calls: page loads and HTML in JSON are recorded as outlines with no values, marked html, named as each page's document, and split like any read (#102)", async () => {
@@ -1373,6 +1440,60 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
     const third = await capture(skill, ["--script", join(work, "loaded.ts")]);
     expect(third.code, third.stderr).toBe(0);
     expect(index(third).scriptFailed).toBeUndefined();
+  }, 180_000);
+
+  test("#317: a stream still open, a long poll (sent again after an answer) and a call the page cancelled get no capture-again hint and are counted; a slow call sent once keeps the hint", async () => {
+    const r = await capture(join(work, "no-answer-skill"), ["--script", join(work, "long-poll.ts")], "/no-answer");
+    expect(r.code, JSON.stringify(r.out) + r.stderr).toBe(0);
+    const lost = (r.out.hints ?? []).filter((h: string) => h.includes("recorded without"));
+    expect(lost).toHaveLength(1);
+    expect(lost[0]).toStartWith("GET /api/slow-report was recorded without its answer");
+    const shape = (f: string) => JSON.parse(readFileSync(join(r.dir, f), "utf8"));
+    expect(shape("GET-api-stream.shape.json")).toMatchObject({ seen: 1, streams: 1, responses: [] });
+    expect(shape("GET-api-poll.shape.json")).toMatchObject({ seen: 2, longPolls: 1 });
+    expect(shape("GET-api-poll.shape.json").responses).toHaveLength(1);
+    expect(shape("GET-api-slow-report.shape.json")).toMatchObject({ seen: 1, responses: [] });
+    expect(shape("GET-api-slow-report.shape.json")).not.toHaveProperty("longPolls");
+    expect(shape("GET-api-held-search.shape.json")).toMatchObject({ cancelled: 1 });
+  }, 120_000);
+
+  test("#317: a refused or denied Capture never replaces an earlier one marked scriptFailed: exit 1, the failed Capture kept byte for byte", async () => {
+    for (const [path, script] of [["/walled", "noop.ts"], ["/denied", "loaded.ts"]] as const) {
+      const skill = join(work, `${path.slice(1)}-over-failed-skill`);
+      const dir = earlierCapture(skill, "profile-show");
+      const index = '{"task":"profile-show","scriptFailed":true}\n';
+      writeFileSync(join(dir, "index.json"), index);
+      writeFileSync(join(dir, "GET-planted.shape.json"), '{"planted":true}\n');
+      const r = await capture(skill, ["--script", join(work, script)], path);
+      expect(r.code, path + JSON.stringify(r.out)).toBe(1);
+      expect(r.files).toEqual(["GET-planted.shape.json", "index.json"]);
+      expect(readFileSync(join(dir, "index.json"), "utf8")).toBe(index);
+      expect(readFileSync(join(dir, "GET-planted.shape.json"), "utf8")).toBe('{"planted":true}\n');
+      expect(r.out.error.message).toContain(`the earlier Capture in ${dir} was kept as it was (still marked scriptFailed: build nothing on it)`);
+      if (path === "/denied") expect(r.out.error.message).toContain("a denied Capture never replaces an earlier one, not even one whose --script failed");
+    }
+  }, 180_000);
+
+  test("#317 review: a refused or denied Capture kept over a failed one whose write went through names that write's draft-contract command, or says it cannot be drafted, before any advice to remove it", async () => {
+    for (const [path, script, answered] of [["/denied", "loaded.ts", true], ["/walled", "noop.ts", false]] as const) {
+      const skill = join(work, `${path.slice(1)}-over-wrote-skill`);
+      const dir = earlierCapture(skill, "profile-show");
+      writeFileSync(
+        join(dir, "index.json"),
+        JSON.stringify({ task: "profile-show", scriptFailed: true, write: true, wrote: "POST /api/notes", operations: [{ operation: "POST /api/notes", kind: "rest", effect: "write", method: "POST", host: "127.0.0.1", path: "/api/notes", file: "POST-api-notes.shape.json", seen: 1, aborted: 0 }] }) + "\n",
+      );
+      writeFileSync(join(dir, "POST-api-notes.shape.json"), JSON.stringify({ operation: "POST /api/notes", responses: answered ? [{ status: 201, body: { kind: "json" } }] : [] }) + "\n");
+      const r = await capture(skill, ["--script", join(work, script)], path);
+      expect(r.code, path + JSON.stringify(r.out)).toBe(1);
+      expect(r.files).toEqual(["POST-api-notes.shape.json", "index.json"]);
+      const message: string = r.out.error.message;
+      expect(message).not.toContain("(still marked scriptFailed: build nothing on it)");
+      if (answered) {
+        const draft = `draft-contract.ts ${join(dir, "POST-api-notes.shape.json")}`;
+        expect(message).toContain(draft);
+        expect(message.indexOf(draft)).toBeLessThan(message.indexOf(`remove ${dir}`));
+      } else expect(message).toContain("its write POST /api/notes went through before its script failed and was recorded without its answer, so draft-contract cannot draft it: tell the user");
+    }
   }, 180_000);
 
   test("a refused --explore keeps the earlier explore Capture (#158)", async () => {
