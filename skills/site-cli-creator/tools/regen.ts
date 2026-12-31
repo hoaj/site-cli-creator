@@ -4,7 +4,8 @@
 // SKILL.md command table from the CLI's own `help` (SPEC §3 step 5) and its
 // site.never list under "When NOT to use". Only commands/ files that
 // default-export a command are registered. A Contract whose request site.never
-// forbids is refused before anything is written (SPEC §6). Each of the three files
+// forbids is refused before anything is written (SPEC §6), and so is one whose
+// rest.host is off the site's domain (#263). Each of the three files
 // is written only when its content changes (`changed` in the JSON), nothing at the
 // plugin level; warnings and hints are in the JSON only.
 
@@ -28,6 +29,7 @@ import {
   setNeedsChrome,
   SHARED_CODE_HOME,
 } from "./lib/regen";
+import { restHostProblems } from "../starter/skill/cli/src/runtime/hosts";
 import { listsWithoutContainer, noContainerWarning } from "../starter/skill/cli/src/runtime/html";
 import { neverCheckable, neverCheckedWarning } from "../starter/skill/cli/src/runtime/needs";
 import { neverList, neverListProblems, neverProblems } from "../starter/skill/cli/src/runtime/never";
@@ -121,6 +123,7 @@ await runTool(async () => {
   if (neverBad.length) fail(`site.ts: ${neverBad.join("; ")}`);
   const operations: { name: string; effect: string }[] = [];
   const forbidden: string[] = [];
+  const hostBad: string[] = [];
   /** A WebMCP Operation's tool is called from Chrome (#247). */
   let webmcp = false;
   for (const file of operationFiles) {
@@ -129,6 +132,7 @@ await runTool(async () => {
     operations.push({ name: String(op.name), effect: op.effect });
     if (op.webmcp) webmcp = true;
     for (const problem of neverProblems(site as unknown as Site, [op as unknown as Operation])) forbidden.push(`operations/${file}: ${problem}`);
+    for (const problem of restHostProblems(site.origin, [op as unknown as Operation])) hostBad.push(`operations/${file}: ${problem}`);
     // The same rule and text as the Starter's `check` (runtime/needs.ts).
     const never = op.effect === "read" ? neverCheckable(op) : undefined;
     if (never) warnings.push(neverCheckedWarning(String(op.name), never));
@@ -142,6 +146,7 @@ await runTool(async () => {
       `site.ts's never list forbids these Operations: ${forbidden.join("; ")}. Delete each such Operation and the commands that use it (the CLI never sends these requests), then run regen again. Nothing was written.`,
     );
   }
+  if (hostBad.length) fail(`${hostBad.join("; ")}. Fix rest.host in each such Operation, then run regen again. Nothing was written.`);
   const changed: string[] = [];
   const put = (file: string, label: string, content: string) => {
     if (existsSync(file) && readFileSync(file, "utf8") === content) return;

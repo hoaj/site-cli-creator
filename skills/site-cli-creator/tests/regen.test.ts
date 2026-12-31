@@ -340,6 +340,24 @@ describe("regen.ts", () => {
     expect(readFileSync(join(skill, "SKILL.md"), "utf8")).toBe(md);
   });
 
+  test("a Contract whose rest.host is off the site's domain is refused, and nothing is written (#263)", () => {
+    const skill = fakeSkill("host-refused", "none", { getAccount: "read" });
+    writeFileSync(join(skill, "cli/src/site.ts"), 'export default { skill: "shop", auth: "none", needsChrome: false, origin: "https://www.shop.example" };\n');
+    const items = (host: string) =>
+      `import { z } from "zod";\nexport default { name: "GET /api/items", effect: "read", rest: { method: "GET", path: "/api/items", host: "${host}" }, variables: z.object({}), response: z.unknown() };\n`;
+    write(join(skill, "cli/src/operations/getItems.ts"), items("api.other.example"));
+    const md = readFileSync(join(skill, "SKILL.md"), "utf8");
+    const r = regen(skill);
+    expect(r.code).toBe(1);
+    expect(r.out.error.message).toBe(
+      "operations/getItems.ts: GET /api/items: rest.host api.other.example is not on the site's domain shop.example: an API on another domain is a CLI skill of its own (site-cli-creator's reference/contracts.md, API on another host). Fix rest.host in each such Operation, then run regen again. Nothing was written.",
+    );
+    expect(existsSync(join(skill, "cli/src/registry.ts"))).toBe(false);
+    expect(readFileSync(join(skill, "SKILL.md"), "utf8")).toBe(md);
+    writeFileSync(join(skill, "cli/src/operations/getItems.ts"), items("api.shop.example"));
+    expect(regen(skill).code).toBe(0);
+  });
+
   test("the never list is written into SKILL.md's When NOT to use, between its markers; without them it is a warning (#101)", () => {
     const skill = fakeSkill("never-listed", "none", { getAccount: "read" });
     writeFileSync(join(skill, "cli/src/site.ts"), NEVER_SITE());

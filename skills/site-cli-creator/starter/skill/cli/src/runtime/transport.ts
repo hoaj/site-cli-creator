@@ -150,6 +150,10 @@ export function browserTransport(site: Site, options: { env: Env; note(message: 
     const read = method === "GET" || method === "HEAD";
     const at = read && target.origin !== new URL(origin).origin && isRedirectHost(site, target) ? target.origin : origin;
     const page = await tab(at, sent.get("cookie") ?? undefined);
+    // A request to another host of the site's domain (an Operation's rest.host, #263) goes from the origin's tab: the
+    // Session's cookies, set on the origin's host, are set on that host too, as plain fetch sends them there.
+    const cookie = sent.get("cookie");
+    if (cookie && at === origin && target.origin !== new URL(origin).origin && onSiteDomain(siteDomain(origin), target.hostname)) await setCookies(context!, target.origin, cookie);
     const headers: Record<string, string> = {};
     sent.forEach((v, k) => {
       if (!BROWSER_OWNED.test(k)) headers[k] = v;

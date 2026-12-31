@@ -61,6 +61,15 @@ export type Operation<V extends z.ZodType = z.ZodType, R extends z.ZodType = z.Z
   rest?: {
     method: Method;
     path: string;
+    /**
+     * Another host of the site's domain the request goes to over https (`api.example.com` for `www.example.com`), instead of
+     * the origin's (#263). siteProblems refuses one off the site's domain (siteDomain), the origin's own host, and anything but
+     * a host name. Its request carries the Session's cookie and other headers, as a redirect within the domain keeps them;
+     * `authorization` and site.headers only as `sends` says. Under SITE_CLI_ORIGIN (tests) it stays on the effective origin.
+     */
+    host?: string;
+    /** With `host`: what the Capture showed the site's own page sending to that host. draft-contract writes it from the shape's request header names. */
+    sends?: { authorization?: true; siteHeaders?: true };
     body?(vars: z.output<V>): unknown;
     /** How `body` is encoded: "json" (the default) or "form" (application/x-www-form-urlencoded). */
     bodyType?: "json" | "form";

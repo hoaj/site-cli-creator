@@ -38,7 +38,7 @@ import { blockHost, blockSignal, retryAfterMs, RETRY_AFTER_CAP_MS, RATE_LIMIT } 
 import { PAGE_REQUEST_TIMEOUT_MS, type PageSeen } from "./chrome-context";
 import { decodeBody, parsedBody, readBody } from "./decode-body";
 import { gqlCode, gqlErrors, gqlMessage, gqlPath, gqlServerError, hasRootData, INPUT_CODES, isPersistedMiss, isValidation, unauthenticated, wantsPersisted } from "./graphql-answer";
-import { onSiteDomain, siteDomain } from "./hosts";
+import { onSiteDomain, operationOrigin, siteDomain } from "./hosts";
 import { extractHtml, extraValues, HtmlPage, htmlMatches, isHtmlType, type HtmlContract } from "./html";
 import { driftFingerprint, errorName, fieldPath, zodDiff, type BreakType } from "./fingerprint";
 import { withSiteHeaders } from "./browser-headers";
@@ -260,6 +260,21 @@ export function buildRequest(op: Operation, vars: unknown, base: { origin: strin
     }
   }
   return { method: op.rest.method, url: url.toString(), headers, body };
+}
+
+/**
+ * A request to an Operation's rest.host (#263) with the headers that host gets: the Session's `authorization` only with
+ * rest.sends.authorization; site.headers (withSiteHeaders adds them on the origin only) only with rest.sends.siteHeaders,
+ * under the request's own. The cookie and the Session's other headers go as on the origin, as a redirect hop within the
+ * site's domain keeps them (hopDrops). A request on the origin is returned as it is.
+ */
+function restHostHeaders(op: Operation, req: Request, siteHeaders: Record<string, string> | undefined): Request {
+  const rest = op.rest;
+  if (rest?.host === undefined) return req;
+  const headers: Record<string, string> = {};
+  if (rest.sends?.siteHeaders) for (const [k, v] of Object.entries(siteHeaders ?? {})) headers[k.toLowerCase()] = v;
+  for (const [k, v] of Object.entries(req.headers)) if (k !== "authorization" || rest.sends?.authorization) headers[k] = v;
+  return { ...req, headers };
 }
 
 /** A request built without the session's headers, with them added as buildRequest adds them (requestHeaders). */
@@ -1025,7 +1040,7 @@ export class Client {
   private prebuild(op: Operation, vars: unknown): { req: Request; rule?: NeverRule } | undefined {
     if (!Array.isArray(this.site.never) || this.site.never.length === 0) return undefined;
     try {
-      const req = buildRequest(op, vars, { origin: this.origin, graphqlPath: this.site.graphqlPath, headers: {} });
+      const req = buildRequest(op, vars, { origin: operationOrigin(op, this.site.origin, this.origin), graphqlPath: this.site.graphqlPath, headers: {} });
       return { req, rule: forbiddenRequest(this.site, req) };
     } catch {
       return undefined;
@@ -1091,7 +1106,10 @@ export class Client {
 
   private async send(op: Operation, vars: unknown, prebuilt?: Request): Promise<Answer> {
     const session = this.session ?? (await this.ensureSession());
-    const req = prebuilt ? withSessionHeaders(op, prebuilt, session.headers) : buildRequest(op, vars, { origin: this.origin, graphqlPath: this.site.graphqlPath, headers: session.headers });
+    const origin = operationOrigin(op, this.site.origin, this.origin);
+    const built = prebuilt ? withSessionHeaders(op, prebuilt, session.headers) : buildRequest(op, vars, { origin, graphqlPath: this.site.graphqlPath, headers: session.headers });
+    const req = restHostHeaders(op, built, this.site.headers);
+    const where = new URL(req.url).origin;
     const delays = this.deps.retryDelays;
     let waited = false;
     for (let attempt = 0; ; attempt++) {
@@ -1112,14 +1130,14 @@ export class Client {
       if (transport === undefined && res!.status === 429) {
         // A rate limit (SPEC §10): the site's own Retry-After, waited for once when it is short, else the retries; then blocked "rate-limit".
         const wait = retryAfterMs(res!.retryAfter, Date.now());
-        if (!this.retry429) throw rateLimitFailure(this.origin, wait);
+        if (!this.retry429) throw rateLimitFailure(where, wait);
         if (wait !== undefined && wait <= RETRY_AFTER_CAP_MS && !waited) {
           waited = true;
           this.deps.note(`${op.name}: HTTP 429, the site asked to wait ${Math.ceil(wait / 1000)} s; waiting`);
           await this.deps.sleep(wait);
           continue;
         }
-        if (waited || wait !== undefined || attempt >= delays.length) throw rateLimitFailure(this.origin, wait);
+        if (waited || wait !== undefined || attempt >= delays.length) throw rateLimitFailure(where, wait);
         this.deps.note(`${op.name}: HTTP 429, retrying`);
         await this.deps.sleep(delays[attempt]!);
         continue;
@@ -1131,8 +1149,8 @@ export class Client {
       if (!retryable || attempt >= delays.length) {
         // A write that may have reached the site (a timeout, a reset, a 5xx, a GraphQL server error; not a connection that
         // never opened) may have taken effect: marked as refuseResend marks one, so every envelope from here on says so (#242).
-        if (!retryable && left) this.writeUnanswered(`${this.origin} isn't responding (${why}).`);
-        throw new Failure("network", `${this.origin} isn't responding (${why}).`);
+        if (!retryable && left) this.writeUnanswered(`${where} isn't responding (${why}).`);
+        throw new Failure("network", `${where} isn't responding (${why}).`);
       }
       this.deps.note(`${op.name}: ${why}, retrying`);
       await this.deps.sleep(delays[attempt]);

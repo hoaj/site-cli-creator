@@ -8,6 +8,7 @@ import type { BrowserContext, Route } from "playwright-core";
 import { Failure, signInWallFailure, type DriftEntry } from "./envelope";
 import { driftFingerprint, errorName, zodDiff } from "./fingerprint";
 import { stripNoise, topLevelDefinitions, type GraphqlType } from "./graphql";
+import { operationOrigin } from "./hosts";
 import { mediaType } from "./html";
 import { closeContext, launch, launchInMemory, profileState, refuseRedirects, runsHeadless } from "./chrome-context";
 import { mountsForm } from "./login";
@@ -194,7 +195,7 @@ function restPattern(path: string): { re: RegExp; keys: string[] } {
 
 /** Whether a request is this Operation's: REST by method + path pattern, GraphQL by the operation it runs (operationName, else its only definition). */
 export function matchesOperation(site: Site, op: Operation, origin: string, req: Captured): boolean {
-  if (req.url.origin !== new URL(origin).origin) return false;
+  if (req.url.origin !== new URL(operationOrigin(op, site.origin, origin)).origin) return false;
   if (op.graphql !== undefined) {
     if (req.method !== "POST" || req.url.pathname !== site.graphqlPath) return false;
     return graphqlDocs(req.body).some((d) => graphqlOperation(d).name === op.name);

@@ -10,6 +10,7 @@ import { blockSignal, buildRequest, Client, type Deps } from "../src/runtime/cal
 import { mcpServer, run } from "../src/main";
 import { defineCommand } from "../src/runtime/command";
 import { ContractError, DryRun, errorEnvelope, Failure, WRITE_NOT_RESENT } from "../src/runtime/envelope";
+import { NeverSent } from "../src/runtime/never";
 import { defineOperation } from "../src/runtime/operation";
 import { bootstrapStamp, loadSession, saveSession } from "../src/runtime/session";
 import { SIGN_IN_WALL } from "../src/runtime/site";
@@ -2212,5 +2213,55 @@ describe("bot block: network with `blocked`, never Drift, no sign-in spent on it
     const { e, loginCalls } = await blocked(() => html(challenge, 403), s);
     expect([e.kind, e.details.blocked]).toEqual(["network", "cloudflare"]);
     expect(loginCalls).toEqual([]);
+  });
+});
+
+describe("rest.host (#263)", () => {
+  const onApi = (extra = {}) =>
+    defineOperation({ name: "GET /api/items/:id", effect: "read", rest: { method: "GET", path: "/api/items/:id", host: "api.shop.example.test", ...extra }, variables: z.object({ id: z.string() }), response: z.object({ id: z.string() }) });
+  const answer = () => fakeFetch(() => json({ id: "1" }));
+
+  test("an Operation with rest.host is sent to that host over https", async () => {
+    const { fetch, calls } = answer();
+    await client(makeSite(), makeDeps(fetch, home.dir).deps).call(onApi(), { id: "1" });
+    expect(calls[0]!.url).toBe("https://api.shop.example.test/api/items/1");
+  });
+
+  test("rest.host gets the Session's cookie, but authorization and site.headers only as rest.sends says", async () => {
+    saved({ authorization: "Bearer cached", cookie: "sid=1" });
+    const site = loginSite({ headers: { "x-requested-with": "XMLHttpRequest", accept: "never-wins" } });
+    const plain = answer();
+    await client(site, makeDeps(plain.fetch, home.dir).deps).call(onApi(), { id: "1" });
+    expect(plain.calls[0]!.headers.cookie).toBe("sid=1");
+    expect(plain.calls[0]!.headers.authorization).toBeUndefined();
+    expect(plain.calls[0]!.headers["x-requested-with"]).toBeUndefined();
+    const sending = answer();
+    await client(site, makeDeps(sending.fetch, home.dir).deps).call(onApi({ sends: { authorization: true, siteHeaders: true } }), { id: "1" });
+    expect(sending.calls[0]!.headers.authorization).toBe("Bearer cached");
+    expect(sending.calls[0]!.headers["x-requested-with"]).toBe("XMLHttpRequest");
+    expect(sending.calls[0]!.headers.accept).toBe("application/json");
+  });
+
+  test("under SITE_CLI_ORIGIN (tests) rest.host stays on the effective origin", async () => {
+    const { fetch, calls } = answer();
+    const { deps } = makeDeps(fetch, home.dir);
+    deps.env = { ...deps.env, SITE_CLI_TEST: "1", SITE_CLI_ORIGIN: "http://127.0.0.1:4100" };
+    await client(makeSite(), deps).call(onApi(), { id: "1" });
+    expect(calls[0]!.url).toBe("http://127.0.0.1:4100/api/items/1");
+  });
+
+  test("site.never applies on rest.host as on the origin", async () => {
+    const { fetch, calls } = answer();
+    const site = makeSite({ never: [{ method: "GET", path: "/api/items/*", why: "w" }] });
+    await expect(client(site, makeDeps(fetch, home.dir).deps).call(onApi(), { id: "1" })).rejects.toBeInstanceOf(NeverSent);
+    expect(calls).toEqual([]);
+  });
+
+  test("the CLI refuses at startup an Operation whose rest.host is off the site's domain", async () => {
+    const { fetch, calls } = answer();
+    const r = await run(["help"], makeApp(makeSite(), makeDeps(fetch, home.dir).deps, { operations: [onApi({ host: "api.other.test" })] }));
+    expect(r.code).toBe(1);
+    expect(errorOf(r.output).message).toContain("rest.host api.other.test is not on the site's domain shop.example.test");
+    expect(calls).toEqual([]);
   });
 });

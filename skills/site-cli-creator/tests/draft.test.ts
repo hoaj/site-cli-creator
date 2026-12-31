@@ -763,6 +763,35 @@ describe("draft-contract.ts", () => {
     return { code: proc.exitCode, out: JSON.parse(proc.stdout.toString()) };
   }
 
+  test("a REST shape on another host of the site's domain drafts rest.host, and rest.sends from what the page sent there (#263)", () => {
+    const skill = join(work, "apihost");
+    const dir = join(skill, "captures", "item-show");
+    mkdirSync(dir, { recursive: true });
+    mkdirSync(join(skill, "cli", "src"), { recursive: true });
+    writeFileSync(join(skill, "cli", "src", "site.ts"), 'export default { origin: "https://www.shop.example", auth: "none", headers: { "x-requested-with": "XMLHttpRequest" } };\n');
+    const api = "https://api.shop.example/api/items/123456";
+    const shape = (url: string, headers: Record<string, string> = {}) => capture([{ req: { url, headers }, body: { id: "x" } }])[0]!;
+    const shapes = {
+      a: shape(api, { authorization: "Bearer t", "x-requested-with": "XMLHttpRequest" }),
+      b: shape(api),
+      c: shape(`${ORIGIN}/api/items/123456`),
+    };
+    const sources: Record<string, string> = {};
+    for (const [name, value] of Object.entries(shapes)) {
+      const file = join(dir, `${name}.shape.json`);
+      writeFileSync(file, JSON.stringify(value));
+      const r = run(file);
+      expect(r.code).toBe(0);
+      sources[name] = r.out.source;
+    }
+    expect(sources.a).toContain('host: "api.shop.example"');
+    expect(sources.a).toContain("sends: { authorization: true, siteHeaders: true }");
+    expect(sources.b).toContain('host: "api.shop.example"');
+    expect(sources.b).not.toContain("sends:");
+    expect(sources.c).not.toContain('host: "');
+    expect(draftOperation(shapes.a).source).not.toContain('host: "');
+  }, 30_000);
+
   test("prints JSON with the source, or writes it with --out", () => {
     const dir = join(work, "captures", "account-show");
     mkdirSync(dir, { recursive: true });

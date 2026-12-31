@@ -41,7 +41,7 @@ One file per Operation: `cli/src/operations/<file>.ts`, `export default defineOp
 | `effect` | `write` when the call changes the user's data on the site, whatever its method; else `read` |
 | `graphql` | the frontend's operation with every selection the command does not read removed; keep its name, arguments and variable definitions |
 | `persistedQuery` | only for a server that refuses query text: `{ sha256Hash }`, the frontend's hash, sent instead of the text ([Persisted queries](#persisted-queries)) |
-| `rest` | `{ method, path, query?: (vars) => ({...}), body?: (vars) => ({...}), bodyType?: "json" \| "form" }`; build the body the Capture shows from `variables` (below). A query value that is an array repeats its key (`categories[]=a&categories[]=b`); undefined is left out |
+| `rest` | `{ method, path, host?, sends?, query?: (vars) => ({...}), body?: (vars) => ({...}), bodyType?: "json" \| "form" }`; build the body the Capture shows from `variables` (below). A query value that is an array repeats its key (`categories[]=a&categories[]=b`); undefined is left out; `host`/`sends`: an API on another host of the site's domain ([Another host of the site's domain](#another-host-of-the-sites-domain)) |
 | `html` | the answer is HTML: `{ fields, from? }` picks the values with CSS selectors ([HTML Operations](#html-operations)) |
 | `webmcp` | instead of `graphql` or `rest`: a tool the site's page registers, `{ page, tool, inputSchema, outputSchema?, from? }` ([WebMCP Operations](#webmcp-operations)) |
 | `variables` | every input the call takes, as Zod; a failure is exit 2 (input) and nothing is sent |
@@ -324,7 +324,7 @@ export const toDeal = (d: { id: string; name: string }) => ({ id: d.id, name: d.
 | `bootstrapNeedsChrome` | `auth: "none"`, `bootstrap` calls `ctx.pageRequest` (below) | `true`; `regen` then sets `needsChrome` |
 | `accounts(ctx)` | one login holds several accounts | `[{ id, label }]`; with more than one, commands need `--account` |
 | `readOnlyRequests` | the pages send non-GET requests that change no data (token refresh (on the CLI's own profile, `check --writes` aborts a refresh grant to `login.refresh.from` anyway), post-login, analytics the page waits for) | a list of URL path substrings or RegExps (a RegExp is tested against the whole URL) |
-| `headers` | the site refuses plain fetch for want of headers its own pages send (`origin`, `referer`, `sec-fetch-*`, `x-requested-with`, client hints, headers that name the frontend app such as `apollographql-client-name`, which the Capture's hints list; [fix.md](fix.md#2c-a-bot-block)) | a map of header names to values, sent with every request to the origin under the session's and the Operation's own; never `cookie` or `authorization`. Also: `accept-language` pinned to the language of the site's content (`"accept-language": "da-DK,da;q=0.9"`) when the site answers in the visitor's language ([add-skill.md](add-skill.md#4-fill-in-sitets)), so the CLI reads what the Capture saw whatever the locale of the machine that runs it; and a `user-agent` of the plugin's own, when it sends one instead of the user's Chrome's. They go to the origin only: a hook's `ctx.fetch` to another host gets none of them, so pass them there yourself (`ctx.fetch(url, { headers: { "user-agent": UA } })`) |
+| `headers` | the site refuses plain fetch for want of headers its own pages send (`origin`, `referer`, `sec-fetch-*`, `x-requested-with`, client hints, headers that name the frontend app such as `apollographql-client-name`, which the Capture's hints list; [fix.md](fix.md#2c-a-bot-block)) | a map of header names to values, sent with every request to the origin under the session's and the Operation's own; never `cookie` or `authorization`. Also: `accept-language` pinned to the language of the site's content (`"accept-language": "da-DK,da;q=0.9"`) when the site answers in the visitor's language ([add-skill.md](add-skill.md#4-fill-in-sitets)), so the CLI reads what the Capture saw whatever the locale of the machine that runs it; and a `user-agent` of the plugin's own, when it sends one instead of the user's Chrome's. They go to the origin only (and to an Operation's `rest.host` with `rest.sends.siteHeaders`): a hook's `ctx.fetch` to another host gets none of them, so pass them there yourself (`ctx.fetch(url, { headers: { "user-agent": UA } })`) |
 | `signInWall` | `auth: "none"`, a public site that shows a busy signed-out visitor its sign-in page instead of the content (Facebook) | `{ paths?, selector? }`: its sign-in paths (as `login.paths`) and/or a selector only that page has; such an answer exits 5 with `blocked: "sign-in-wall"`, not Drift |
 | `redirectHosts` | a read the site redirects to one of its own other domains (an item served on its country domain), which is Drift without it | a RegExp matched against the whole host name of the redirect's target |
 | `never` | always: what the maintainer decided the plugin must never do (place an order, pay, delete the account) | a list of `{ method?, path, why }` or `{ graphql, why }` |
@@ -416,6 +416,21 @@ bootstrap: async (ctx) => {
   if (!token) throw new Error("front page set no csrf_token cookie");
   return { headers: { cookie: `csrf_token=${token}`, "x-csrf-token": decodeURIComponent(token) } };
 },
+```
+
+## Another host of the site's domain
+
+The pages are on `www.<site>` and the frontend asks `api.<site>`. The Capture records those calls, their Operations stay in this skill, and `origin` stays the pages' host.
+
+- **`rest.host`:** a host name such as `api.example.com`, without a scheme, port or path. It must be on the site's domain (the origin's host without `www.`, or a subdomain of it) and not the origin's own host; the CLI refuses any other at startup, and `regen` refuses it. `draft-contract` writes it when the shape's `host` differs from the origin's.
+- **Headers:** the cookie and the Session's other headers go there. `authorization` and `site.headers` go only with `sends: { authorization: true }` (the shape's `request.headers` has `authorization`) and `sends: { siteHeaders: true }` (it has every name `site.headers` sets). `draft-contract` writes `sends` from those names, so don't add one the shape lacks.
+- **`site.never`** applies there as on the origin, **`check --writes`** matches the write's request on that host, and under **`transport: "browser"`** it is fetched from the origin's tab with the Session's cookies set for that host.
+- **Tests:** under `SITE_CLI_ORIGIN` the request stays on the test origin.
+- **REST and HTML only:** GraphQL goes to `graphqlPath` on the origin.
+- **An API on another domain** takes no `rest.host`: it is a CLI skill of its own ([below](#api-on-another-host)).
+
+```ts
+rest: { method: "GET", path: "/api/items/:id", host: "api.example.com", sends: { siteHeaders: true } },
 ```
 
 ## API on another host

@@ -48,7 +48,7 @@ export async function run(argv: string[], app: App): Promise<RunResult> {
   let deps: Deps | undefined;
   let client: Client | undefined;
   try {
-    const problems = siteProblems(site);
+    const problems = siteProblems(site, app.operations);
     if (problems.length) throw new ContractError(`site.ts: ${problems.join("; ")}`);
     const { words, flags, account, confirm } = splitGlobals(argv);
     const commandWords = words.slice(0, 2).join(" ");

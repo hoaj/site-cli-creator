@@ -5,12 +5,15 @@
 // for other Tasks of the skill (captures/*/) is merged in, so a field seen as a
 // string in one Capture and null in another drafts as nullable. The explore Capture
 // (captures/explore/) never is: once fix re-captures a Task, its shapes are old.
+// A REST shape on another host of the site's domain drafts rest.host and rest.sends, read
+// against the skill's cli/src/site.ts (its origin and its headers' names) (#263).
 // With --out, writes it there (never over an existing file) instead of printing the source.
 
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { parseFlags } from "./lib/args";
-import { contractName, draftedEffect, draftOperation, operationFileName } from "./lib/draft";
+import { contractName, draftedEffect, draftOperation, operationFileName, type DraftSite } from "./lib/draft";
 import { EXPLORE, mergeOperation, type OperationShape } from "./lib/operation-shape";
 import { fail, runTool } from "./lib/output";
 import { parseJson } from "./lib/shape";
@@ -70,6 +73,22 @@ function sameOperationElsewhere(path: string, shape: OperationShape): { files: s
   return { files, shapes };
 }
 
+/** The origin and site.headers' names of the skill a shape in <skill>/captures/<task>/ belongs to; undefined without them. */
+async function skillSite(path: string): Promise<DraftSite | undefined> {
+  const captures = dirname(dirname(path));
+  if (basename(captures) !== "captures") return undefined;
+  const file = join(dirname(captures), "cli", "src", "site.ts");
+  if (!existsSync(file)) return undefined;
+  try {
+    const site = ((await import(pathToFileURL(file).href)) as { default?: { origin?: unknown; headers?: object } }).default;
+    const origin = site?.origin;
+    if (typeof origin !== "string" || !/^https?:\/\//.test(origin) || !URL.canParse(origin)) return undefined;
+    return { origin, headers: Object.keys(site?.headers ?? {}) };
+  } catch {
+    return undefined; // a site.ts that does not import: drafted as without one
+  }
+}
+
 await runTool(async () => {
   const { values, positionals } = parseFlags(
     process.argv.slice(2),
@@ -102,7 +121,7 @@ await runTool(async () => {
   }
   const capture = path.match(/(?:^|[\\/])(captures[\\/].+)$/)?.[1]?.replace(/\\/g, "/");
   const from = capture && elsewhere.files.length ? [capture, ...elsewhere.files].join(" + ") : capture;
-  const { name, source } = draftOperation(shape, { name: values.name, from });
+  const { name, source } = draftOperation(shape, { name: values.name, from, site: await skillSite(path) });
   const merged = elsewhere.files.length ? { mergedFrom: elsewhere.files } : {};
   if (values.out) {
     const out = resolve(values.out);
