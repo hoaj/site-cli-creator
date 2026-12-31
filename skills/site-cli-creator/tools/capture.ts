@@ -784,6 +784,7 @@ await runTool(async () => {
   recording.repeats();
 
   const operations = recorder.operations();
+  const assets = recorder.assets();
   const dir = join(skillDir, "captures", task);
   // A Capture whose --script failed was written only for want of an earlier one (#281): it counts as none, so the next Capture of the Task replaces it, unless that one was refused or denied, which never replaces any (#317).
   const failedEarlier = captureFiles(dir).length > 0 && earlierIndex(dir).scriptFailed === true;
@@ -934,6 +935,7 @@ await runTool(async () => {
     ...(signInHosts.length ? { loginHosts: signInHosts } : {}),
     ...(blockedRequests.length ? { blockedRequests } : {}),
     ...(blockedElsewhere.length ? { blockedElsewhere } : {}),
+    ...(Object.keys(assets).length ? { assets } : {}),
     ...(hints.length ? { hints } : {}),
     ...(again ? { next: again } : explore ? { next: `${toolCommand("split-capture")} --skill-dir ${skillDir} --task <slug> --op <operation>` } : {}),
   };

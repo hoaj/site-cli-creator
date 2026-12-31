@@ -292,7 +292,7 @@ describe("CaptureRecorder", () => {
     expect(r.plan(req({ url: `${origin}/api/me` }))).not.toBeNull();
   });
 
-  test("#307: map tiles, glyph ranges, sprites, fonts and images a page fetches are assets: never planned, or dropped by their content type; a protobuf API, a write and an unanswered call stay", () => {
+  test("#307: map tiles, glyph ranges, sprites, fonts and image files are assets, left out by path or by a tile's, glyph's or font's content type and counted by family; an API's image, a protobuf API, a write and an unanswered call stay", () => {
     const r = new CaptureRecorder({ origin });
     for (const url of [
       `${origin}/tiles/data/streets/14/8712/5104.pbf`,
@@ -308,13 +308,16 @@ describe("CaptureRecorder", () => {
     const answer = (path: string, type: string, body: Buffer) =>
       r.record(r.plan(req({ url: `${origin}${path}` }))!, { response: { status: 200, headers: { "content-type": type }, body } });
     const bytes = Buffer.from([1, 2, 3]);
-    answer("/maps/tile/14/8712/5104", "application/vnd.mapbox-vector-tile", bytes);
-    answer("/api/avatar/1001", "image/webp", bytes);
+    answer("/maps/vt/14/8712/5104", "application/vnd.mapbox-vector-tile", bytes);
+    answer("/maps/pb/14/8712/5104", "application/x-protobuf", bytes);
+    answer("/maps/fonts/Noto/0-255", "application/x-protobuf", bytes);
     answer("/api/glyphs/0-255", "application/x-font-ttf", bytes);
+    answer("/api/qr/1001", "image/png", bytes);
     answer("/api/feed", "application/x-protobuf", bytes);
     answer("/api/items", "application/json", json({ items: [] }));
     r.record(r.plan(req({ url: `${origin}/api/slow` }))!, { headers: {} });
-    expect(r.operations().filter((o) => o.method === "GET").map((o) => o.operation)).toEqual(["GET /api/feed", "GET /api/items", "GET /api/slow"]);
+    expect(r.operations().filter((o) => o.method === "GET").map((o) => o.operation)).toEqual(["GET /api/qr/:id", "GET /api/feed", "GET /api/items", "GET /api/slow"]);
+    expect(r.assets()).toEqual({ tiles: 4, glyphs: 2, sprites: 1, fonts: 2, images: 2 });
   });
 
   test("#271: a page load and an XHR or fetch to the same method and path are two Operations, also once a value in the path is redacted, each with its own shape file", () => {
