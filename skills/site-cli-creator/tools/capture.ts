@@ -285,6 +285,22 @@ function clearPreviousCapture(dir: string): void {
   for (const f of captureFiles(dir)) rmSync(join(dir, f));
 }
 
+/** The Operations the skill's index.json files list, for shapeFileNames: the Task's own earlier Capture, and every other one whose --script did not fail. */
+function skillEntries(skillDir: string, task: string): { earlier: CaptureEntry[]; others: CaptureEntry[] } {
+  const captures = join(skillDir, "captures");
+  const entries = (dir: string, anyway: boolean): CaptureEntry[] => {
+    try {
+      const index = JSON.parse(readFileSync(join(captures, dir, "index.json"), "utf8"));
+      if (!anyway && index?.scriptFailed === true) return [];
+      return (Array.isArray(index?.operations) ? index.operations : []).filter((e: any) => [e?.file, e?.method, e?.host, e?.path].every((v) => typeof v === "string"));
+    } catch {
+      return [];
+    }
+  };
+  const dirs = existsSync(captures) ? readdirSync(captures).filter((d) => d !== task) : [];
+  return { earlier: entries(task, true), others: dirs.flatMap((d) => entries(d, false)) };
+}
+
 type Options = {
   skillDir: string;
   explore: boolean;
@@ -849,7 +865,7 @@ await runTool(async () => {
   const wrote = recorder.wrote;
   const keptSent = wrote ? ` The write ${wrote} went through all the same, and nothing of this Capture was written: a new --write Capture sends it again, so draft it from the earlier Capture if that one holds it, and otherwise tell the user before you run one.` : "";
   if (kept) fail(`${why}the earlier Capture in ${dir} was kept as it was${failedEarlier ? " (still marked scriptFailed: build nothing on it)" : ""}: ${because}.${keptSent}${suspectNote}${refusedNote}${deniedNote}${blockNote}${keptNext ? "" : persistedNote}`, { ...blocked, ...keptNext, ...(wrote ? { wrote } : {}) });
-  const files = shapeFileNames(operations, new URL(origin).hostname);
+  const files = shapeFileNames(operations, new URL(origin).hostname, skillEntries(skillDir, task));
   mkdirSync(dir, { recursive: true });
   clearPreviousCapture(dir);
   // Pages go in index.json only: a shape file is what draft-contract reads.

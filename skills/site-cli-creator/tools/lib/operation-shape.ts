@@ -171,17 +171,39 @@ function allOptional(shape: Shape | undefined): Shape | undefined {
   return { ...shape, optional: Object.keys(shape.fields).sort() };
 }
 
-/** File names for the shape files: the Operation name made path-safe, unique within one Capture. */
-export function shapeFileNames(ops: OperationShape[], originHost: string): string[] {
+/** A REST shape file's name before the clash suffix: the Operation name made path-safe, `call` adding -xhr. */
+function restBase(op: Pick<OperationShape, "method" | "path" | "host">, originHost: string, call: boolean): string {
+  const name = `${op.method}-${op.path.replace(/:id/g, "id").replace(/^\/|\/$/g, "") || "root"}${call ? "-xhr" : ""}`;
+  return pathSafe(op.host === originHost ? name : `${op.host}-${name}`);
+}
+
+const pathSafe = (name: string) => name.replace(/[^A-Za-z0-9_.-]+/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "") || "operation";
+
+/** Whether a shape file is named as a call's `-xhr` file (#271): never a page load's, nor a name its path alone gives. */
+export function isCallFile(file: string, op: OperationShape): boolean {
+  if (op.kind !== "rest" || pageLoad(op)) return false;
+  const base = file.replace(/(?:-\d+)?\.shape\.json$/, "");
+  return base === restBase(op, op.host, true) || base === restBase(op, "", true);
+}
+
+/**
+ * File names for the shape files: the Operation name made path-safe, unique within one Capture. A REST call (no page
+ * load) gets -xhr when this Capture holds the page load of its host, method and path (#271); else when the earlier
+ * Capture of the Task held the call, -xhr exactly when its file there was one; else when any of the skill's Captures
+ * holds that page load. So a call's file name changes only when its page load joins the same Capture.
+ */
+export function shapeFileNames(ops: OperationShape[], originHost: string, skill: { earlier?: CaptureEntry[]; others?: CaptureEntry[] } = {}): string[] {
   const used = new Set<string>();
+  const isCall = (op: OperationShape) => {
+    if (op.kind !== "rest" || pageLoad(op)) return false;
+    const same = (e: Pick<OperationShape, "host" | "method" | "path">) => e.host === op.host && e.method === op.method && e.path === op.path;
+    if (ops.some((o) => o.kind === "rest" && pageLoad(o) && same(o))) return true;
+    const before = skill.earlier?.find((e) => e.kind === "rest" && !e.navigation && same(e));
+    if (before) return isCallFile(before.file, op);
+    return [...(skill.earlier ?? []), ...(skill.others ?? [])].some((e) => e.kind === "rest" && e.navigation === true && same(e));
+  };
   return ops.map((op) => {
-    let base =
-      op.kind === "graphql"
-        ? op.operation
-        : `${op.method}-${op.path.replace(/:id/g, "id").replace(/^\/|\/$/g, "") || "root"}`;
-    if (op.kind === "rest" && !pageLoad(op) && ops.some((o) => o.kind === "rest" && pageLoad(o) && o.host === op.host && o.method === op.method && o.path === op.path)) base = `${base}-xhr`;
-    if (op.host !== originHost) base = `${op.host}-${base}`;
-    base = base.replace(/[^A-Za-z0-9_.-]+/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "") || "operation";
+    const base = op.kind === "graphql" ? pathSafe(op.host === originHost ? op.operation : `${op.host}-${op.operation}`) : restBase(op, originHost, isCall(op));
     let name = base;
     for (let i = 2; used.has(name.toLowerCase()); i++) name = `${base}-${i}`;
     used.add(name.toLowerCase());

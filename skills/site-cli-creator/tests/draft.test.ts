@@ -926,6 +926,23 @@ describe("draft-contract.ts", () => {
     expect(operationFileName("GET /api/items (xhr)")).toBe("listItemsFragment");
   }, 30_000);
 
+  test("#271 review: a call whose shape file is its -xhr file drafts as `METHOD /path (xhr)` with no page load beside it; a path that ends in xhr is no such file", () => {
+    const r = new CaptureRecorder({ origin: ORIGIN });
+    const plan = r.plan({ method: "GET", url: `${ORIGIN}/webshop?page=2`, headers: {}, postData: null, resourceType: "xhr" })!;
+    r.record(plan, { response: { status: 200, headers: { "content-type": "text/html" }, body: Buffer.from("<li><h2>c</h2></li><li><h2>d</h2></li>") } });
+    const [callOp] = r.operations() as [OperationShape];
+    const put = (skill: string, task: string, file: string, op: OperationShape) => {
+      const dir = join(work, skill, "captures", task);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, file), JSON.stringify(op));
+      return join(dir, file);
+    };
+    expect(run(put("webshop4", "d", "GET-webshop-xhr.shape.json", callOp)).out).toMatchObject({ operation: "GET /webshop (xhr)", file: "src/operations/getWebshopFragment.ts" });
+
+    const [api] = capture([{ req: { url: `${ORIGIN}/api/xhr` }, body: { id: "x" } }]);
+    expect(run(put("xhrpath", "e", "GET-api-xhr.shape.json", api!)).out.operation).toBe("GET /api/xhr");
+  }, 30_000);
+
   test("#315: a persisted query an older Capture let through as a hash (effect write, allowedRead) merges with another Task's text query and drafts as a read", () => {
     const post = (body: unknown) => ({ url: `${ORIGIN}/graphql`, method: "POST", headers: { "content-type": "application/json" }, postData: json(body) });
     const [hashOnly] = capture([{ req: post({ operationName: "getPlan", variables: {}, extensions: { persistedQuery: { sha256Hash: "ab" } } }), body: { data: { getPlan: { name: "x" } } } }], { allowRead: ["getPlan"] });

@@ -11,7 +11,7 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { parseFlags } from "./lib/args";
 import { CALL_SUFFIX, contractName, draftedEffect, draftOperation, operationFileName } from "./lib/draft";
-import { EXPLORE, mergeOperation, pageLoad, type OperationShape } from "./lib/operation-shape";
+import { EXPLORE, isCallFile, mergeOperation, pageLoad, type OperationShape } from "./lib/operation-shape";
 import { fail, runTool } from "./lib/output";
 import { parseJson } from "./lib/shape";
 
@@ -131,7 +131,7 @@ await runTool(async () => {
     : {};
   const elsewhere = sameOperationElsewhere(path, shape);
   for (const other of elsewhere.shapes) shape = mergeOperation(shape, other);
-  const restName = pageLoadBeside(path, shape) ? `${contractName(shape)}${CALL_SUFFIX}` : undefined;
+  const restName = pageLoadBeside(path, shape) || isCallFile(basename(path), shape) ? `${contractName(shape)}${CALL_SUFFIX}` : undefined;
   if (values.name !== undefined && shape.kind === "rest") {
     const name = restName ?? contractName(shape);
     fail(

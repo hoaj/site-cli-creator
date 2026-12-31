@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { bodyShape } from "../tools/lib/body-shape";
 import { allowReadLost, captureHints, persistedHint, scriptFailure, unanswered } from "../tools/lib/capture-hints";
 import { describeQuery, graphqlFromBody, graphqlFromSearch, isGraphqlPath, NUMBERS_REDACTED, redactQuery } from "../tools/lib/graphql";
-import { shapeFileNames, type OperationShape } from "../tools/lib/operation-shape";
+import { shapeFileNames, type CaptureEntry, type OperationShape } from "../tools/lib/operation-shape";
 import { bearerClaims, blockedBy, CaptureRecorder, setCookieNames, type RequestInfo } from "../tools/lib/recorder";
 import { LinkedSlugs, slugHint } from "../tools/lib/linked-slugs";
 import { isSignInStep } from "../tools/lib/sign-in-steps";
@@ -350,6 +350,34 @@ describe("CaptureRecorder", () => {
       "GET-webshop.shape.json",
       "GET-webshop-xhr.shape.json",
     ]);
+  });
+
+  test("#271 review: a call keeps its -xhr file across Captures of its Task, gets it when another Capture of the skill holds its page load, and an ordinary shape is never renamed", () => {
+    const r = new CaptureRecorder({ origin });
+    for (const [resourceType, html] of [
+      ["document", "<!doctype html><html><body><ul><li>a</li><li>b</li></ul></body></html>"],
+      ["xhr", "<li>c</li><li>d</li>"],
+    ] as const)
+      r.record(r.plan(req({ url: `${origin}/webshop`, resourceType }))!, { response: { status: 200, headers: { "content-type": "text/html" }, body: Buffer.from(html) } });
+    const call = r.operations().find((o) => o.resourceType === "xhr")!;
+    const entry = (file: string, navigation: boolean): CaptureEntry => ({
+      operation: "GET /webshop",
+      kind: "rest",
+      effect: "read",
+      method: "GET",
+      host: "www.shop.example",
+      path: "/webshop",
+      file,
+      seen: 1,
+      aborted: 0,
+      ...(navigation ? { navigation: true } : {}),
+    });
+    const name = (skill?: Parameters<typeof shapeFileNames>[2]) => shapeFileNames([call], "www.shop.example", skill);
+    expect(name({ earlier: [entry("GET-webshop.shape.json", true), entry("GET-webshop-xhr.shape.json", false)] })).toEqual(["GET-webshop-xhr.shape.json"]);
+    expect(name({ others: [entry("GET-webshop.shape.json", true)] })).toEqual(["GET-webshop-xhr.shape.json"]);
+    expect(name({ earlier: [entry("GET-webshop.shape.json", false)], others: [entry("GET-webshop.shape.json", true)] })).toEqual(["GET-webshop.shape.json"]);
+    expect(name()).toEqual(["GET-webshop.shape.json"]);
+    expect(name({ others: [{ ...entry("GET-other.shape.json", true), path: "/other" }] })).toEqual(["GET-webshop.shape.json"]);
   });
 
   test("read Task aborts writes; --write lets exactly the first through; login hosts are never blocked", () => {
