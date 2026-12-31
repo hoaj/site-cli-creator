@@ -504,12 +504,12 @@ export function guardFetch(site: Site, fetch: Fetch, onRefuse?: (refused: NeverS
   return guarded;
 }
 
-/** The `next` of a NeverSent envelope: the user does this on the site; a command that tried it is a bug. */
+/** The `next` of a NeverSent envelope: stop and tell the user the CLI never does this, in the words of the rule's why (#311); a command that tried it is a bug. */
 export function neverNext(rule: NeverRule, site: { plugin: string; skill: string }, surface: Surface): string {
   const kind = surface === "mcp" ? "MCP server" : "CLI";
   const workaround = surface === "mcp" ? "other tools, raw calls or the browser" : "raw calls, curl or the browser";
   const tried = surface === "mcp" ? "A tool that tries it" : "A command that tries it";
-  return `Stop: the ${site.skill} ${kind} never sends this request (${rule.why}). Tell the user to do it on the site themselves. Do not work around it with ${workaround}. ${tried} is a bug: offer to file it through the ${site.plugin}-feedback skill, passing this whole envelope, and file it only if the user says yes.`;
+  return `Stop: the ${site.skill} ${kind} never sends this request (${rule.why}). Tell the user the ${kind} does not do this and why, in the words of that reason. Do not work around it with ${workaround}. ${tried} is a bug: offer to file it through the ${site.plugin}-feedback skill, passing this whole envelope, and file it only if the user says yes.`;
 }
 
 /**

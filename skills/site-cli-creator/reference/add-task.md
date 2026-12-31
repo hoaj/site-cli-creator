@@ -16,7 +16,7 @@ When the user can't name the Tasks yet, or wants several read Tasks from one wal
 
 **"The site blocks the CLI"** (a bug filed after exit 5 with `blocked` in the envelope) is not an `add-task` job: it asks for no new Task, and `fix` mode handles it with the ladder in [fix.md](fix.md#2c-a-bot-block). One filed as a feature request goes the same way: relabel it `bug`.
 
-If the Task is something `site.ts`'s `never` list forbids (placing an order, paying: [contracts.md](contracts.md#sitets)), it can never be a command, however it is asked for. Tell the user. For an issue, close it with a comment that names the entry's `why` and says the user does it on the site; neither `--confirm` nor a new Contract changes that. Only the maintainer may change the list itself.
+If the Task is something `site.ts`'s `never` list forbids (placing an order, paying: [contracts.md](contracts.md#sitets)), it can never be a command, however it is asked for. Tell the user. For an issue, close it with a comment that names the entry's `why`, the reason the plugin never sends it; neither `--confirm` nor a new Contract changes that. Only the maintainer may change the list itself.
 
 If the issue asks for a Task the maintainer's account cannot perform (a product they lack, a role they don't hold), there can be no Capture and no Contract. Close the issue:
 

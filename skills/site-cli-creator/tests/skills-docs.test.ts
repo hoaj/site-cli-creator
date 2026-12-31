@@ -421,6 +421,12 @@ describe("SPEC behaviours in the skills", () => {
     expect(md).not.toContain("does on the site");
   });
 
+  test("add-task.md closes a forbidden Task's issue naming the entry's why, never saying the user does it on the site (#311)", () => {
+    const para = read(join(GEN, "reference/add-task.md")).split("\n").find((l) => l.includes("`never` list forbids")) ?? "";
+    expect(para).toContain("names the entry's `why`");
+    expect(para).not.toContain("on the site");
+  });
+
   test("upgrade's site.ts step says siteTemplateDiff holds both auths' blocks, so a skill takes only its own (#240)", () => {
     const step4 = read(join(GEN, "reference/upgrade.md")).split("## 4. site.ts")[1]?.split("\n## ")[0] ?? "";
     for (const marker of ["//#@login", "//#@none", "//#@end"]) expect(step4).toContain(marker);

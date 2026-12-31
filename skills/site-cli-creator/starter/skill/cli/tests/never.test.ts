@@ -7,7 +7,7 @@ import { neverRequest } from "../src/runtime/chrome-context";
 import { defineCommand } from "../src/runtime/command";
 import { ContractError, DryRun } from "../src/runtime/envelope";
 import { help } from "../src/runtime/help";
-import { forbiddenOperation, forbiddenRequest, neverInSource, neverProblems, NeverSent, neverRuleLabel, stripSettings } from "../src/runtime/never";
+import { forbiddenOperation, forbiddenRequest, neverInSource, neverNext, neverProblems, NeverSent, neverRuleLabel, stripSettings } from "../src/runtime/never";
 import { defineOperation } from "../src/runtime/operation";
 import { loadSession, saveSession, stateDir } from "../src/runtime/session";
 import { siteProblems, type NeverRule } from "../src/runtime/site";
@@ -312,10 +312,18 @@ describe("the runtime refuses before anything leaves", () => {
       expect(err.message).toContain("site.never forbids (POST /api/order/place*: Placing an order: the user always pays)");
       expect(err.fingerprint).toStartWith("acme:shop:bug:order-place:NeverSent:");
       expect(err.next).toBe(
-        "Stop: the shop CLI never sends this request (Placing an order: the user always pays). Tell the user to do it on the site themselves. Do not work around it with raw calls, curl or the browser. A command that tries it is a bug: offer to file it through the acme-feedback skill, passing this whole envelope, and file it only if the user says yes.",
+        "Stop: the shop CLI never sends this request (Placing an order: the user always pays). Tell the user the CLI does not do this and why, in the words of that reason. Do not work around it with raw calls, curl or the browser. A command that tries it is a bug: offer to file it through the acme-feedback skill, passing this whole envelope, and file it only if the user says yes.",
       );
+      expect(err.next).not.toContain("on the site");
     }
     expect(f.calls).toEqual([]);
+  });
+
+  test("the MCP refusal's next also ends with the rule's why only, never 'do it on the site' (#311)", () => {
+    expect(neverNext(NEVER[0]!, { plugin: "acme", skill: "shop" }, "mcp")).toBe(
+      "Stop: the shop MCP server never sends this request (Placing an order: the user always pays). Tell the user the MCP server does not do this and why, in the words of that reason. Do not work around it with other tools, raw calls or the browser. A tool that tries it is a bug: offer to file it through the acme-feedback skill, passing this whole envelope, and file it only if the user says yes.",
+    );
+    expect(neverNext(NEVER[1]!, { plugin: "acme", skill: "shop" }, "cli")).not.toContain("on the site");
   });
 
   test("help and the MCP instructions list the never list once per why, with no fixed ending (#261)", () => {
