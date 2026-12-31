@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { copyExpected } from "../fixtures/expected/copy";
 import { generatorVersion, SKILL_ROOT } from "../tools/lib/paths";
+import { PLUGIN_LOCK } from "../tools/lib/plugin-files";
 import { unmetRequirements, versionAtLeast, type Gh, type Probe } from "../tools/lib/requirements";
 import { applyAuth, applyLayout, copyTemplate, findTokens } from "../tools/lib/template";
 import { cleanEnv, runTool, toolPath, type ToolResult } from "./tool";
@@ -478,6 +479,14 @@ describe.skipIf(!realStarterReady)("against the real Starter code", () => {
     expect(deploy).toMatch(/^---\n[\s\S]*?\n---\n<!-- version: 0\.1\.0 -->\n/);
   });
 
+  test("the plugin's .gitignore keeps add-skill's lock out of a commit (#309)", () => {
+    const dir = join(work, "lock-ignored");
+    expect(run(NEW, newArgs(dir, ["--no-labels"]), { STARTER_DIR: REAL_STARTER }).code).toBe(0);
+    Bun.spawnSync(["git", "init", "-q"], { cwd: dir });
+    writeFileSync(join(dir, PLUGIN_LOCK), "");
+    expect(Bun.spawnSync(["git", "check-ignore", "-q", PLUGIN_LOCK], { cwd: dir }).exitCode).toBe(0);
+  });
+
   test("add-skill wires a login skill's session into the daily drift check, and says when it cannot (#184)", () => {
     const dir = join(work, "wired");
     const env = { STARTER_DIR: REAL_STARTER };
@@ -863,6 +872,10 @@ describe.skipIf(!realStarterReady)("new.ts --into a shared marketplace repo", ()
       expect(existsSync(join(root, f)), f).toBe(false);
     }
     expect(findTokens(root)).toEqual([]);
+  });
+
+  test("the plugin's .gitignore lists add-skill's lock, which sits in the plugin's folder (#309)", () => {
+    expect(readFileSync(join(root, "plugins/shop/.gitignore"), "utf8").split("\n")).toContain(PLUGIN_LOCK);
   });
 
   test("adds one entry to each root marketplace file, keeping its formatting and the other plugins", () => {

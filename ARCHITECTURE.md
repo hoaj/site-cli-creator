@@ -99,7 +99,7 @@ The plugin version starts at `0.1.0` and is written by the generator directly (n
   tests/version-sync.test.ts      STARTER  every pin (4 manifests, SKILL.md comments, cli/package.json, site.ts version) equals .claude-plugin/plugin.json's
   generated.json                  GENERATED {"generatedWith", "maintainer", "pluginDir": ".", "tagPrefix": "v", "skills"?: {"<skill>": "X.Y.Z"}}
   README.md                       GENERATED
-  .gitignore
+  .gitignore                      STARTER  node_modules/, dist/, .DS_Store, .site-cli-creator.lock (add-skill's lock, which a killed run leaves behind)
   skills/<plugin>-feedback/SKILL.md          from starter/feedback
   skills/<plugin>-deploy/SKILL.md            from starter/deploy (plugin-level tokens only; one per plugin)
   skills/<plugin>-deploy/hosts/railway.md    from starter/deploy/hosts (one guide per host)

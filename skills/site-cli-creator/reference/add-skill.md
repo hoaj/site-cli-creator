@@ -45,7 +45,7 @@ cd <plugin>/skills/<skill>/cli && bun install
 
 It also copies the skill's deploy files, `Dockerfile` and `.dockerignore`, which the plugin's Deploy skill (`<plugin>-deploy`, written by `new`, with a guide per host) uses for remote mode. Nothing to fill in by hand.
 
-Several `add-skill` runs on one plugin may run at once in one checkout: each holds `<plugin>/.site-cli-creator.lock` while it writes its skill folder and the files they share (the manifests, `generated.json`, `drift-check.yml`), and they share the one branch and PR. Runs in separate worktrees each open a PR whose manifest lines conflict: merge them one after another, rebasing each on the last. A run that finds the lock held for 10 s fails and names it; when no run is going (one was killed), delete it, and the killed run's `skills/<skill>/` if it left one, and run again.
+Several `add-skill` runs on one plugin may run at once in one checkout: each holds `<plugin>/.site-cli-creator.lock` while it writes its skill folder and the files they share (the manifests, `generated.json`, `drift-check.yml`), and they share the one branch and PR. Runs in separate worktrees each open a PR whose manifest lines conflict: merge them one after another, rebasing each on the last. A run that finds the lock held for 10 s fails and names it; the plugin's `.gitignore` lists it, so one a killed run left is never committed; when no run is going (one was killed), delete it, and the killed run's `skills/<skill>/` if it left one, and run again.
 
 ### A skill built in another plugin
 
