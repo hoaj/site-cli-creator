@@ -23,6 +23,9 @@ function singular(noun: string): string {
   return noun.endsWith("s") ? noun.slice(0, -1) : noun;
 }
 
+/** A call (XHR or fetch) named apart from a page load of the same method and path (#271). */
+export const CALL_SUFFIX = " (xhr)";
+
 /**
  * The file name (without .ts) for an Operation. GraphQL names pass through. A REST
  * `METHOD /path` becomes a camelCase verb + noun from its last resource segment:
@@ -32,9 +35,11 @@ function singular(noun: string): string {
  * With `effect` read (draftedEffect: a POST --allow-read let through), a read's verb: `POST /api/search` → `getSearch`.
  * A segment in capitals is skipped when another comes before it (`GET /api/search/SEARCH_KEY` → `getSearch`), and a
  * word in capitals is lower-cased (`GET /api/ITEMS` → `listItems`).
+ * A call named apart from a page load (CALL_SUFFIX): `GET /webshop (xhr)` → `getWebshopFragment`.
  */
 export function operationFileName(name: string, effect?: Effect): string {
   if (IDENT.test(name)) return name;
+  if (name.endsWith(CALL_SUFFIX)) return `${operationFileName(name.slice(0, -CALL_SUFFIX.length), effect)}Fragment`;
   const rest = REST_NAME.exec(name);
   if (rest) {
     const method = rest[1]!;

@@ -73,6 +73,9 @@ export type OperationShape = {
   aborted: number;
 };
 
+/** A page load (a `document` request), as against a call (XHR, fetch, event stream) to the same method and path: the Capture keeps them apart (#271). */
+export const pageLoad = (op: Pick<OperationShape, "resourceType">) => op.resourceType === "document";
+
 /** One Operation as a Capture's index.json lists it. */
 export type CaptureEntry = Pick<OperationShape, "operation" | "kind" | "effect" | "method" | "host" | "path" | "pages" | "seen" | "aborted"> &
   Markers & { file: string };
@@ -163,6 +166,7 @@ export function shapeFileNames(ops: OperationShape[], originHost: string): strin
       op.kind === "graphql"
         ? op.operation
         : `${op.method}-${op.path.replace(/:id/g, "id").replace(/^\/|\/$/g, "") || "root"}`;
+    if (op.kind === "rest" && !pageLoad(op) && ops.some((o) => o.kind === "rest" && pageLoad(o) && o.host === op.host && o.method === op.method && o.path === op.path)) base = `${base}-xhr`;
     if (op.host !== originHost) base = `${op.host}-${base}`;
     base = base.replace(/[^A-Za-z0-9_.-]+/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "") || "operation";
     let name = base;

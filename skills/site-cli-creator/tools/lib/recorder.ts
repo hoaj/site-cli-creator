@@ -12,7 +12,7 @@ import { isClientHeader } from "./capture-hints";
 import { graphqlFromBody, graphqlFromSearch, isGraphqlPath, type GraphqlCall } from "./graphql";
 import { embeddedHtml, looksLikeHtml, outlineHasData } from "./html-outline";
 import { LinkedSlugs, PageData } from "./linked-slugs";
-import { mergeOperation, type Effect, type OperationShape, type SocketEntry } from "./operation-shape";
+import { mergeOperation, pageLoad, type Effect, type OperationShape, type SocketEntry } from "./operation-shape";
 import { claimsShape, collectStrings, isIdLike, isNextData, isValueLikeKey, mapSegments, mediaType, parseJson, queryShape, redactPath, safeDecode, shapeOf, type Shape } from "./shape";
 import { isLoginHostName, isSignInForm, isSignInProviderHost, isSignInRequest, isSignInStep, namesChange } from "./sign-in-steps";
 import { LISTED, NAMED, PROSE_KEYS, publishedSchema } from "../../starter/skill/cli/src/runtime/webmcp";
@@ -456,7 +456,7 @@ export class CaptureRecorder {
       request: request({ ...(query ? { query } : {}), ...(body ? { body } : {}) }),
       ...noOutcome(),
     };
-    return { seq: this.seq++, calls: [{ key: `rest ${host} ${method} ${path}`, shape }], effect, loginFlow, allowedRead, serverAction, url: url.href, where };
+    return { seq: this.seq++, calls: [{ key: `rest ${host} ${method} ${path} ${pageLoad(base) ? "page" : "call"}`, shape }], effect, loginFlow, allowedRead, serverAction, url: url.href, where };
   }
 
   /**
@@ -827,7 +827,7 @@ export class CaptureRecorder {
         const path = this.restPath(shape);
         if (path !== shape.path) {
           s = { ...s, path, operation: `${shape.method} ${path}` };
-          k = `rest ${shape.host} ${shape.method} ${path}`;
+          k = `rest ${shape.host} ${shape.method} ${path} ${pageLoad(shape) ? "page" : "call"}`;
         }
       }
       const existing = merged.get(k);

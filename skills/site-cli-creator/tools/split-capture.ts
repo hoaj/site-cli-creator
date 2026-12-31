@@ -35,14 +35,16 @@ function readExplore(skillDir: string): { dir: string; index: ExploreIndex } {
   return { dir, index };
 }
 
-/** The one entry `op` names: its Operation name, or its shape file when the name is on several hosts. */
+/** The one entry `op` names: its Operation name, or its shape file when the name is on several hosts or is both a page load and a call. */
 function choose(entries: CaptureEntry[], op: string): CaptureEntry {
   const byFile = entries.find((e) => e.file === op);
   if (byFile) return byFile;
   const named = entries.filter((e) => e.operation === op);
   if (named.length === 1) return named[0] as CaptureEntry;
   if (named.length > 1) {
-    fail(`${op} is recorded on ${named.length} hosts: pass --op with one of its files instead (${named.map((e) => e.file).join(", ")})`);
+    const what =
+      new Set(named.map((e) => e.host)).size === named.length ? `is recorded on ${named.length} hosts` : "is recorded as a page load and as a call (XHR or fetch) to it";
+    fail(`${op} ${what}: pass --op with one of its files instead (${named.map((e) => e.file).join(", ")})`);
   }
   fail(`not in captures/${EXPLORE}/index.json: ${op}`);
 }
@@ -79,7 +81,7 @@ await runTool(async () => {
       op: {
         type: "string",
         multiple: true,
-        help: "an Operation the Task needs, as captures/explore/index.json names it (operation), or its shape file when the name is on several hosts: the Task's own Operations and the chain that supplies their variables",
+        help: "an Operation the Task needs, as captures/explore/index.json names it (operation), or its shape file when the name is on several hosts or is both a page load and a call: the Task's own Operations and the chain that supplies their variables",
       },
       "start-path": {
         type: "string",

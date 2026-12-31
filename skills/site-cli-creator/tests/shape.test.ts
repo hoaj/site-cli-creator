@@ -316,6 +316,38 @@ describe("CaptureRecorder", () => {
     expect(r.operations().filter((o) => o.method === "GET").map((o) => o.operation)).toEqual(["GET /api/feed", "GET /api/items", "GET /api/slow"]);
   });
 
+  test("#271: a page load and an XHR or fetch to the same method and path are two Operations, also once a value in the path is redacted, each with its own shape file", () => {
+    const r = new CaptureRecorder({ origin });
+    const answer = (path: string, extra: Partial<RequestInfo>, type: string, body: Buffer) =>
+      r.record(r.plan(req({ url: `${origin}${path}`, ...extra }))!, { response: { status: 200, headers: { "content-type": type }, body } });
+    const page = Buffer.from("<!doctype html><html><body><ul><li>a</li><li>b</li></ul></body></html>");
+    const fragment = Buffer.from("<li>c</li><li>d</li>");
+    answer("/api/brands?q=Fjordkaffe", {}, "application/json", json({ items: [] }));
+    answer("/brand/Fjordkaffe", { resourceType: "document" }, "text/html", page);
+    answer("/brand/Fjordkaffe?page=2", { resourceType: "xhr", headers: { "x-requested-with": "XMLHttpRequest" } }, "text/html", fragment);
+    answer("/brand/Fjordkaffe?page=3", {}, "text/html", fragment);
+    answer("/webshop?query=x", { resourceType: "document" }, "text/html", page);
+    answer("/webshop?query=x&page=2", { resourceType: "xhr" }, "text/html", fragment);
+    const ops = r.operations();
+    expect(ops.map((o) => [o.operation, o.resourceType, o.navigation ?? false, o.seen])).toEqual([
+      ["GET /api/brands", "fetch", false, 1],
+      ["GET /brand/:id", "document", true, 1],
+      ["GET /brand/:id", "xhr", false, 2],
+      ["GET /webshop", "document", true, 1],
+      ["GET /webshop", "xhr", false, 1],
+    ]);
+    const fields = (i: number) => Object.keys((ops[i]!.request.query as { fields?: object } | undefined)?.fields ?? {});
+    expect(fields(1)).not.toContain("page");
+    expect(fields(2)).toContain("page");
+    expect(shapeFileNames(ops, "www.shop.example")).toEqual([
+      "GET-api-brands.shape.json",
+      "GET-brand-id.shape.json",
+      "GET-brand-id-xhr.shape.json",
+      "GET-webshop.shape.json",
+      "GET-webshop-xhr.shape.json",
+    ]);
+  });
+
   test("read Task aborts writes; --write lets exactly the first through; login hosts are never blocked", () => {
     const read = new CaptureRecorder({ origin, loginHosts: ["login.idp.example"] });
     const post = () => req({ url: `${origin}/api/notes`, method: "POST", postData: json({ text: "x" }), headers: { "content-type": "application/json" } });

@@ -340,6 +340,24 @@ describe("regen.ts", () => {
     expect(readFileSync(join(skill, "SKILL.md"), "utf8")).toBe(md);
   });
 
+  test("#271: two operations/ files that export the same name are refused, and nothing is written", () => {
+    const skill = fakeSkill("same-name", "none", { getAccount: "read" });
+    for (const file of ["getWebshop", "getWebshopFragment"]) {
+      write(
+        join(skill, `cli/src/operations/${file}.ts`),
+        `import { z } from "zod";\nexport default { name: "GET /webshop", effect: "read", rest: { method: "GET", path: "/webshop" }, variables: z.object({}), response: z.unknown() };\n`,
+      );
+    }
+    const md = readFileSync(join(skill, "SKILL.md"), "utf8");
+    const r = regen(skill);
+    expect(r.code).toBe(1);
+    expect(r.out.error.message).toBe(
+      'operations/getWebshop.ts and operations/getWebshopFragment.ts export the same name "GET /webshop": each Operation needs a name of its own, which the Fingerprint, check --op and needs.from key on. When one is a page load and the other a call (XHR or fetch) to the same method and path, name the call "<METHOD /path> (xhr)" (reference/add-task.md, 5. Generate). Nothing was written.',
+    );
+    expect(existsSync(join(skill, "cli/src/registry.ts"))).toBe(false);
+    expect(readFileSync(join(skill, "SKILL.md"), "utf8")).toBe(md);
+  });
+
   test("the never list is written into SKILL.md's When NOT to use, between its markers; without them it is a warning (#101)", () => {
     const skill = fakeSkill("never-listed", "none", { getAccount: "read" });
     writeFileSync(join(skill, "cli/src/site.ts"), NEVER_SITE());

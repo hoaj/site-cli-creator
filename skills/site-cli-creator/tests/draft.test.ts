@@ -883,6 +883,49 @@ describe("draft-contract.ts", () => {
     expect(other.out.source).not.toContain("z.union");
   }, 30_000);
 
+  test("#271: a call to a page load's method and path drafts as `METHOD /path (xhr)` with a Fragment file name and is never merged into the page load; alone it keeps `METHOD /path`", () => {
+    const r = new CaptureRecorder({ origin: ORIGIN });
+    for (const [path, resourceType, html] of [
+      ["/webshop?query=x", "document", "<!doctype html><html><body><ul><li><h2>a</h2></li><li><h2>b</h2></li></ul></body></html>"],
+      ["/webshop?query=x&page=2", "xhr", "<li><h2>c</h2></li><li><h2>d</h2></li>"],
+    ] as const) {
+      const plan = r.plan({ method: "GET", url: `${ORIGIN}${path}`, headers: {}, postData: null, resourceType })!;
+      r.record(plan, { response: { status: 200, headers: { "content-type": "text/html" }, body: Buffer.from(html) } });
+    }
+    const [pageOp, callOp] = r.operations() as [OperationShape, OperationShape];
+    const put = (skill: string, task: string, file: string, op: OperationShape) => {
+      const dir = join(work, skill, "captures", task);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, file), JSON.stringify(op));
+      return join(dir, file);
+    };
+
+    const page = put("webshop", "listing-search", "GET-webshop.shape.json", pageOp);
+    const call = put("webshop", "listing-search", "GET-webshop-xhr.shape.json", callOp);
+    const drafted = run(call).out;
+    expect(drafted).toMatchObject({ operation: "GET /webshop (xhr)", file: "src/operations/getWebshopFragment.ts" });
+    expect(drafted.mergedFrom).toBeUndefined();
+    expect(drafted.source).toContain('name: "GET /webshop (xhr)"');
+    expect(drafted.source).toContain('path: "/webshop"');
+    const named = run(call, "--name", "x");
+    expect(named.code).toBe(1);
+    expect(named.out.error.message).toContain('a REST Operation\'s name is "GET /webshop (xhr)"');
+    expect(named.out.error.message).toContain("operations/getWebshopFragment.ts");
+    const loaded = run(page).out;
+    expect(loaded).toMatchObject({ operation: "GET /webshop", file: "src/operations/getWebshop.ts" });
+    expect(loaded.mergedFrom).toBeUndefined();
+
+    put("webshop2", "a", "GET-webshop.shape.json", pageOp);
+    const apart = run(put("webshop2", "b", "GET-webshop.shape.json", callOp)).out;
+    expect(apart.operation).toBe("GET /webshop (xhr)");
+    expect(apart.mergedFrom).toBeUndefined();
+
+    const alone = run(put("webshop3", "c", "GET-webshop.shape.json", callOp)).out;
+    expect(alone).toMatchObject({ operation: "GET /webshop", file: "src/operations/getWebshop.ts" });
+
+    expect(operationFileName("GET /api/items (xhr)")).toBe("listItemsFragment");
+  }, 30_000);
+
   test("--help prints the usage and every flag's meaning, exit 0", () => {
     const r = run("--help");
     expect(r.code).toBe(0);

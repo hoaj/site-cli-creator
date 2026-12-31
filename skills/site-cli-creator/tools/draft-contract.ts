@@ -10,8 +10,8 @@
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { parseFlags } from "./lib/args";
-import { contractName, draftedEffect, draftOperation, operationFileName } from "./lib/draft";
-import { EXPLORE, mergeOperation, type OperationShape } from "./lib/operation-shape";
+import { CALL_SUFFIX, contractName, draftedEffect, draftOperation, operationFileName } from "./lib/draft";
+import { EXPLORE, mergeOperation, pageLoad, type OperationShape } from "./lib/operation-shape";
 import { fail, runTool } from "./lib/output";
 import { parseJson } from "./lib/shape";
 
@@ -61,7 +61,7 @@ function sameOperationElsewhere(path: string, shape: OperationShape): { files: s
     if (dir === taskDir || task === EXPLORE || scriptFailed(dir)) continue;
     for (const f of readdirSync(dir).filter((n) => n.endsWith(".shape.json")).sort()) {
       const other = parseShape(join(dir, f));
-      if (other && other.operation === shape.operation && other.kind === shape.kind && other.host === shape.host) {
+      if (other && other.operation === shape.operation && other.kind === shape.kind && other.host === shape.host && pageLoad(other) === pageLoad(shape)) {
         files.push(`captures/${task}/${f}`);
         shapes.push(other);
       }
@@ -70,13 +70,37 @@ function sameOperationElsewhere(path: string, shape: OperationShape): { files: s
   return { files, shapes };
 }
 
+/**
+ * Whether a REST call has a page load of the same Operation (name and host) in one of the skill's Captures, explore and its
+ * own folder included: the call is then named apart (CALL_SUFFIX, #271). A failed Capture other than its own counts for nothing.
+ */
+function pageLoadBeside(path: string, shape: OperationShape): boolean {
+  if (shape.kind !== "rest" || pageLoad(shape)) return false;
+  const taskDir = dirname(path);
+  const captures = dirname(taskDir);
+  const dirs =
+    basename(captures) === "captures"
+      ? readdirSync(captures, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => join(captures, d.name))
+      : [taskDir];
+  return dirs.some(
+    (dir) =>
+      (dir === taskDir || !scriptFailed(dir)) &&
+      readdirSync(dir)
+        .filter((n) => n.endsWith(".shape.json") && join(dir, n) !== path)
+        .some((n) => {
+          const other = parseShape(join(dir, n));
+          return other !== null && other.kind === "rest" && pageLoad(other) && other.operation === shape.operation && other.host === shape.host;
+        }),
+  );
+}
+
 await runTool(async () => {
   const { values, positionals } = parseFlags(
     process.argv.slice(2),
     {
       name: {
         type: "string",
-        help: "GraphQL only: the Contract's name when the Capture has none (an anonymous or persisted query). A REST name stays `METHOD /path`",
+        help: "GraphQL only: the Contract's name when the Capture has none (an anonymous or persisted query). A REST name stays `METHOD /path` (`METHOD /path (xhr)` for a call to the path of a page load the skill also captured)",
       },
       out: {
         type: "string",
@@ -93,8 +117,9 @@ await runTool(async () => {
   if (scriptFailed(dirname(path))) fail("this Capture's --script failed (its index.json says scriptFailed): capture the Task again first");
   const elsewhere = sameOperationElsewhere(path, shape);
   for (const other of elsewhere.shapes) shape = mergeOperation(shape, other);
+  const restName = pageLoadBeside(path, shape) ? `${contractName(shape)}${CALL_SUFFIX}` : undefined;
   if (values.name !== undefined && shape.kind === "rest") {
-    const name = contractName(shape);
+    const name = restName ?? contractName(shape);
     fail(
       `--name is for GraphQL only: a REST Operation's name is "${name}" (the Fingerprint, check --op and needs.from use it). ` +
         `Choose the file with --out instead, e.g. --out <skill>/cli/src/operations/${operationFileName(name, draftedEffect(shape))}.ts`,
@@ -102,7 +127,7 @@ await runTool(async () => {
   }
   const capture = path.match(/(?:^|[\\/])(captures[\\/].+)$/)?.[1]?.replace(/\\/g, "/");
   const from = capture && elsewhere.files.length ? [capture, ...elsewhere.files].join(" + ") : capture;
-  const { name, source } = draftOperation(shape, { name: values.name, from });
+  const { name, source } = draftOperation(shape, { name: values.name ?? restName, from });
   const merged = elsewhere.files.length ? { mergedFrom: elsewhere.files } : {};
   if (values.out) {
     const out = resolve(values.out);
