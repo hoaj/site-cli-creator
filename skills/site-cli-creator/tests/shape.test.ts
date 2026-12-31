@@ -378,6 +378,10 @@ describe("CaptureRecorder", () => {
     expect(name({ earlier: [entry("GET-webshop.shape.json", false)], others: [entry("GET-webshop.shape.json", true)] })).toEqual(["GET-webshop.shape.json"]);
     expect(name()).toEqual(["GET-webshop.shape.json"]);
     expect(name({ others: [{ ...entry("GET-other.shape.json", true), path: "/other" }] })).toEqual(["GET-webshop.shape.json"]);
+    // A write page load (a form POST) has no `navigation`, and stands before the call in the index.
+    const post = (file: string): CaptureEntry => ({ ...entry(file, false), operation: "POST /webshop", method: "POST", effect: "write" });
+    const earlier = [post("POST-webshop.shape.json"), post("POST-webshop-xhr.shape.json")];
+    expect(shapeFileNames([{ ...call, method: "POST" }], "www.shop.example", { earlier })).toEqual(["POST-webshop-xhr.shape.json"]);
   });
 
   test("read Task aborts writes; --write lets exactly the first through; login hosts are never blocked", () => {

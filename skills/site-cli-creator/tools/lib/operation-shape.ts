@@ -227,8 +227,9 @@ export function shapeFileNames(ops: OperationShape[], originHost: string, skill:
     if (op.kind !== "rest" || pageLoad(op)) return false;
     const same = (e: Pick<OperationShape, "host" | "method" | "path">) => e.host === op.host && e.method === op.method && e.path === op.path;
     if (ops.some((o) => o.kind === "rest" && pageLoad(o) && same(o))) return true;
-    const before = skill.earlier?.find((e) => e.kind === "rest" && !e.navigation && same(e));
-    if (before) return isCallFile(before.file, op);
+    // Every earlier match counts: a write page load has no `navigation`, so its entry matches beside the call's.
+    const before = (skill.earlier ?? []).filter((e) => e.kind === "rest" && !e.navigation && same(e));
+    if (before.length) return before.some((e) => isCallFile(e.file, op));
     return [...(skill.earlier ?? []), ...(skill.others ?? [])].some((e) => e.kind === "rest" && e.navigation === true && same(e));
   };
   return ops.map((op) => {
