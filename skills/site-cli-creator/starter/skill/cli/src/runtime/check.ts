@@ -105,7 +105,7 @@ export async function check(client: Client, operations: Operation[], options: Ch
   // A Contract for a request the CLI never sends is a bug in the plugin, whatever --op selects.
   const forbidden = neverProblems(client.site, operations);
   if (forbidden.length) throw new ContractError(`check: site.never forbids Operations in the registry: ${forbidden.join("; ")}`);
-  const notFound = operations.map(notFoundProblem).filter((p): p is string => p !== undefined);
+  const notFound = operations.map((op) => notFoundProblem(op, client.site)).filter((p): p is string => p !== undefined);
   if (notFound.length) throw new ContractError(`check: ${notFound.join("; ")}`);
   client.notFoundIsDrift = true;
   const target = options.op ? findOperation(operations, options.op) : undefined;

@@ -557,4 +557,11 @@ describe("notFound under check (#273)", () => {
     await expect(check(client(makeSite(), makeDeps(fetch, home.dir).deps), [listItems, write], {})).rejects.toThrow(ContractError);
     expect(calls).toHaveLength(0);
   });
+
+  test("check refuses a notFound.redirectTo of the front page before anything is sent (review)", async () => {
+    const front = defineOperation({ ...getItem, notFound: { redirectTo: "/" } });
+    const { fetch, calls } = site(() => json({}));
+    await expect(check(client(makeSite(), makeDeps(fetch, home.dir).deps), [listItems, front], {})).rejects.toThrow("front page");
+    expect(calls).toHaveLength(0);
+  });
 });

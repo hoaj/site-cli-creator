@@ -214,6 +214,17 @@ describe("ctx.callEach (#296)", () => {
     expect(out.loginCalls).toEqual([true, false]);
     expect(out.calls.filter((c) => idOf(c) === "I3")).toHaveLength(1);
   });
+
+  test("on a login skill, items an expired session is redirected to notFound.redirectTo for are read after one renewal, not skipped (#273, review)", async () => {
+    let renews = 0;
+    const site = loginSite({ login: { ...loginSite().login!, refresh: { renew: async (ctx) => (renews++, { headers: { ...ctx.headers, authorization: "Bearer new" } }) } } });
+    saveSession(home.dir, { headers: { authorization: "Bearer old" }, ids: { customerId: "C-1" }, refresh: { token: "r1" } });
+    const listed = defineOperation({ ...getItem, notFound: { redirectTo: "/items" } });
+    const out = await details(ids(4), (r) => (r.headers.authorization === "Bearer new" ? found(r) : new Response(null, { status: 302, headers: { location: "/items" } })), { op: listed, site });
+    expect(out.code).toBe(0);
+    expect(renews).toBe(1);
+    expect(itemIds(out.output)).toEqual(ids(4).map((i) => i.id));
+  });
 });
 
 describe("partial results (#293)", () => {

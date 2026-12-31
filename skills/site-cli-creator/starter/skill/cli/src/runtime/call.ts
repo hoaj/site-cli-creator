@@ -16,7 +16,7 @@
 // | none: 401/403 (a persisted-query row below aside)      | rerun bootstrap, retry; still → drift auth |
 // | none, a read: a redirect to a signInWall path, or a 2xx HTML answer showing signInWall.selector | network, blocked "sign-in-wall", not retried |
 // | a GraphQL write that ran (root data) with UNAUTHENTICATED | drift auth, not sent again, no renew (no login step) |
-// | a read's answer its Contract declares notFound (a listed status, or a redirect hop to notFound.redirectTo on the origin) | null; under check (notFoundIsDrift): drift http (code = the status, or the 3xx) |
+// | a read's answer its Contract declares notFound (a listed status, or a redirect hop to notFound.redirectTo on the origin) | null; under check (notFoundIsDrift): drift http (code = the status, or the 3xx); login: a redirect to it before the run has shown the Session current (fresh, renewed, sessionProbe 2xx) first reauthenticates and sends once more |
 // | 404/405                                                | drift http (code = status)           |
 // | GraphQL validation error                               | drift graphql                        |
 // | GraphQL: a persisted query's hash unknown (with persistedQuery) | drift graphql PERSISTED_QUERY_NOT_FOUND |
@@ -792,6 +792,11 @@ export class Client {
     throw new ContractError(`ctx.pageRequest: ${href} sent no request matching ${String(match)} within ${PAGE_REQUEST_TIMEOUT_MS / 1000} s`);
   }
 
+  /** This run has shown the Session current: it signed in, renewed or bootstrapped, or login.sessionProbe answered 2xx (#273 review). */
+  private sessionProven(): boolean {
+    return this.fresh || this.renewed || this.probeSignedIn;
+  }
+
   /**
    * Some sites (Jira Cloud) serve an expired session as an anonymous user: 200 with nothing in it,
    * or 404, never 401. Ask login.sessionProbe once per run, before the first Operation, and sign in
@@ -904,7 +909,7 @@ export class Client {
   call: Call = ((op: Operation, vars: unknown) => this.perform(op, vars)) as Call;
 
   private async perform(op: Operation, vars: unknown, pause?: CallEachPause): Promise<unknown> {
-    const problem = notFoundProblem(op);
+    const problem = notFoundProblem(op, this.site);
     if (problem) throw new ContractError(problem);
     const data = this.validVariables(op, vars);
     // Before the dry run too: a request the CLI never sends is no dry run to confirm.
@@ -928,7 +933,16 @@ export class Client {
     let res = await attempt();
     // Renew, then sign in (or rerun bootstrap): each at most once a run, so this ends. A bot wall
     // is no sign-out: no sign-in gets past it, so none is spent on it.
-    while (res.end?.kind !== "blocked" && this.isAuthFailure(op, res) && (await anew())) res = await attempt();
+    let doubted = false;
+    for (;;) {
+      while (res.end?.kind !== "blocked" && this.isAuthFailure(op, res) && (await anew())) res = await attempt();
+      // A login site may send an expired Session to the page notFound.redirectTo names too: before the run has shown the
+      // Session current, renew (else sign in) and send once more; that answer stands, the same redirect then is notFound (#273 review).
+      if (doubted || res.end?.kind !== "not-found" || this.site.auth !== "login" || (sentGen === this.sessionGeneration && this.sessionProven())) break;
+      doubted = true;
+      if (!(await anew())) break;
+      res = await attempt();
+    }
     if (res.end?.kind === "blocked") throw this.blockedFailure(op, res.end.by);
     if (this.isAuthFailure(op, res)) throw this.authFailure(op, res);
     // The site took the Session (after any renewal or sign-in), whatever classify makes of the answer. Not a hook's
@@ -952,7 +966,7 @@ export class Client {
     if (op.effect !== "read" || op.webmcp) throw new ContractError(`callEach(${op.name}): callEach takes a read Operation sent as a request (REST, GraphQL or HTML), not a write or a WebMCP tool`);
     const n = varsList.length;
     if (n > CALL_EACH_MAX) throw new ContractError(`callEach(${op.name}): ${n} items, more than CALL_EACH_MAX (${CALL_EACH_MAX}): pass at most the command's --limit, and give --limit .max(CALL_EACH_MAX)`);
-    const problem = notFoundProblem(op);
+    const problem = notFoundProblem(op, this.site);
     if (problem) throw new ContractError(problem);
     for (const vars of varsList) this.validVariables(op, vars);
     if (n === 0) return { items: [] };

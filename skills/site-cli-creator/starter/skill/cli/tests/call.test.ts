@@ -14,7 +14,7 @@ import { defineOperation } from "../src/runtime/operation";
 import { bootstrapStamp, loadSession, saveSession } from "../src/runtime/session";
 import { SIGN_IN_WALL } from "../src/runtime/site";
 import { defaultDeps } from "../src/runtime/task";
-import { callTool, client, errorOf, failure, fakeFetch, getCustomer, getOrder, html, json, listProducts, loginSite, makeApp, makeDeps, makeSite, ORIGIN, renameOrder, tempHome, textOf } from "./helpers";
+import { callTool, client, errorOf, failure, fakeFetch, getCustomer, getOrder, html, json, listProducts, loginSite, makeApp, makeDeps, makeSite, ORIGIN, renameOrder, tempHome, textOf, type Recorded } from "./helpers";
 
 let home: ReturnType<typeof tempHome>;
 beforeEach(() => (home = tempHome()));
@@ -2293,6 +2293,47 @@ describe("notFound (#273)", () => {
       o.id;
     };
     expect(typeof _types).toBe("function");
+  });
+
+  test("a notFound.redirectTo that is /, a login.paths page or a signInWall page is a ContractError before anything is sent (review)", async () => {
+    const withLogin = loginSite({ login: { ...loginSite().login!, paths: ["/login"] } });
+    const walled = makeSite({ signInWall: { paths: ["/signin"] } });
+    for (const [site, redirectTo, words] of [
+      [makeSite(), "/", "front page"],
+      [withLogin, "/login", "login.paths"],
+      [withLogin, "/login/", "login.paths"],
+      [walled, "/signin", "signInWall.paths"],
+    ] as const) {
+      const { fetch, calls } = fakeFetch(() => json({}));
+      const { deps, loginCalls } = makeDeps(fetch, home.dir);
+      await expect(client(site, deps).call(defineOperation({ ...getListing, notFound: { redirectTo } }), { id: "X-1" })).rejects.toThrow(words);
+      expect(calls).toHaveLength(0);
+      expect(loginCalls).toEqual([]);
+    }
+  });
+
+  test("on a login skill, a redirect to notFound.redirectTo before the run has shown the sign-in current renews it and sends the request once more (review)", async () => {
+    let renews = 0;
+    const site = (sessionProbe?: string) =>
+      loginSite({ login: { ...loginSite().login!, ...(sessionProbe && { sessionProbe }), refresh: { renew: async (ctx) => (renews++, { headers: { ...ctx.headers, authorization: "Bearer new" } }) } } });
+    const go = async (answer: (r: Recorded) => Response, sessionProbe?: string) => {
+      renews = 0;
+      saveSession(home.dir, { headers: { authorization: "Bearer old" }, ids: { customerId: "C-1" }, refresh: { token: "r1" } });
+      const { fetch, calls } = fakeFetch(answer);
+      const { deps, loginCalls } = makeDeps(fetch, home.dir);
+      const out = await client(site(sessionProbe), deps).call(getLot, { id: "X-1" });
+      return { out, lots: calls.filter((c) => new URL(c.url).pathname.startsWith("/lot/")).length, loginCalls };
+    };
+    // An expired session the site sends to the list: renewed, then the lot.
+    const expired = await go((r) => (r.headers.authorization === "Bearer new" ? html("<h1>A lot</h1>") : to("/lots")));
+    expect([expired.out, renews, expired.lots]).toEqual([{ title: "A lot" }, 1, 2]);
+    // The same redirect after the renewal: notFound.
+    const gone = await go(() => to("/lots"));
+    expect([gone.out, renews, gone.lots]).toEqual([null, 1, 2]);
+    // A session login.sessionProbe showed current: notFound at once, no renewal.
+    const proven = await go((r) => (new URL(r.url).pathname === "/api/me" ? json({}) : to("/lots")), "/api/me");
+    expect([proven.out, renews, proven.lots]).toEqual([null, 0, 1]);
+    expect([...expired.loginCalls, ...gone.loginCalls, ...proven.loginCalls]).toEqual([]);
   });
 });
 
