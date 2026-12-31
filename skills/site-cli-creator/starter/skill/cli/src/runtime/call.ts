@@ -297,9 +297,20 @@ function requestUrl(input: Parameters<Fetch>[0], origin: string): string {
   return new URL(url, origin).href;
 }
 
-/** A 429 handed back to callEach, which waits once for all its calls; thrown only where `send` is asked to. */
+/** callEach's shared 429 pause (#296): every send of its calls waits it out; `waits` counts the pauses begun. */
+type CallEachPause = { until: Promise<void>; waits: number };
+
+/** Waits out `pause`, also one begun meanwhile; returns the pauses begun by then: the epoch of the request sent next. */
+async function pausedFor(pause: CallEachPause): Promise<number> {
+  for (let p = pause.until; ; p = pause.until) {
+    await p;
+    if (p === pause.until) return pause.waits;
+  }
+}
+
+/** A 429 handed back to callEach, which waits once for all its calls; `epoch`: the pauses begun when it was sent. */
 class RateLimited {
-  constructor(readonly waitMs: number | undefined) {}
+  constructor(readonly waitMs: number | undefined, readonly epoch: number) {}
 }
 
 /** The failures callEach may stop on with a partial result (#293): a sign-in wall or a rate limit, never another. */
@@ -876,9 +887,9 @@ export class Client {
     return v.data;
   }
 
-  call: Call = ((op: Operation, vars: unknown) => this.perform(op, vars, false)) as Call;
+  call: Call = ((op: Operation, vars: unknown) => this.perform(op, vars)) as Call;
 
-  private async perform(op: Operation, vars: unknown, handBack429: boolean): Promise<unknown> {
+  private async perform(op: Operation, vars: unknown, pause?: CallEachPause): Promise<unknown> {
     const problem = notFoundProblem(op);
     if (problem) throw new ContractError(problem);
     const data = this.validVariables(op, vars);
@@ -893,7 +904,7 @@ export class Client {
     let sentWith: Session | null = null;
     const attempt = async (): Promise<Answer> => {
       sentWith = this.session;
-      const answer = await this.send(op, data, built?.req, handBack429);
+      const answer = await this.send(op, data, built?.req, pause);
       const why = unsafeToResend(op, answer);
       // Whichever answer it is: the first, or the resend's after a renew.
       return why ? this.refuseResend(op, answer, why) : answer;
@@ -935,15 +946,13 @@ export class Client {
     let next = 0;
     let skipped = 0;
     let stopped: { error: unknown } | undefined;
-    let waits = 0;
-    let pause: Promise<void> = Promise.resolve();
+    const pause: CallEachPause = { until: Promise.resolve(), waits: 0 };
     const one = async (i: number) => {
       for (;;) {
-        await pause;
+        await pausedFor(pause);
         if (stopped) return; // failed meanwhile: a wall is sent no more requests
-        const epoch = waits;
         try {
-          const result = await this.perform(op, varsList[i], true);
+          const result = await this.perform(op, varsList[i], pause);
           if (result === null && op.notFound) skipped++;
           else got.set(i, result);
           return;
@@ -951,12 +960,12 @@ export class Client {
           if (!(e instanceof RateLimited)) throw e;
           if (stopped) throw rateLimitFailure(this.origin, e.waitMs);
           const wait = e.waitMs ?? this.deps.retryDelays.at(-1) ?? 0;
-          if (epoch < waits) continue; // sent before the shared wait started: it goes again after it
-          if (waits > 0 || wait > RETRY_AFTER_CAP_MS) throw rateLimitFailure(this.origin, e.waitMs);
-          waits++;
+          if (e.epoch < pause.waits) continue; // sent before the shared wait started: it goes again after it
+          if (pause.waits > 0 || wait > RETRY_AFTER_CAP_MS) throw rateLimitFailure(this.origin, e.waitMs);
+          pause.waits++;
           const seconds = Math.ceil(wait / 1000);
           this.deps.note(e.waitMs === undefined ? `${op.name}: HTTP 429; pausing every call for ${seconds} s` : `${op.name}: HTTP 429, the site asked to wait ${seconds} s; pausing every call`);
-          pause = this.deps.sleep(wait);
+          pause.until = this.deps.sleep(wait);
         }
       }
     };
@@ -1218,7 +1227,7 @@ export class Client {
     return op.graphql !== undefined && unauthenticated(res.body);
   }
 
-  private async send(op: Operation, vars: unknown, prebuilt?: Request, handBack429 = false): Promise<Answer> {
+  private async send(op: Operation, vars: unknown, prebuilt?: Request, pause?: CallEachPause): Promise<Answer> {
     const session = this.session ?? (await this.ensureSession());
     const req = prebuilt ? withSessionHeaders(op, prebuilt, session.headers) : buildRequest(op, vars, { origin: this.origin, graphqlPath: this.site.graphqlPath, headers: session.headers });
     const delays = this.deps.retryDelays;
@@ -1227,6 +1236,8 @@ export class Client {
       let res: Answer | undefined;
       let transport: string | undefined;
       let left = true;
+      // Under callEach every send, a resend after a renewal or a 5xx retry included, waits out the shared pause (#296 review).
+      const epoch = pause ? await pausedFor(pause) : 0;
       try {
         res = await this.fetchFollowing(req, op.notFound?.redirectTo);
       } catch (e) {
@@ -1241,7 +1252,7 @@ export class Client {
       if (transport === undefined && res!.status === 429) {
         // A rate limit (SPEC §10): the site's own Retry-After, waited for once when it is short, else the retries; then blocked "rate-limit".
         const wait = retryAfterMs(res!.retryAfter, Date.now());
-        if (handBack429) throw new RateLimited(wait);
+        if (pause) throw new RateLimited(wait, epoch);
         if (!this.retry429) throw rateLimitFailure(this.origin, wait);
         if (wait !== undefined && wait <= RETRY_AFTER_CAP_MS && !waited) {
           waited = true;

@@ -151,6 +151,50 @@ describe("ctx.callEach (#296)", () => {
     expect(out.loginCalls).toEqual([]);
     expect(itemIds(out.output)).toEqual(ids(6).map((i) => i.id));
   });
+
+  test("a request sent again after the shared renewal waits out a 429's pause too (review)", async () => {
+    let renews = 0;
+    const site = loginSite({
+      login: {
+        ...loginSite().login!,
+        refresh: {
+          renew: async (ctx) => {
+            renews++;
+            await Bun.sleep(30); // slow: the 429's pause starts while it is in flight
+            return { headers: { ...ctx.headers, authorization: "Bearer new" } };
+          },
+        },
+      },
+    });
+    saveSession(home.dir, { headers: { authorization: "Bearer old" }, ids: { customerId: "C-1" }, refresh: { token: "r1" } });
+    let paused = false;
+    let limited = false;
+    const duringPause: string[] = [];
+    const slept: number[] = [];
+    const sleep = async (ms: number) => {
+      slept.push(ms);
+      paused = true;
+      await Bun.sleep(80); // ends after the renewal: a resend that does not wait lands inside it
+      paused = false;
+    };
+    const out = await details(
+      ids(6),
+      (r) => {
+        if (paused) duringPause.push(idOf(r));
+        if (indexOf(r) === 2 && !limited) {
+          limited = true;
+          return json({}, 429, { "retry-after": "1" });
+        }
+        return indexOf(r) === 0 || r.headers.authorization === "Bearer new" ? found(r) : json({}, 401);
+      },
+      { site, deps: { sleep } },
+    );
+    expect(out.code).toBe(0);
+    expect(renews).toBe(1);
+    expect(slept).toEqual([1000]);
+    expect(duringPause).toEqual([]);
+    expect(itemIds(out.output)).toEqual(ids(6).map((i) => i.id));
+  });
 });
 
 describe("partial results (#293)", () => {
