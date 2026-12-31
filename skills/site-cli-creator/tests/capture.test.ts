@@ -103,6 +103,11 @@ load();
 // A search word typed into --url (#249): capture.ts's next repeats it, and nothing else in the output does.
 const PLANTED_SEARCH = "Strandkiosken";
 
+// A page that fetches static assets next to its data (#307): a vector tile, a glyph range and an image file.
+const ASSETS_PAGE = `<!doctype html><html><body><script>
+Promise.all(["/tiles/14/8765/5123.pbf", "/glyphs/0-255.pbf", "/logo.png", "/data/profile"].map((u) => fetch(u))).then(() => (window.loaded = true));
+</script></body></html>`;
+
 // A frontend that names itself to its GraphQL server in request headers, as Apollo Client does (#250).
 const CLIENT_HEADERS_PAGE = `<!doctype html><html><body><script>
 fetch("/graphql", { method: "POST", headers: { "content-type": "application/json", "apollographql-client-name": "shop-web", "apollographql-client-version": "4.2.0" },
@@ -586,6 +591,7 @@ beforeAll(() => {
       }
       if (url.pathname === "/partner/4711") return new Response('0:{"P":null}', { headers: { "content-type": "text/x-component" } });
       if (url.pathname === "/api/partners/4711") return json({ id: "4711", name: "Shop" });
+      if (url.pathname === "/assets-page") return new Response(ASSETS_PAGE, { headers: { "content-type": "text/html" } });
       if (url.pathname === "/search") return new Response(SEARCH_PAGE, { headers: { "content-type": "text/html" } });
       if (url.pathname === "/api/search/suppliers") return json({ items: [{ name: `${SEARCH_WORD} ApS`, id: CUSTOMER_ID }] });
       if (url.pathname === "/side-effect") return new Response(SIDE_EFFECT_PAGE, { headers: { "content-type": "text/html" } });
@@ -994,6 +1000,13 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
     expect(error.message).toContain("--allow-read searchEvents --allow-read listCategories");
     expect(error.next).toMatch(/capture\.ts --skill-dir \S+ --task profile-show .*--allow-read searchEvents --allow-read listCategories$/);
   }, 180_000);
+
+  test("#307: the Capture output counts the asset calls left out, by family", async () => {
+    const r = await capture(join(work, "assets-skill"), ["--script", join(work, "loaded.ts")], "/assets-page");
+    expect(r.code, JSON.stringify(r.out) + r.stderr).toBe(0);
+    expect(r.out.assets).toMatchObject({ tiles: 1, glyphs: 1, images: 1 });
+    expect(r.out.operations.map((o: { operation: string }) => o.operation)).toEqual(["GET /assets-page", "GET /data/profile"]);
+  }, 120_000);
 
   test("a REST GET with ?query=<word>: one REST Operation, the word in no file, and draft-contract keeps `query` (#33)", async () => {
     const r = await capture(join(work, "search-skill"), ["--script", join(work, "loaded.ts")], "/search");
