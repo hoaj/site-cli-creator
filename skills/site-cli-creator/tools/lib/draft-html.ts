@@ -1,11 +1,13 @@
 // The draft of an HTML Operation's `html` block and `response` (ARCHITECTURE §6, draft-contract) from the
-// outline the Capture recorded: the element repeated most is the list, its parent the list's container
-// (`in`), and each element inside an item that has text, or an attribute worth reading, is a field. The
-// agent then keeps the fields the command reads, names them, and decides which may be null.
+// outline the Capture recorded: the repeated element ranked first is the list (outside menus, hidden
+// elements, modals and widgets; one that is or holds a link first; then the most kinds of values, nested
+// repeated elements included; no item counts), its parent the list's container (`in`), and each element
+// inside an item that has text, or an attribute worth reading, is a field. A comment names the other
+// candidates. The agent then keeps the fields the command reads, names them, and decides which may be null.
 import { selectOne } from "css-select";
 import type { AnyNode, Element } from "domhandler";
 import { parseHtml } from "../../starter/skill/cli/src/runtime/html";
-import { isChromeElement, type HtmlNode } from "./html-outline";
+import { isChromeElement, isOverlayElement, type HtmlNode } from "./html-outline";
 import { mergeOptional, type Shape } from "./shape";
 import { camelCase, IDENT, zodSource } from "./zod-source";
 
@@ -62,25 +64,74 @@ function leaves(root: HtmlNode): { node: HtmlNode; path: HtmlNode[] }[] {
   return out;
 }
 
-function score(n: HtmlNode): number {
-  return leaves(n).length;
+/** A repeated element with values inside it, and the nodes above it. */
+type Candidate = { item: HtmlNode; above: HtmlNode[] };
+
+function candidates(nodes: HtmlNode[], above: HtmlNode[] = []): Candidate[] {
+  return nodes.flatMap((n) => [...(n.many && leaves(n).length > 0 ? [{ item: n, above }] : []), ...candidates(n.children ?? [], [...above, n])]);
+}
+
+/** The distinct kinds of values in an item, nested repeated elements included, so a card outranks a box it repeats. */
+function kinds(item: HtmlNode): number {
+  const found = new Set((item.attrs ?? []).filter(isValueAttr).map((a) => `:scope|${a}`));
+  for (const d of descendants(item.children ?? [])) {
+    if (d.tag === "script" && !d.json) continue;
+    if (d.text) found.add(`${selectorOf(d)}|text`);
+    if (d.json) found.add(`${selectorOf(d)}|json`);
+    for (const a of d.attrs ?? []) if (isValueAttr(a)) found.add(`${selectorOf(d)}|${a}`);
+  }
+  return found.size;
+}
+
+/** A repeated element with values inside it is a list of its own. */
+const isNestedList = (n: HtmlNode) => n.many === true && leaves(n).length > 0;
+
+/** Whether the item is a link or holds one outside its nested lists. */
+function holdsLink(item: HtmlNode): boolean {
+  const isLink = (n: HtmlNode) => n.tag === "a" && (n.attrs ?? []).includes("href");
+  return isLink(item) || (item.children ?? []).some((c) => !isNestedList(c) && holdsLink(c));
 }
 
 /**
- * The list item: the repeated node with the most values in it, and the nodes above it. A list in the site's
- * chrome (a menu, a pager) loses to any other list, which is where the data is.
+ * The repeated elements, the likeliest list first, without item counts (#258): one outside the site's chrome (a menu,
+ * a pager) and outside hidden elements, modals and widgets, then one that holds a link, then the most kinds of
+ * values. The sort is stable, so ties keep page order and an outer item beats one inside it.
  */
-function findList(nodes: HtmlNode[], above: HtmlNode[] = []): { item: HtmlNode; above: HtmlNode[] } | null {
-  const rank = (c: { item: HtmlNode; above: HtmlNode[] }) => ([c.item, ...c.above].some((n) => isChromeElement(n.tag, n.classes)) ? 0 : 1_000_000) + score(c.item);
-  let best: { item: HtmlNode; above: HtmlNode[] } | null = null;
-  const consider = (c: { item: HtmlNode; above: HtmlNode[] } | null) => {
-    if (c && (!best || rank(c) > rank(best))) best = c;
-  };
-  for (const n of nodes) {
-    if (n.many && score(n) > 0) consider({ item: n, above });
-    consider(findList(n.children ?? [], [...above, n]));
+function rankedLists(outline: HtmlNode[]): Candidate[] {
+  const setAside = (c: Candidate) => [c.item, ...c.above].some((n) => isChromeElement(n.tag, n.classes) || isOverlayElement(n.tag, n.classes, n.attrs));
+  const rank = (c: Candidate) => (setAside(c) ? 0 : 2_000_000) + (holdsLink(c.item) ? 1_000_000 : 0) + kinds(c.item);
+  return candidates(outline)
+    .map((c) => ({ c, score: rank(c) }))
+    .sort((a, b) => b.score - a.score)
+    .map(({ c }) => c);
+}
+
+/** The item of the list a draft of this outline picks, as a selector. */
+export function draftedListItem(outline: HtmlNode[]): string | undefined {
+  const first = rankedLists(outline)[0];
+  return first && selectorOf(first.item);
+}
+
+/** The repeated elements with values inside `item`, whose values the list's fields leave out. */
+function nestedLists(item: HtmlNode): string[] {
+  const found = (n: HtmlNode): string[] => (n.children ?? []).flatMap((c) => (isNestedList(c) ? [selectorOf(c)] : found(c)));
+  return [...new Set(found(item))];
+}
+
+/** Comment lines on what the drafted list leaves out: repeated elements inside an item, and the other candidates. */
+function listNotes(list: Candidate, others: Candidate[], sk: Skeleton, outline: HtmlNode[]): string[] {
+  const lines: string[] = [];
+  const nested = nestedLists(list.item);
+  if (nested.length) {
+    const [repeats, their] = nested.length === 1 ? ["repeats", "its"] : ["repeat", "their"];
+    lines.push(`  // ${nested.join(", ")} ${repeats} inside each item, so ${their} values are not drafted: read them with { css: "<selector>", all: true } fields, or as a list of their own.`);
   }
-  return best;
+  const named = others
+    .filter((c) => ![c.item, ...c.above].some((n) => isChromeElement(n.tag, n.classes)) && !c.above.includes(list.item))
+    .map((c) => `each ${JSON.stringify(selectorOf(c.item))}${c.above.length ? ` in ${JSON.stringify(verifiedSelector(c.above, sk, null, descendants(outline), true).css)}` : ""}`);
+  const parts = [...new Set(named)].slice(0, 3);
+  if (parts.length) lines.push(`  // Other repeated elements that could be the list (run the command and compare with what the user saw): ${parts.join("; ")}.`);
+  return lines;
 }
 
 const VOID = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"]);
@@ -279,7 +330,7 @@ type Beside = { parent: string[]; fields: Record<string, Shape> };
  */
 export function draftHtml(outline: HtmlNode[], from?: string, beside?: Beside): string[] {
   const lines: string[] = [];
-  const list = findList(outline);
+  const [list, ...others] = rankedLists(outline);
   const used = new Set<string>();
   // Before any other field, so each variable keeps its own name.
   const vars = jsVarFields(outline, used);
@@ -328,6 +379,7 @@ export function draftHtml(outline: HtmlNode[], from?: string, beside?: Beside): 
     lines.push(`  // file). Drafted: the repeated ${selectorOf(list.item)} as the list${container ? `, in its container ${container.css}, which must be on` : "; give it a container (`in`) that is on"}`);
     lines.push(`  // the page even when the list is empty, so a changed layout is Drift instead of an empty list. When the site`);
     lines.push(`  // shows a no-results element, name it in \`empty\` too: then [] means no results and nothing else.`);
+    lines.push(...listNotes(list, others, sk, outline));
   } else {
     const fields = [...fieldsOf({ tag: "#root", children: outline }, used, false, sk, null), ...vars.fields];
     fieldsSource = objectLines(fields, 3, "source");

@@ -522,6 +522,36 @@ describe("draftOperation", () => {
     expect(source).toContain('each: "li.event"');
   });
 
+  test("a list in a hidden element, a modal or a widget loses to the result cards, even with more values (#258)", () => {
+    const cards = `<ul class="results">${[1, 2].map((i) => `<li class="card"><a class="title" href="/i/${i}">T${i}</a></li>`).join("")}</ul>`;
+    const rich = (i: number) => `<li class="opt"><a class="o" href="/o/${i}">O${i}</a><h3 class="h">H</h3><p class="p">P</p><span class="s">S</span><time datetime="2026-01-0${i}">d</time></li>`;
+    for (const [open, close] of [["<dialog>", "</dialog>"], ['<div class="bid-modal">', "</div>"], ["<div hidden>", "</div>"], ['<div aria-hidden="true">', "</div>"], ['<div class="loan-calculator">', "</div>"], ['<section class="promo-widget">', "</section>"]]) {
+      const page = `<main>${open}<ul class="opts">${rich(1)}${rich(2)}</ul>${close}${cards}</main>`;
+      expect(draftOperation(htmlCapture(`${ORIGIN}/search`, page, "text/html")).source, open).toContain('each: "li.card"');
+    }
+  });
+
+  test("an item that holds a repeated box outranks the box, and the draft names the box (#258)", () => {
+    const box = (i: number) => `<div class="info-box"><span class="k">K${i}</span><span class="v">V${i}</span><time datetime="2026-01-01">d</time></div>`;
+    const page = `<div class="grid">${[1, 2].map((i) => `<article class="card"><h3 class="title">T${i}</h3>${box(1)}${box(2)}</article>`).join("")}</div>`;
+    const { source } = draftOperation(htmlCapture(`${ORIGIN}/grid`, page, "text/html"));
+    expect(source).toContain('each: "article.card"');
+    expect(source).toContain("div.info-box repeats inside each item, so its values are not drafted");
+  });
+
+  test("an item with a link outranks a list with more values and none, and the draft names the other list (#258)", () => {
+    const facts = `<ul class="facts">${[1, 2].map(() => `<li class="fact"><h4 class="k">K</h4><span class="v">V</span><em class="u">U</em><time datetime="2026-01-01">d</time></li>`).join("")}</ul>`;
+    const cards = `<div class="results">${[1, 2].map((i) => `<div class="card"><a class="title" href="/i/${i}">T${i}</a></div>`).join("")}</div>`;
+    const { source } = draftOperation(htmlCapture(`${ORIGIN}/find`, `<main>${facts}${cards}</main>`, "text/html"));
+    expect(source).toContain('each: "div.card"');
+    expect(source).toContain('Other repeated elements that could be the list (run the command and compare with what the user saw): each "li.fact" in "ul.facts"');
+  });
+
+  test("items that hold the links stay the list when a group around them repeats (#258)", () => {
+    const page = `<main>${[1, 2].map((d) => `<section class="day"><h2 class="date">D${d}</h2><ul class="events">${[1, 2].map((i) => `<li class="event"><a class="title" href="/e/${d}${i}">E</a><span class="where">W</span></li>`).join("")}</ul></section>`).join("")}</main>`;
+    expect(draftOperation(htmlCapture(`${ORIGIN}/days`, page, "text/html")).source).toContain('each: "li.event"');
+  });
+
   test("a <body> class naming the header does not make every list chrome (#125)", () => {
     const head = `<header class="site"><div class="row">${Array.from({ length: 4 }, (_, i) => `<div><a href="/${i}" title="t">M${i}</a><a href="/x${i}" title="t">N</a><span>s</span><b>b</b></div>`).join("")}</div></header>`;
     const events = [1, 2, 3].map((i) => `<article class="event"><h2 class="title">E${i}</h2></article>`).join("");

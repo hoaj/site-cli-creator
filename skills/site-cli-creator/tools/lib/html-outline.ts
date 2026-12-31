@@ -69,6 +69,19 @@ export function isChromeElement(tag: string, classes: string[] = []): boolean {
   return CHROME_TAGS.has(tag) || classes.some((c) => CHROME_CLASS.test(c));
 }
 
+const OVERLAY_ATTRS = ["hidden", "aria-hidden", "aria-modal"];
+const OVERLAY_CLASS = /(?:^|[-_])(?:modals?|popups?|pop-up|popovers?|dialogs?|overlays?|lightbox(?:es)?|drawers?|tooltips?|toasts?|cookies?|consent|calculators?|widgets?)(?:$|[-_])/i;
+
+/**
+ * What the user may not be looking at: a hidden element, a modal or pop-up, or a widget beside the content, by tag
+ * (`dialog`), by an attribute's name (`hidden`, `aria-hidden`, `aria-modal`: the outline keeps names only, so
+ * `aria-hidden="false"` counts too) or by a class that names one. Never `html` or `body`, as for chrome (#258).
+ */
+export function isOverlayElement(tag: string, classes: string[] = [], attrs: string[] = []): boolean {
+  if (tag === "html" || tag === "body") return false;
+  return tag === "dialog" || attrs.some((a) => OVERLAY_ATTRS.includes(a)) || classes.some((c) => OVERLAY_CLASS.test(c));
+}
+
 /** An HTML string, as a JSON field can carry one: starts with a tag and closes one. */
 export function looksLikeHtml(text: string): boolean {
   return /^\s*<(?:[a-z][\w-]*|!doctype)[\s>/]/i.test(text) && /<\/[a-z][\w-]*\s*>\s*$/i.test(text);
