@@ -26,6 +26,8 @@ const envNext = (f: Failure) => errorEnvelope(f, loginSite()).error.next;
 const saved = (headers: Record<string, string> = { authorization: "Bearer old" }) =>
   saveSession(home.dir, { headers, ids: { customerId: "C-1" } });
 
+const byCategory = defineOperation({ name: "GET /:category+/items", effect: "read", rest: { method: "GET", path: "/:category+/items" }, variables: z.object({ category: z.string() }), response: z.unknown() });
+
 describe("request building", () => {
   test("GraphQL posts operationName, query and variables to origin + graphqlPath", () => {
     const r = buildRequest(getCustomer, { customerId: "C-1" }, { origin: "https://x.test", graphqlPath: "/gql", headers: { Authorization: "Bearer t" } });
@@ -67,6 +69,13 @@ describe("request building", () => {
     expect(patch.method).toBe("PATCH");
     expect(patch.url).toBe("https://x.test/api/orders/7");
     expect(JSON.parse(patch.body!)).toEqual({ name: "New" });
+  });
+
+  test("a :name+ variable fills one or more segments, each encoded; a plain :name still encodes its / (#265)", () => {
+    const base = { origin: "https://x.test", headers: {} };
+    expect(buildRequest(byCategory, { category: "a" }, base).url).toBe("https://x.test/a/items");
+    expect(buildRequest(byCategory, { category: "a/b c/d?e" }, base).url).toBe("https://x.test/a/b%20c/d%3Fe/items");
+    expect(buildRequest(getOrder, { orderId: "a/b" }, base).url).toBe("https://x.test/api/orders/a%2Fb?expand=none");
   });
 
   test("REST bodyType form: the body is form-urlencoded, not JSON", () => {
@@ -140,6 +149,21 @@ describe("input", () => {
     const f = await failure(client(makeSite(), makeDeps(fetch, home.dir).deps).call(getCustomer, { customerId: 42 } as any));
     expect(f.kind).toBe("input");
     expect(f.message).toContain("getCustomer");
+    expect(calls).toHaveLength(0);
+  });
+
+  test("a path variable that is empty, . or .., or a :name+ value with such a segment, is input before anything is sent, a write's dry run included (#265)", async () => {
+    const { fetch, calls } = fakeFetch(() => json({ ok: true }));
+    const c = client(makeSite(), makeDeps(fetch, home.dir).deps, true);
+    for (const orderId of ["..", ".", ""]) {
+      const f = await failure(c.call(renameOrder, { orderId, name: "N" }));
+      expect(f.kind).toBe("input");
+      expect(f.message).toContain("PATCH /api/orders/:orderId");
+    }
+    for (const category of ["..", "a/../b", "a/./b", "a//b", "/a", "a/"]) {
+      expect((await failure(c.call(byCategory, { category }))).kind).toBe("input");
+    }
+    expect((await failure(client(makeSite(), makeDeps(fetch, home.dir).deps).call(renameOrder, { orderId: "..", name: "N" }))).kind).toBe("input");
     expect(calls).toHaveLength(0);
   });
 });

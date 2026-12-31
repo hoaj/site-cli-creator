@@ -34,7 +34,7 @@ describe("manifests", () => {
   test("version 0.37.0, both skills exist", () => {
     manifests.forEach((m) => {
       expect(m.name).toBe("site-cli-creator");
-      expect(m.version).toBe("0.40.2");
+      expect(m.version).toBe("0.41.0");
       expect(m.skills).toEqual(["./skills/site-cli-creator", "./skills/site-cli-creator-feedback"]);
       for (const s of m.skills) expect(existsSync(join(PLUGIN, s, "SKILL.md"))).toBe(true);
     });
@@ -392,6 +392,12 @@ describe("SPEC behaviours in the skills", () => {
     expect(applyAuth(md, "none")).not.toContain("| 4 | session |");
     expect(applyAuth(md, "none")).toContain("`sign-in-wall`");
     expect(applyAuth(md, "login")).not.toContain("sign-in-wall");
+  });
+
+  test("starter skill SKILL.md never claims the user does a never entry's request on the site: a why says so where it fits (#261, cold read)", () => {
+    const md = read(join(GEN, "starter/skill/SKILL.md"));
+    expect(md).toContain("except what the lines at the end of this list name");
+    expect(md).not.toContain("does on the site");
   });
 
   test("upgrade's site.ts step says siteTemplateDiff holds both auths' blocks, so a skill takes only its own (#240)", () => {

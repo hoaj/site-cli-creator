@@ -248,13 +248,7 @@ for (const auth of ["none", "login"] as const) {
       const regen = await tool("regen.ts", ["--skill-dir", skillDir]);
       expect(regen.code, regen.stderr).toBe(0);
       expect(regen.out.needsChrome).toBe(true); // login, and a write Operation in both modes
-      expect(regen.out.commands).toEqual([
-        { name: "invoice list", write: false },
-        { name: "invoice show", write: false },
-        { name: "note add", write: true },
-        { name: "notice list", write: false },
-        { name: "subscription show", write: false },
-      ]);
+      expect(regen.out.commands).toBe(5);
       expect(readFileSync(join(cliDir, "src", "site.ts"), "utf8")).toMatch(/needsChrome:\s*true\b/);
       const registry = readFileSync(join(cliDir, "src", "registry.ts"), "utf8");
       for (const f of copied.filter((f) => f !== "site.ts")) expect(registry).toContain(`./${f.replace(/\.ts$/, "")}"`);
@@ -878,7 +872,8 @@ export default defineCommand({
       try {
         const regen = await tool("regen.ts", ["--skill-dir", skillDir]);
         expect(regen.code, regen.stderr).toBe(0);
-        expect(regen.out.commands.map((c: { name: string }) => c.name)).toContain("crash now");
+        expect(regen.out.commands).toBe(6);
+        expect(readFileSync(join(skillDir, "SKILL.md"), "utf8")).toContain(`\`${skill} crash now\``);
         mkdirSync(join(work, "dist-bug"), { recursive: true });
         const build = await spawn([BUN, "build.ts", HOST.bunTarget, bugBinary], { cwd: cliDir, env: cleanEnv(), timeout: 240_000 });
         expect(build.code, build.stderr).toBe(0);
@@ -886,7 +881,7 @@ export default defineCommand({
         rmSync(crash, { force: true });
         const restored = await tool("regen.ts", ["--skill-dir", skillDir]);
         expect(restored.code, restored.stderr).toBe(0);
-        expect(restored.out.commands.length).toBe(5);
+        expect(restored.out.commands).toBe(5);
       }
 
       const r = await cli(["crash", "now"], { bin: bugBinary });

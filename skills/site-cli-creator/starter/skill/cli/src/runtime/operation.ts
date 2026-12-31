@@ -49,7 +49,9 @@ export type Operation<V extends z.ZodType = z.ZodType, R extends z.ZodType = z.Z
    */
   persistedQuery?: { sha256Hash: string };
   /**
-   * REST request. `:name` segments in `path` are filled from variables. `body` builds the request
+   * REST request. `:name` segments in `path` are filled from variables; `:name+` takes one or more
+   * segments (the value split on `/`). Each segment is encoded, and one that is empty, `.` or `..` is
+   * an input error. `body` builds the request
    * body from variables, sent as JSON, or form-urlencoded when `bodyType` is "form" (a flat object
    * of strings, numbers, booleans or arrays of them). For `check --writes`, the intercepted request's
    * path params, query and body fields (JSON or form, by its content-type) are merged into one object

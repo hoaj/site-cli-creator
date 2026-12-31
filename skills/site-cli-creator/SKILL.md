@@ -91,6 +91,7 @@ bun <gen>/tools/upgrade.ts --dir <plugin> [--starters <folder>]
 - Operations the Capture marks `html: true` answered HTML (a page load, a fragment, HTML inside JSON). When no JSON call carries a Task's data, they are HTML Operations: [reference/contracts.md](reference/contracts.md#html-operations).
 - Operations the Capture marks `loginFlow: true` are sign-in steps (token request, post-login). They go into `site.ts` (`login.tokenRequest`, `postLogin`, `readOnlyRequests`), never into `operations/`.
 - `draft-contract.ts --out <file.ts>` writes the draft and refuses to overwrite an existing file; use `--out`, not shell redirection. `--name` is for GraphQL only.
+- `regen.ts` writes only the skill's `cli/src/registry.ts`, `cli/src/site.ts` (`needsChrome`) and `SKILL.md`, each only when its content changes (`changed` in its JSON), and never a plugin-level file such as `generated.json`.
 
 In the plugin:
 

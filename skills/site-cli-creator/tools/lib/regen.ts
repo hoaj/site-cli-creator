@@ -174,15 +174,17 @@ export function replaceCommandsBlock(skillMd: string, table: string): string {
   return replaced;
 }
 
+/** `a`, `a or b`, `a, b or c`. */
+function orList(items: string[]): string {
+  return items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} or ${items.at(-1)}`;
+}
+
 /**
  * SKILL.md with site.never listed between its never markers (under ## When NOT to use), one bullet
- * per rule; undefined when SKILL.md has no such markers (a plugin made before 0.16.0).
+ * per why; undefined when SKILL.md has no such markers (a plugin made before 0.16.0).
  */
-export function replaceNeverBlock(skillMd: string, never: { request: string; why: string }[]): string | undefined {
-  const lines = never.map((n) => {
-    const why = n.why.trim().replace(/\s*\n\s*/g, " ");
-    return `- ${/[.!?]$/.test(why) ? why : `${why}.`} The CLI never sends \`${n.request}\`; the user does it on the site.`;
-  });
+export function replaceNeverBlock(skillMd: string, never: { why: string; requests: string[] }[]): string | undefined {
+  const lines = never.map((n) => `- ${/[.!?]$/.test(n.why) ? n.why : `${n.why}.`} The CLI never sends ${orList(n.requests.map((r) => `\`${r}\``))}.`);
   return replaceBetween(skillMd, NEVER_START, NEVER_END, lines);
 }
 
