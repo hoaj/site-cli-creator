@@ -2,14 +2,14 @@
 
 Adds `skills/<skill>/` for one site with one login or none. Run it for a new site, or for the same site under a second kind of login (each login is its own CLI skill).
 
-Done when the skill's Tasks pass `check --writes`, and (outside `new`) the PR, with a minor bump, is reviewed and merged ([merge.md](merge.md)).
+Done when the skill's Tasks pass `check --writes`, and (outside `new`) the PR, with a minor bump, is reviewed and merged ([merge.md](merge.md)), or, when the cards came from a spec with no person to accept them, is green and reviewed with its cards in its body ([add-task.md](add-task.md#4-card)).
 
 ## 1. Ask
 
 | Value | Rule | Example |
 |---|---|---|
 | skill name | kebab-case; the plugin name for the plugin's first skill | `yousee` |
-| origin | scheme + host the frontend calls, no path (a hosted search or data service on another host: that host, [contracts.md](contracts.md#api-on-another-host), and `--site` names the site the user knows, which the skill's SKILL.md names instead) | `https://www.yousee.dk` |
+| origin | scheme + host the frontend calls, no path (a hosted search or data service on another host: that host, [contracts.md](contracts.md#api-on-another-host), and `--site` names the site the user knows, which the skill's SKILL.md and site.ts's `site` name instead (the MCP server and sign-in messages too)) | `https://www.yousee.dk` |
 | auth | `login` when the Tasks need the user signed in, else `none` | `login` |
 | Tasks | plain words, one per line; or "explore first" when the user can't name them yet ([explore.md](explore.md)) | "see my subscription and price" |
 | never | what the skill must never do on this site, whatever a later Task needs; or "nothing" | "place an order or pay; delete the account" |
@@ -17,6 +17,8 @@ Done when the skill's Tasks pass `check --writes`, and (outside `new`) the PR, w
 | proxy | whether the CLI needs a proxy: `no` or `yes` (below); no flag, no file | `no` |
 
 For `login`, confirm the maintainer's own account can perform every Task.
+
+**With no person to ask** (an unattended run, [add-task.md](add-task.md#4-card)): **never** and **daily check** are the maintainer's to decide, so the run's instructions give them with the spec (never may be "nothing"); when either is missing, stop here and report instead of guessing. **Proxy** not given is `no`: nothing in the plugin depends on it.
 
 Compare the plugin's `generated.json` `generatedWith` with this generator's version (`.claude-plugin/plugin.json` two levels above `<gen>`). When it is older, offer `upgrade` first, as its own PR ([upgrade.md](upgrade.md)): a skill added now gets this generator's Starter code while the plugin's other parts keep theirs. When it is newer, update the generator first. `add-skill.ts` says the same in `warnings`.
 
@@ -43,9 +45,11 @@ bun <gen>/tools/add-skill.ts --dir <plugin> --skill <name> --origin <url> [--sit
 cd <plugin>/skills/<skill>/cli && bun install
 ```
 
+Its output's `origin` is what the CLI calls and `site` the site the user knows (`--site`, else the origin), which SKILL.md and site.ts's `site` name: check `site` is the one the user means.
+
 It also copies the skill's deploy files, `Dockerfile` and `.dockerignore`, which the plugin's Deploy skill (`<plugin>-deploy`, written by `new`, with a guide per host) uses for remote mode. Nothing to fill in by hand.
 
-Several `add-skill` runs on one plugin may run at once in one checkout: each holds `<plugin>/.site-cli-creator.lock` while it writes its skill folder and the files they share (the manifests, `generated.json`, `drift-check.yml`), and they share the one branch and PR. Runs in separate worktrees each open a PR whose manifest lines conflict: merge them one after another, rebasing each on the last. A run that finds the lock held for 10 s fails and names it; when no run is going (one was killed), delete it, and the killed run's `skills/<skill>/` if it left one, and run again.
+Several `add-skill` runs on one plugin may run at once in one checkout: each holds `<plugin>/.site-cli-creator.lock` while it writes its skill folder and the files they share (the manifests, `generated.json`, `drift-check.yml`), and they share the one branch and PR. Runs in separate worktrees each open a PR whose manifest lines conflict: merge them one after another, rebasing each on the last. A run that finds the lock held for 10 s fails and names it; the plugin's `.gitignore` lists it, so one a killed run left is never committed; when no run is going (one was killed), delete it, and the killed run's `skills/<skill>/` if it left one, and run again.
 
 ### A skill built in another plugin
 
@@ -56,11 +60,18 @@ bun <gen>/tools/add-skill.ts --dir <plugin> --skill <name> --from <other plugin>
 cd <plugin>/skills/<name>/cli && bun install
 ```
 
-It keeps the skill's name and gives it this generator's Starter code, with the moved skill's `origin` and `auth` (its `site.ts`) and the site its SKILL.md names. It copies `captures/`, `cli/src/operations/`, `cli/src/commands/` and `cli/src/lib/`, carries `site.ts` over with `plugin`, `skill`, `repo`, `version` and `generatedWith` set for this plugin, and keeps the SKILL.md `description` and the hand-written lines of `## When NOT to use` above `<!-- never:start -->`. Nothing else is carried: not the rest of SKILL.md, and no other file of the skill (under `cli/`, or beside SKILL.md as `Dockerfile`, `install.sh` or a `references/` folder), which is replaced by this generator's or dropped. Read its `warnings` and act on each before going on. They name what it left to you: text that still names the old plugin (its repo in a `user-agent` header or a URL, `<old plugin>-feedback`); each file of the skill that the new one lacks (its own tests in `cli/tests/` and a `references/` folder among them; build output and `bun.lock` aside); the files that differ from this generator's Starter code, which may be a local fix (SKILL.md aside; in `install.sh`, the lines that name the plugin's repo, owner and tags aside); a SKILL.md without never markers, and its `## ` sections the new one lacks; dependencies in `cli/package.json`; and Starter code newer than this generator's. Then run its `next` (`regen.ts --skill-dir <skill>`), `bun run typecheck` and `bun run test` in `cli/`, sign in once (step 4) and run `check --writes`; skip step 3, and the Captures of Tasks it already has. The move leaves to you:
+It keeps the skill's name and gives it this generator's Starter code, with the moved skill's `origin` and `auth` (its `site.ts`) and its site (its `site.ts`'s `site`, else the one its SKILL.md names), which add-skill writes into `site.ts`. It copies `captures/`, `cli/src/operations/`, `cli/src/commands/` and `cli/src/lib/`, carries `site.ts` over with `plugin`, `skill`, `repo`, `version` and `generatedWith` set for this plugin, and keeps the SKILL.md `description` and the hand-written lines of `## When NOT to use` above `<!-- never:start -->`. Nothing else is carried: not the rest of SKILL.md, and no other file of the skill (under `cli/`, or beside SKILL.md as `Dockerfile`, `install.sh` or a `references/` folder), which is replaced by this generator's or dropped. Read its `warnings` and act on each before going on. They name what it left to you: text that still names the old plugin (its repo in a `user-agent` header or a URL, `<old plugin>-feedback`); each file of the skill that the new one lacks (its own tests in `cli/tests/` and a `references/` folder among them; build output and `bun.lock` aside); the files that differ from this generator's Starter code, which may be a local fix (SKILL.md aside; in `install.sh`, the lines that name the plugin's repo, owner and tags aside); a SKILL.md without never markers, and its `## ` sections the new one lacks; dependencies in `cli/package.json`; and Starter code newer than this generator's. Then run its `next` (`regen.ts --skill-dir <skill>`), `bun run typecheck` and `bun run test` in `cli/`, sign in once (step 4) and run `check --writes`; skip step 3, and the Captures of Tasks it already has. The move leaves to you:
 
 - **A new sign-in.** The state dir follows the plugin (`~/.site-cli-creator/clis/<plugin>-<skill>/`), so the old session is not found.
 - **The CI session.** The daily drift check reads `SESSION_<PLUGIN>_<SKILL>` and `ACCOUNT_<PLUGIN>_<SKILL>` with this plugin's name: store it again under that name (the README's "Daily drift check").
-- **The old plugin.** Remove the skill there, or retire that plugin, in its own PR, so nobody installs it twice.
+- **The old plugin.** Remove the skill there in that plugin's own PR, so nobody installs it twice; `add-skill.ts`'s `warnings` name what still lists it there (it writes nothing in the old plugin). In that PR:
+  1. delete `skills/<skill>/` from disk, not only from git: `rm -rf skills/<skill>` (`git rm` leaves its gitignored `cli/node_modules`, and `bun run bump` then fails on the folder left);
+  2. remove `"./skills/<skill>"` from each manifest that lists skills (`.claude-plugin`, `.cursor-plugin`, `.github/plugin`; `.codex-plugin` lists the folder) and `skills.<skill>` from `generated.json`;
+  3. in a plugin in its own repo, remove the `SESSION_<PLUGIN>_<SKILL>` and `ACCOUNT_<PLUGIN>_<SKILL>` lines (the old plugin's name) from `.github/workflows/drift-check.yml` and delete those secrets with `gh secret delete <name> --repo <old repo>`;
+  4. add a line to its README naming the plugin the skill moved to;
+  5. the skill's commands go away for that plugin's users, a major bump: ask the maintainer, then `bun run bump major` and `bun run test`.
+
+  To retire the whole plugin instead, take it off the marketplaces that list it and say so in its README.
 
 ## 3. Capture the first Task and confirm `auth`
 
@@ -107,7 +118,7 @@ Run [add-task.md](add-task.md) from step 3 for the first Task (its Capture exist
 
 ## 6. Description
 
-Rewrite the `description` in `<skill>/SKILL.md` to name the site and the Tasks, starting with "Use when" (one line in double quotes, with `\"` for a double quote inside it: without them YAML refuses a colon and a space, and the skill does not load), and the `## When NOT to use` list to name what the skill leaves out (writes it lacks, other people's accounts). Leave the lines between `<!-- never:start -->` and `<!-- never:end -->` alone: `regen` writes the `never` list there. In a skill made before generator 0.42.0 whose `origin` is a service on another host, also rewrite the body line "is a CLI for <origin>" and, for `login`, "Anyone else's account on <origin>" to name the site the user knows; later skills get it from `--site`.
+Rewrite the `description` in `<skill>/SKILL.md` to name the site and the Tasks, starting with "Use when" (one line in double quotes, with `\"` for a double quote inside it: without them YAML refuses a colon and a space, and the skill does not load), and the `## When NOT to use` list to name what the skill leaves out (writes it lacks, other people's accounts). Leave the lines between `<!-- never:start -->` and `<!-- never:end -->` alone: `regen` writes the `never` list there. In a skill made before generator 0.42.0 whose `origin` is a service on another host, also rewrite the body line "is a CLI for <origin>" and, for `login`, "Anyone else's account on <origin>" to name the site the user knows; later skills get it from `--site`. A skill made before generator 0.45.0 has no `site` line in site.ts: when its SKILL.md names a site other than its origin, add `site: "<that site>",` below `origin`, so the MCP server and the sign-in messages name it too.
 
 ## 7. Bump and PR
 
