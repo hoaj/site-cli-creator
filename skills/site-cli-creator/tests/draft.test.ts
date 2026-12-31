@@ -759,6 +759,15 @@ describe("draftOperation", () => {
     expect(source).toContain("  graphql: `query getOwner {\n  getOwner {\n    owner {\n      a\n    }\n    items # TODO: seen only as null or []: an object field needs its subfields\n  }\n}`,");
   });
 
+  test("a :name+ path param drafts a string variable that takes segments joined by /, and a file named after it (#312)", () => {
+    const [op] = capture([{ req: { url: `${ORIGIN}/api/tree/1001` }, body: { items: [] } }]);
+    const plus = { ...op!, path: "/api/tree/:path+", operation: "GET /api/tree/:path+" };
+    expect(draftOperation(plus).source).toContain('path: z.string() /* one or more path segments joined by "/" (:path+ in rest.path) */,');
+    expect(operationFileName("GET /:path+/")).toBe("getPath");
+    expect(operationFileName("GET /api/tree/:path+")).toBe("getTree");
+    expect(namePathParams("/shop/:path+/")).toEqual({ path: "/shop/:path+/", params: ["path"] });
+  });
+
   test("names: GraphQL passes through, REST files are verb + noun", () => {
     expect(operationFileName("getAccount")).toBe("getAccount");
     for (const [name, file] of [
@@ -911,6 +920,58 @@ describe("draft-contract.ts", () => {
     expect(other.code).toBe(0);
     expect(other.out.mergedFrom).toBeUndefined();
     expect(other.out.source).not.toContain("z.union");
+  }, 30_000);
+
+  test("one call seen at several path depths drafts as one :path+ Contract; a depth whose answer differs is only named (#312)", async () => {
+    const list = { items: [{ name: "x" }], total: 1 };
+    const plant = (task: string, path: string, body: unknown, file: string) => {
+      const [op] = capture([{ req: { url: `${ORIGIN}${path}` }, body }]);
+      const dir = join(work, "depths", "captures", task);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, `${file}.shape.json`), JSON.stringify(op));
+      return join(dir, `${file}.shape.json`);
+    };
+    const first = plant("tree-a", "/api/tree/1001", list, "GET-api-tree-id");
+    plant("tree-a", "/api/tree/1001/2002", list, "GET-api-tree-id-id");
+    plant("tree-b", "/api/tree/1001/2002/3003", list, "GET-api-tree-id-id-id");
+    plant("tree-c", "/api/tree/1001/2002/3003/4004", { id: "x", price: 1 }, "GET-api-tree-id-id-id-id");
+    plant("tree-c", "/api/tree/1001/children", list, "GET-api-tree-id-children");
+    const r = run(first);
+    expect(r.code).toBe(0);
+    expect(r.out.operation).toBe("GET /api/tree/:path+");
+    expect(r.out.file).toBe("src/operations/getTree.ts");
+    expect(r.out.depths).toEqual(["GET /api/tree/:id", "GET /api/tree/:id/:id", "GET /api/tree/:id/:id/:id"]);
+    expect(r.out.mergedFrom).toEqual(["captures/tree-a/GET-api-tree-id-id.shape.json", "captures/tree-b/GET-api-tree-id-id-id.shape.json"]);
+    expect(r.out.source).toContain('path: "/api/tree/:path+"');
+    expect(r.out.source).toContain("Seen at 3 depths and folded into one Contract with :path+");
+    expect(r.out.source).toContain("Also seen at other depths, with a different answer, so not folded in: GET /api/tree/:id/:id/:id/:id (captures/tree-c/GET-api-tree-id-id-id-id.shape.json)");
+    expect(r.out.source).not.toContain("children");
+    const op = await importDraft("getTree.ts", r.out.source);
+    expect(op.variables.safeParse({ path: "a/b" }).success).toBe(true);
+    expect(buildRequest(op as any, { path: "a/b" }, { origin: ORIGIN, headers: {} }).url).toBe(`${ORIGIN}/api/tree/a/b`);
+  }, 30_000);
+
+  test("HTML pages at several depths fold when they draft the same list, with the trailing slash; an item page stays apart (#312)", () => {
+    const listing = `<ul class="products">${[1, 2].map(() => `<li class="product"><a class="t" href="/p/1">P</a></li>`).join("")}</ul>`;
+    const item = `<main><h1 class="name">N</h1><p class="price">P</p></main>`;
+    const plant = (task: string, path: string, body: string, file: string) => {
+      const r = new CaptureRecorder({ origin: ORIGIN });
+      const plan = r.plan({ method: "GET", url: `${ORIGIN}${path}`, headers: {}, postData: null, resourceType: "document" })!;
+      r.record(plan, { response: { status: 200, headers: { "content-type": "text/html" }, body: Buffer.from(body) } });
+      const dir = join(work, "depths-html", "captures", task);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, `${file}.shape.json`), JSON.stringify(r.operations()[0]));
+      return join(dir, `${file}.shape.json`);
+    };
+    const first = plant("shop-a", "/shop/1001/", listing, "GET-shop-id");
+    plant("shop-b", "/shop/1001/2002/", listing, "GET-shop-id-id");
+    plant("shop-a", "/shop/1001/2002/3003/", item, "GET-shop-id-id-id");
+    const r = run(first);
+    expect(r.code).toBe(0);
+    expect(r.out.operation).toBe("GET /shop/:path+/");
+    expect(r.out.depths).toEqual(["GET /shop/:id/", "GET /shop/:id/:id/"]);
+    expect(r.out.source).toContain('path: "/shop/:path+/"');
+    expect(r.out.source).toContain("Also seen at other depths, with a different answer, so not folded in: GET /shop/:id/:id/:id/");
   }, 30_000);
 
   test("--help prints the usage and every flag's meaning, exit 0", () => {

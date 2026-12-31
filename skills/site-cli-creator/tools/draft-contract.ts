@@ -5,12 +5,14 @@
 // for other Tasks of the skill (captures/*/) is merged in, so a field seen as a
 // string in one Capture and null in another drafts as nullable. The explore Capture
 // (captures/explore/) never is: once fix re-captures a Task, its shapes are old.
+// A REST call seen at several depths (a literal prefix, then only `:id` segments)
+// whose 2xx answers match is folded into one `:path+` draft (#312).
 // With --out, writes it there (never over an existing file) instead of printing the source.
 
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { parseFlags } from "./lib/args";
-import { contractName, draftedEffect, draftOperation, operationFileName } from "./lib/draft";
+import { answerSignature, contractName, draftedEffect, draftOperation, operationFileName } from "./lib/draft";
 import { EXPLORE, mergeOperation, type OperationShape } from "./lib/operation-shape";
 import { fail, runTool } from "./lib/output";
 import { parseJson } from "./lib/shape";
@@ -70,6 +72,76 @@ function sameOperationElsewhere(path: string, shape: OperationShape): { files: s
   return { files, shapes };
 }
 
+/** A path that is a literal prefix followed only by `:id` segments (never a Next.js data path), with their number. */
+function depthOf(path: string): { prefix: string[]; ids: number; slash: boolean } | null {
+  if (path.startsWith("/_next/data/")) return null;
+  const segments = path.split("/").slice(1);
+  const slash = segments.length > 1 && segments.at(-1) === "";
+  if (slash) segments.pop();
+  const first = segments.indexOf(":id");
+  if (first === -1 || segments.slice(first).some((s) => s !== ":id")) return null;
+  return { prefix: segments.slice(0, first), ids: segments.length - first, slash };
+}
+
+type AtDepth = { file: string; shape: OperationShape };
+
+/**
+ * The same method and host at other depths, in the skill's Captures (the drafted shape's own Task included): `members`
+ * answer as the drafted shape does, `near` do not. Never captures/explore/ (unless drafted from) nor a failed Capture.
+ */
+function otherDepths(path: string, shape: OperationShape): { members: AtDepth[]; near: AtDepth[] } {
+  const found = { members: [] as AtDepth[], near: [] as AtDepth[] };
+  const taskDir = dirname(path);
+  const captures = dirname(taskDir);
+  const depth = shape.kind === "rest" ? depthOf(shape.path) : null;
+  if (!depth || basename(captures) !== "captures") return found;
+  const signature = answerSignature(shape);
+  for (const task of readdirSync(captures, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort()) {
+    const dir = join(captures, task);
+    if (dir !== taskDir && (task === EXPLORE || scriptFailed(dir))) continue;
+    for (const f of readdirSync(dir).filter((n) => n.endsWith(".shape.json")).sort()) {
+      if (join(dir, f) === path) continue;
+      const other = parseShape(join(dir, f));
+      if (!other || other.kind !== "rest" || other.method !== shape.method || other.host !== shape.host || other.path === shape.path) continue;
+      const at = depthOf(other.path);
+      if (!at || at.ids === depth.ids || at.prefix.join("/") !== depth.prefix.join("/")) continue;
+      const theirs = answerSignature(other);
+      (theirs !== undefined && theirs === signature ? found.members : found.near).push({ file: `captures/${task}/${f}`, shape: other });
+    }
+  }
+  return found;
+}
+
+/**
+ * The drafted shape with its other depths merged in as one `:path+` Operation, the comment lines on what was folded
+ * and what was not, and each folded depth's Operation name, shallowest first.
+ */
+function foldDepths(path: string, shape: OperationShape, ownFiles: string[]) {
+  const { members, near } = otherDepths(path, shape);
+  const notes: string[] = [];
+  let folded = shape;
+  let depths: string[] | undefined;
+  if (members.length) {
+    const all = [...ownFiles.map((file) => ({ file, shape })), ...members].map((m) => ({ ...m, at: depthOf(m.shape.path)! }));
+    all.sort((a, b) => a.at.ids - b.at.ids);
+    depths = [...new Set(all.map((m) => m.shape.operation))];
+    const list = [...new Set(all.map((m) => m.at.ids))].map((ids) => {
+      const here = all.filter((m) => m.at.ids === ids);
+      return `${here[0]!.shape.operation} (${here.map((m) => m.file).join(", ")})`;
+    });
+    notes.push(`  // Seen at ${list.length} depths and folded into one Contract with :path+ (reference/contracts.md, the name row): ${list.join(", ")}.`);
+    notes.push("  // Name :path+ after what it holds, in name and rest.path alike.");
+    for (const m of members) folded = mergeOperation(folded, m.shape);
+    const slash = all.every((m) => m.at.slash);
+    const foldedPath = `/${[...depthOf(shape.path)!.prefix, ":path+"].join("/")}${slash ? "/" : ""}`;
+    folded = { ...folded, path: foldedPath, operation: `${folded.method} ${foldedPath}` };
+  }
+  if (near.length) {
+    notes.push(`  // Also seen at other depths, with a different answer, so not folded in: ${near.map((n) => `${n.shape.method} ${n.shape.path} (${n.file})`).join(", ")}.`);
+  }
+  return { shape: folded, files: members.map((m) => m.file), notes, depths };
+}
+
 await runTool(async () => {
   const { values, positionals } = parseFlags(
     process.argv.slice(2),
@@ -93,6 +165,9 @@ await runTool(async () => {
   if (scriptFailed(dirname(path))) fail("this Capture's --script failed (its index.json says scriptFailed): capture the Task again first");
   const elsewhere = sameOperationElsewhere(path, shape);
   for (const other of elsewhere.shapes) shape = mergeOperation(shape, other);
+  const capture = path.match(/(?:^|[\\/])(captures[\\/].+)$/)?.[1]?.replace(/\\/g, "/");
+  const fold = foldDepths(path, shape, [...(capture ? [capture] : []), ...elsewhere.files]);
+  shape = fold.shape;
   if (values.name !== undefined && shape.kind === "rest") {
     const name = contractName(shape);
     fail(
@@ -100,10 +175,10 @@ await runTool(async () => {
         `Choose the file with --out instead, e.g. --out <skill>/cli/src/operations/${operationFileName(name, draftedEffect(shape))}.ts`,
     );
   }
-  const capture = path.match(/(?:^|[\\/])(captures[\\/].+)$/)?.[1]?.replace(/\\/g, "/");
-  const from = capture && elsewhere.files.length ? [capture, ...elsewhere.files].join(" + ") : capture;
-  const { name, source } = draftOperation(shape, { name: values.name, from });
-  const merged = elsewhere.files.length ? { mergedFrom: elsewhere.files } : {};
+  const others = [...elsewhere.files, ...fold.files];
+  const from = capture && [capture, ...others].join(" + ");
+  const { name, source } = draftOperation(shape, { name: values.name, from, notes: fold.notes });
+  const merged = { ...(others.length ? { mergedFrom: others } : {}), ...(fold.depths ? { depths: fold.depths } : {}) };
   if (values.out) {
     const out = resolve(values.out);
     if (existsSync(out)) fail(`refusing to overwrite ${out}`);

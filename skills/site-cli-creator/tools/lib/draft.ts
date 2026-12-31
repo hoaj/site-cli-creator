@@ -1,6 +1,6 @@
 import { stripNoise } from "../../starter/skill/cli/src/runtime/graphql";
 import { mergeBodies, type BodyShape } from "./body-shape";
-import { besideHtml, draftHtml, fromSource } from "./draft-html";
+import { besideHtml, draftedListItem, draftHtml, fromSource } from "./draft-html";
 import { sizeOf } from "./html-outline";
 import type { Effect, OperationShape } from "./operation-shape";
 import { mergeShapes, type Shape } from "./shape";
@@ -43,7 +43,9 @@ export function operationFileName(name: string, effect?: Effect): string {
     const nouns = segments.filter((s) => !s.startsWith(":") && !NOISE_SEGMENT.test(s));
     // A segment in capitals may be one value of a set (#289): name the file after the resource before it.
     const named = nouns.filter((s) => !CAPITALS.test(s));
-    const noun = ((named.length ? named : nouns).at(-1) ?? "root")
+    // Only variable segments: the last :name+ names what the path holds (`GET /:path+/` → `getPath`).
+    const plus = [...segments].reverse().find((s) => /^:[A-Za-z_$][\w$]*\+$/.test(s))?.slice(1, -1);
+    const noun = ((named.length ? named : nouns).at(-1) ?? plus ?? "root")
       .split(/[^A-Za-z0-9]+/).filter(Boolean)
       .map((w) => (CAPITALS.test(w) ? w.toLowerCase() : w))
       .map((w, i) => (i === 0 ? w : capitalise(w))).join("");
@@ -77,6 +79,14 @@ function successBody(op: OperationShape): BodyShape | undefined {
     body = body ? mergeBodies(body, r.body) : r.body;
   }
   return body;
+}
+
+/** What a 2xx answer looks like, for telling one call at several depths from another page (#312): the body kind, plus the top-level JSON keys or the drafted HTML list item. */
+export function answerSignature(op: OperationShape): string | undefined {
+  const body = successBody(op);
+  if (body?.kind === "json") return `json:${body.shape.type === "object" ? Object.keys(body.shape.fields).sort().join(",") : body.shape.type}`;
+  if (body?.kind === "html") return `html:${draftedListItem(body.outline ?? []) ?? ""}`;
+  return body?.kind;
 }
 
 /** HTML strings inside the successful JSON answers, by path. */
@@ -227,6 +237,7 @@ function graphqlLines(op: OperationShape, name: string): string[] {
 function restLines(op: OperationShape): string[] {
   const lines: string[] = [];
   const { path, params } = namePathParams(op.path);
+  const plus = new Set(path.split("/").filter((s) => /^:[A-Za-z_$][\w$]*\+$/.test(s)).map((s) => s.slice(1, -1)));
   const queryKeys = objectFields(op.request.query);
   const body = op.request.body;
   const bodyShape = body && (body.kind === "json" || body.kind === "form") ? body.shape : undefined;
@@ -258,7 +269,11 @@ function restLines(op: OperationShape): string[] {
   }
   lines.push(`  rest: { ${rest.join(", ")} },`);
   const varLines = [
-    ...urlKeys.filter((k) => !fieldKeys.includes(k)).map((k) => `    ${propertyKey(k)}: z.string()${queryOptional.has(k) && !params.includes(k) ? ".optional()" : ""},`),
+    ...urlKeys.filter((k) => !fieldKeys.includes(k)).map((k) =>
+      plus.has(k)
+        ? `    ${propertyKey(k)}: z.string() /* one or more path segments joined by "/" (:${k}+ in rest.path) */,`
+        : `    ${propertyKey(k)}: z.string()${queryOptional.has(k) && !params.includes(k) ? ".optional()" : ""},`,
+    ),
     ...fieldKeys.map((k) => `    ${propertyKey(k)}: ${indent(zodSource(bodyFields!.fields[k], 0), 2)}${optional.has(k) ? ".optional()" : ""},`),
     ...(bodyShape && !bodyFields && bodyShape.type !== "record" ? [`    body: ${indent(zodSource(bodyShape, 0), 2)},`] : []),
   ];
@@ -353,7 +368,7 @@ export function draftedEffect(op: OperationShape): Effect {
  */
 export function draftOperation(
   op: OperationShape,
-  opts: { name?: string; from?: string } = {},
+  opts: { name?: string; from?: string; notes?: string[] } = {},
 ): { name: string; source: string } {
   const name = opts.name ?? contractName(op);
   const what = op.kind === "graphql" ? `GraphQL ${op.graphql?.operationType ?? "query"}` : `${op.method} ${op.path}`;
@@ -375,7 +390,7 @@ export function draftOperation(
     lines.push("  // graphql below starts with `mutation`, not `query`.");
   }
   lines.push(`  effect: ${JSON.stringify(draftedEffect(op))},`);
-  lines.push(...(op.kind === "graphql" ? graphqlLines(op, name) : restLines(op)), ...responseLines(op), ...noteLines(op));
+  lines.push(...(op.kind === "graphql" ? graphqlLines(op, name) : restLines(op)), ...responseLines(op), ...noteLines(op), ...(opts.notes ?? []));
   lines.push("});");
   return { name, source: `${lines.join("\n")}\n` };
 }
