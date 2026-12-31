@@ -53,8 +53,10 @@ function compared(path: string): string {
 
 /** The old skill's files that the move replaced with this generator's Starter code, or dropped. */
 function uncarried(moved: MovedSkill, skillDir: string): string[] {
-  // The site's folders are copied whole, site.ts is carried over line by line, and carrySkillMd warns of SKILL.md.
-  const carried = (rel: string) => rel === "SKILL.md" || rel === "cli/src/site.ts" || SITE_DIRS.some((dir) => rel.startsWith(`${dir}/`));
+  // The site's folders are copied whole, site.ts is carried over line by line, carrySkillMd warns of SKILL.md, and regen
+  // writes registry.ts again from the carried Operations and commands.
+  const carried = (rel: string) =>
+    rel === "SKILL.md" || rel === "cli/src/site.ts" || rel === "cli/src/registry.ts" || SITE_DIRS.some((dir) => rel.startsWith(`${dir}/`));
   const missing: string[] = [];
   const differ: string[] = [];
   for (const rel of filesUnder(moved.dir).filter((f) => !BUILD_OUTPUT.test(f) && !carried(f))) {

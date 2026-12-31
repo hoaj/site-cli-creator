@@ -673,6 +673,8 @@ describe.skipIf(!realStarterReady)("against the real Starter code", () => {
     write(join(src, "cli/src/types.ts"), "// the site's own types\n");
     const transport = join(src, "cli/src/runtime/transport.ts");
     writeFileSync(transport, `${readFileSync(transport, "utf8")}// a local fix\n`);
+    const registry = join(src, "cli/src/registry.ts"); // regen writes it, and the next regen writes it again
+    writeFileSync(registry, `${readFileSync(registry, "utf8")}// regen's\n`);
     for (const rel of ["cli/node_modules/dep/index.js", "cli/dist/main.js", "cli/bun.lock", "cli/run.log"]) write(join(src, rel), "built\n");
     const warnings = move();
     expect(warnings.filter((w) => w.startsWith("not carried: "))).toEqual(["not carried: cli/src/types.ts: copy it by hand if the skill needs it"]);
@@ -680,7 +682,7 @@ describe.skipIf(!realStarterReady)("against the real Starter code", () => {
     expect(differ.length).toBe(1);
     expect(differ[0]).toContain("cli/src/runtime/transport.ts");
     // site.ts is carried, and package.json differs only in the plugin's name.
-    for (const rel of ["cli/src/site.ts", "cli/package.json"]) expect(differ[0]).not.toContain(rel);
+    for (const rel of ["cli/src/site.ts", "cli/package.json", "cli/src/registry.ts"]) expect(differ[0]).not.toContain(rel);
   }, 60_000);
 
   test("--from warns of each file outside cli/ that it replaced or dropped (#282)", () => {
