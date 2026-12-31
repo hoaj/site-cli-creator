@@ -9,7 +9,7 @@ Done when the skill's Tasks pass `check --writes`, and (outside `new`) the PR, w
 | Value | Rule | Example |
 |---|---|---|
 | skill name | kebab-case; the plugin name for the plugin's first skill | `yousee` |
-| origin | scheme + host the frontend calls, no path (a hosted search or data service on another host: that host, [contracts.md](contracts.md#api-on-another-host)) | `https://www.yousee.dk` |
+| origin | scheme + host the frontend calls, no path (a hosted search or data service on another host: that host, [contracts.md](contracts.md#api-on-another-host), and `--site` names the site the user knows, which the skill's SKILL.md names instead) | `https://www.yousee.dk` |
 | auth | `login` when the Tasks need the user signed in, else `none` | `login` |
 | Tasks | plain words, one per line; or "explore first" when the user can't name them yet ([explore.md](explore.md)) | "see my subscription and price" |
 | never | what the skill must never do on this site, whatever a later Task needs; or "nothing" | "place an order or pay; delete the account" |
@@ -17,6 +17,8 @@ Done when the skill's Tasks pass `check --writes`, and (outside `new`) the PR, w
 | proxy | whether the CLI needs a proxy: `no` or `yes` (below); no flag, no file | `no` |
 
 For `login`, confirm the maintainer's own account can perform every Task.
+
+Compare the plugin's `generated.json` `generatedWith` with this generator's version (`.claude-plugin/plugin.json` two levels above `<gen>`). When it is older, offer `upgrade` first, as its own PR ([upgrade.md](upgrade.md)): a skill added now gets this generator's Starter code while the plugin's other parts keep theirs. When it is newer, update the generator first. `add-skill.ts` says the same in `warnings`.
 
 Ask **daily check** with your question tool (AskUserQuestion in Claude Code; else in plain words), every time, as its own question with two options:
 
@@ -37,11 +39,28 @@ Ask for **never** every time, and propose the usual ones for the site: placing a
 Outside `new`, branch first: `git switch -c add-skill/<skill>`.
 
 ```sh
-bun <gen>/tools/add-skill.ts --dir <plugin> --skill <name> --origin <url> --auth login|none --daily-check on|off
+bun <gen>/tools/add-skill.ts --dir <plugin> --skill <name> --origin <url> [--site <url>] --auth login|none --daily-check on|off
 cd <plugin>/skills/<skill>/cli && bun install
 ```
 
 It also copies the skill's deploy files, `Dockerfile` and `.dockerignore`, which the plugin's Deploy skill (`<plugin>-deploy`, written by `new`, with a guide per host) uses for remote mode. Nothing to fill in by hand.
+
+Several `add-skill` runs on one plugin may run at once in one checkout: each holds `<plugin>/.site-cli-creator.lock` while it writes its skill folder and the files they share (the manifests, `generated.json`, `drift-check.yml`), and they share the one branch and PR. Runs in separate worktrees each open a PR whose manifest lines conflict: merge them one after another, rebasing each on the last. A run that finds the lock held for 10 s fails and names it; when no run is going (one was killed), delete it, and the killed run's `skills/<skill>/` if it left one, and run again.
+
+### A skill built in another plugin
+
+To move a CLI skill another plugin already has (its Captures, Operations, commands and `site.ts`), scaffold it with `--from` in place of `--origin`, `--site` and `--auth`, still asking **daily check** (step 1):
+
+```sh
+bun <gen>/tools/add-skill.ts --dir <plugin> --skill <name> --from <other plugin>/skills/<name> --daily-check on|off
+cd <plugin>/skills/<name>/cli && bun install
+```
+
+It keeps the skill's name and gives it this generator's Starter code, with the moved skill's `origin` and `auth` (its `site.ts`) and the site its SKILL.md names. It copies `captures/`, `cli/src/operations/`, `cli/src/commands/` and `cli/src/lib/`, carries `site.ts` over with `plugin`, `skill`, `repo`, `version` and `generatedWith` set for this plugin, and keeps the SKILL.md `description` and the hand-written lines of `## When NOT to use` above `<!-- never:start -->`. Nothing else is carried: not the rest of SKILL.md, and no other file of the skill (under `cli/`, or beside SKILL.md as `Dockerfile`, `install.sh` or a `references/` folder), which is replaced by this generator's or dropped. Read its `warnings` and act on each before going on. They name what it left to you: text that still names the old plugin (its repo in a `user-agent` header or a URL, `<old plugin>-feedback`); each file of the skill that the new one lacks (its own tests in `cli/tests/` and a `references/` folder among them; build output and `bun.lock` aside); the files that differ from this generator's Starter code, which may be a local fix (SKILL.md aside; in `install.sh`, the lines that name the plugin's repo, owner and tags aside); a SKILL.md without never markers, and its `## ` sections the new one lacks; dependencies in `cli/package.json`; and Starter code newer than this generator's. Then run its `next` (`regen.ts --skill-dir <skill>`), `bun run typecheck` and `bun run test` in `cli/`, sign in once (step 4) and run `check --writes`; skip step 3, and the Captures of Tasks it already has. The move leaves to you:
+
+- **A new sign-in.** The state dir follows the plugin (`~/.site-cli-creator/clis/<plugin>-<skill>/`), so the old session is not found.
+- **The CI session.** The daily drift check reads `SESSION_<PLUGIN>_<SKILL>` and `ACCOUNT_<PLUGIN>_<SKILL>` with this plugin's name: store it again under that name (the README's "Daily drift check").
+- **The old plugin.** Remove the skill there, or retire that plugin, in its own PR, so nobody installs it twice.
 
 ## 3. Capture the first Task and confirm `auth`
 
@@ -58,7 +77,7 @@ When the Capture contradicts the answer from step 1, tell the user and scaffold 
 
 ```sh
 mv <plugin>/skills/<skill>/captures /tmp/<skill>-captures && rm -rf <plugin>/skills/<skill>
-bun <gen>/tools/add-skill.ts --dir <plugin> --skill <name> --origin <url> --auth <the other one> --daily-check <the same answer>
+bun <gen>/tools/add-skill.ts --dir <plugin> --skill <name> --origin <url> [--site <the same>] --auth <the other one> --daily-check <the same answer>
 mv /tmp/<skill>-captures <plugin>/skills/<skill>/captures && cd <plugin>/skills/<skill>/cli && bun install
 ```
 
@@ -77,7 +96,7 @@ cd <plugin>/skills/<skill>/cli && bun src/main.ts check     # auth: none with bo
 - `login` passes when it exits 0 and `session.json` in the `stateDir` it printed holds the chain-root ids. Inspect it for keys only: `bun -e 'console.log(Object.keys(JSON.parse(await Bun.file("<stateDir>/session.json").text()).ids))'`.
 - `auth: none` with `bootstrap`: `check` runs `bootstrap` before the first read, so run it as soon as the first Task's Contract exists (step 5). It passes when it exits 0 and `session.json` in the state dir (`doctor` prints it as `stateDir`) holds only `headers` (`bun -e 'console.log(Object.keys(JSON.parse(await Bun.file("<stateDir>/session.json").text()).headers))'`). Exit 3 with an `auth` Fingerprint means the API still refuses the call: `bootstrap` sends the wrong cookie or header.
 - `auth: login`: **does the site refuse a signed-out request?** The CLI knows a sign-in has expired only when the site refuses a call (401, 403, or a redirect to a login host). Send two or three GET paths from the Captures' shape files with no cookie or `authorization` header, ids made up: `curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' '<origin><path>'`. All 401, 403 or a redirect to a login host: leave `sessionProbe` out. Any other answer (200, 404, 400): the site serves a signed-out request as an anonymous user, so an expired sign-in would reach the user as empty results, exit 2 or false Drift. Then set `login.sessionProbe` ([contracts.md](contracts.md#sitets)) to a GET the frontend sends that answered 2xx in the Capture and answers 401, 403 or a login redirect to the same `curl`, usually a "who am I" call such as `/api/me`. Read the same `curl` for two more shapes: a `302` whose `redirect_url` is a sign-in page on the site's own host (set `login.paths` to its path, `["/login"]`), and a `200` HTML page that is the sign-in form (set `login.signedOutSelector` to a selector only that form has). Neither is a login host, so without them an expired sign-in is followed to the form and reported as false Drift. The `-o /dev/null` curl cannot show a form, so for a path that answered 200 look at the page without printing it: `curl -s -o /dev/null -w '%{http_code} %{content_type}\n' '<origin><path>'` (it must be `text/html` or `application/xhtml+xml`: the CLI checks no other answer) and `curl -s '<origin><path>' | tr '\n' ' ' | grep -oiE '<form[^>]*>'` (form tags only, no page text; `tr` joins a tag wrapped over several lines), and choose `signedOutSelector` from those tags (`form#login`, `form[action="/login"]`), one the signed-in pages never contain. Once the first Contract exists, `SITE_CLI_NONINTERACTIVE=1 bun src/main.ts check` must still exit 0 signed in (a probe that never answers 2xx exits 4 on every run).
-- **Does the site answer in the visitor's language?** Plain fetch sends an `accept-language` from the locale of the machine that runs the CLI, and a site on a country domain, or one whose pages change language with the browser's, may then answer an agent's run in English while its API (or the Capture) answered in the site's language. Fetch a page of the Captures twice: `curl -s -H 'accept-language: en-US' '<origin><path>' | grep -o '<html[^>]*lang="[^"]*"'`, then the same with the site's language (`da-DK`). If the `lang` (or the text) differs, pin that language in `site.ts`'s `headers`: `"accept-language": "da-DK,da;q=0.9"`.
+- **Does the site answer in the visitor's language?** Plain fetch sends an `accept-language` from the locale of the machine that runs the CLI, and a site on a country domain, or one whose pages change language with the browser's, may then answer an agent's run in English while its API (or the Capture) answered in the site's language. Pick a page that answers signed out: `curl -s -o /dev/null -w '%{http_code}\n' '<url>'` must print `200`. A page of the Captures does for `auth: none`. For `auth: login`, whose pages may redirect a signed-out request to the login host, take a public page of the origin (often `/`) or the login host's sign-in page. Fetch it twice: `curl -s -H 'accept-language: en-US' '<url>' | grep -o '<html[^>]*lang="[^"]*"'`, then the same with the site's language (`da-DK`). If the `lang` (or the text) differs, pin that language in `site.ts`'s `headers`: `"accept-language": "da-DK,da;q=0.9"`. Two empty greps are no answer, not "no difference": take another page. When no page answers signed out, run the first Task's command once it exists and compare the language of the text in its answer with what the site shows you signed in; on a country-domain site (`.dk`, `.de`), pin the site's language anyway. Never send the Session with `curl` for this.
 - `auth: login`: **does the sign-in hand out a refresh token?** Look at the Capture's login-flow calls (`loginFlow: true`) for an answer with a `refresh_token` field. If one has it, write `login.refresh` ([contracts.md](contracts.md#sitets)) and check it as described there, so an expired session renews without Chrome.
 - **Does the site answer the CLI at all?** Some sites refuse requests that don't come from a browser. The first `check` once the first Contract exists shows it: exit 5 with `blocked` in the envelope (a bot protection the CLI recognises), or, for one it does not, exit 3 with an `auth` Fingerprint although the sign-in or `bootstrap` just worked, or a `zod` Fingerprint with an empty path (an HTML page where JSON was expected), while the Capture recorded JSON for the same call. Then climb the ladder in [fix.md](fix.md#2c-a-bot-block) (headers in `site.headers`, a cookie from `bootstrap`, then `transport: "browser"`, [contracts.md](contracts.md#sitets)) and run `check` again after each step. Once a write Task exists, a wall that refuses only headless Chrome can show in `check --writes` alone: a `trigger` Fingerprint ending in `TimeoutError` while plain `check` exits 0 ([fix.md](fix.md#2c-a-bot-block) step 1 tells it from Drift).
 - While developing, run commands and `check` with `SITE_CLI_NONINTERACTIVE=1` so an expired login exits 4 at once instead of opening Chrome and waiting up to 10 minutes; run `login` again then. These runs, `login` included, keep their state (`session.json`, Chrome's `profile/`) in the same state dir as the installed skill (`~/.site-cli-creator/clis/<plugin>/` or `.../<plugin>-<skill>/`, `stateDir` in `doctor`'s output). For a throwaway or test build, keep it out of the real home folder: make one temp dir (`mktemp -d`), start every run with `SITE_CLI_HOME=<that dir>` (`SITE_CLI_HOME=<that dir> SITE_CLI_NONINTERACTIVE=1 bun src/main.ts check`; an `export` is lost where each command gets a fresh shell), and delete the dir afterwards.
@@ -88,7 +107,7 @@ Run [add-task.md](add-task.md) from step 3 for the first Task (its Capture exist
 
 ## 6. Description
 
-Rewrite the `description` in `<skill>/SKILL.md` to name the site and the Tasks, starting with "Use when" (one line in double quotes, with `\"` for a double quote inside it: without them YAML refuses a colon and a space, and the skill does not load), and the `## When NOT to use` list to name what the skill leaves out (writes it lacks, other people's accounts). Leave the lines between `<!-- never:start -->` and `<!-- never:end -->` alone: `regen` writes the `never` list there.
+Rewrite the `description` in `<skill>/SKILL.md` to name the site and the Tasks, starting with "Use when" (one line in double quotes, with `\"` for a double quote inside it: without them YAML refuses a colon and a space, and the skill does not load), and the `## When NOT to use` list to name what the skill leaves out (writes it lacks, other people's accounts). Leave the lines between `<!-- never:start -->` and `<!-- never:end -->` alone: `regen` writes the `never` list there. In a skill made before generator 0.42.0 whose `origin` is a service on another host, also rewrite the body line "is a CLI for <origin>" and, for `login`, "Anyone else's account on <origin>" to name the site the user knows; later skills get it from `--site`.
 
 ## 7. Bump and PR
 

@@ -27,7 +27,7 @@ Run these before any mode. Stop at the first failure and tell the user the fix. 
 | Mode | Trigger | Read first | Version bump | PR |
 |---|---|---|---|---|
 | `new` | a new site and no plugin yet, in its own repo (`--dir`) or `plugins/<plugin>` of a shared marketplace repo (`--into`) | [reference/new.md](reference/new.md) | none: starts at `0.1.0` | own repo: none, first push to `main` releases `v0.1.0`; shared repo: review and merge, releases `<plugin>-v0.1.0` |
-| `add-skill` | another site or another login in an existing plugin | [reference/add-skill.md](reference/add-skill.md) | minor | review and merge |
+| `add-skill` | another site or another login in an existing plugin, or a CLI skill built in another plugin (`--from`) | [reference/add-skill.md](reference/add-skill.md) | minor | review and merge |
 | `add-task` | a `feature` issue, or the maintainer wants a new Task | [reference/add-task.md](reference/add-task.md) | minor | review and merge |
 | `fix` | an issue titled with a Fingerprint (Drift) or `bug: <key>` | [reference/fix.md](reference/fix.md) | patch | review and merge |
 | `upgrade` | the plugin's `generated.json` `generatedWith` is older than this generator, or the maintainer wants a later Starter code fix or feature | [reference/upgrade.md](reference/upgrade.md) | minor | review and merge |
@@ -76,7 +76,7 @@ Run from anywhere; paths are absolute or relative to the shell's directory. Ever
 
 ```sh
 bun <gen>/tools/new.ts --dir <path> | --into <repo root> --plugin <name> --repo <owner/name> --description "<text>" --maintainer <login> [--no-labels] [--skip-checks]
-bun <gen>/tools/add-skill.ts --dir <plugin> --skill <name> --origin <url> --auth login|none --daily-check on|off
+bun <gen>/tools/add-skill.ts --dir <plugin> --skill <name> (--origin <url> [--site <url>] --auth login|none | --from <plugin>/skills/<skill>) --daily-check on|off
 bun <gen>/tools/capture.ts --skill-dir <skill> --task <slug> | --explore --url <start> [--write] [--write-op <op>] [--allow-read <op>] [--block <part>] [--script <file.ts>] [--profile <dir>] [--headless] [--origin <url>] [--login-host <host>]
 bun <gen>/tools/split-capture.ts --skill-dir <skill> --task <slug> --op <operation> [--op <operation>]... [--start-path <path>]
 bun <gen>/tools/draft-contract.ts <skill>/captures/<task>/<operation>.shape.json [--name <op>] [--out <file.ts>]

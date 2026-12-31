@@ -13,7 +13,7 @@ const IN_REPO = existsSync(join(REPO, ".github/workflows/site-cli-creator.yml"))
 const REPO_REASON = IN_REPO ? "" : " (skipped: not inside the hoaj/site-cli-creator checkout)";
 if (!IN_REPO && process.env.GITHUB_ACTIONS) throw new Error(`expected the hoaj/site-cli-creator checkout above ${PLUGIN}`);
 const GEN = join(PLUGIN, "skills/site-cli-creator");
-const TOKENS = new Set(["__PLUGIN__", "__SKILL__", "__REPO__", "__OWNER__", "__DESCRIPTION__", "__MAINTAINER__", "__GENERATOR_VERSION__", "__ORIGIN__", "__AUTH__", "__PREFIX__", "__PLUGIN_DIR__", "__MARKETPLACE__"]);
+const TOKENS = new Set(["__PLUGIN__", "__SKILL__", "__REPO__", "__OWNER__", "__DESCRIPTION__", "__MAINTAINER__", "__GENERATOR_VERSION__", "__ORIGIN__", "__SITE__", "__AUTH__", "__PREFIX__", "__PLUGIN_DIR__", "__MARKETPLACE__"]);
 
 const read = (p: string) => readFileSync(p, "utf8");
 
@@ -34,7 +34,7 @@ describe("manifests", () => {
   test("version 0.37.0, both skills exist", () => {
     manifests.forEach((m) => {
       expect(m.name).toBe("site-cli-creator");
-      expect(m.version).toBe("0.41.0");
+      expect(m.version).toBe("0.42.0");
       expect(m.skills).toEqual(["./skills/site-cli-creator", "./skills/site-cli-creator-feedback"]);
       for (const s of m.skills) expect(existsSync(join(PLUGIN, s, "SKILL.md"))).toBe(true);
     });

@@ -115,6 +115,25 @@ beforeAll(() => {
 
 afterAll(() => rmSync(work, { recursive: true, force: true }));
 
+describe("upgrade, the __SITE__ token (#262)", () => {
+  test("renders it as the skill's origin, so a SKILL.md from before it takes the new line, never the bare token", () => {
+    const pre = join(work, "pre-site");
+    const old = join(pre, OLD);
+    cpSync(base, old, { recursive: true });
+    const skillMd = join(old, "skill/SKILL.md");
+    writeFileSync(skillMd, read(skillMd).replaceAll("__SITE__", "__ORIGIN__"));
+    const dir = makePlugin({ dir: join(work, "site-token") }, old);
+    setGeneratedWith(dir, OLD);
+    initRepo(dir);
+    expect(run(UPGRADE, ["--dir", dir, "--starters", pre], REAL_STARTER).code).toBe(0);
+    for (const skill of ["shop", "bank"]) {
+      const md = read(join(dir, "skills", skill, "SKILL.md"));
+      expect(md).not.toContain("__SITE__");
+      expect(md).toContain(`is a CLI for https://${skill}.example.com;`);
+    }
+  }, 60_000);
+});
+
 describe("pickBase", () => {
   test("the version itself when the source has it, else the closest one below it, marked approximate", () => {
     const versions = ["0.9.1", "0.15.0", "0.18.0", "0.21.1"];
