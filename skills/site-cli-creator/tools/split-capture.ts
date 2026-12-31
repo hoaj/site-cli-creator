@@ -139,7 +139,9 @@ await runTool(async () => {
       (o) => o !== e && !o.navigation && !o.loginFlow && !o.serverAction && !o.rsc && o.effect === "read" && o.aborted < o.seen && (o.pages ?? []).some((p) => (e.pages ?? []).includes(p)),
     );
     if (reads.length) {
-      warnings.push(`${e.operation} is a page load, and its page also called reads (${reads.map((o) => o.operation).join(", ")}): keep those instead when they carry the Task's data (JSON, or HTML inside JSON), and drop the page load (reference/add-task.md step 3).`);
+      // A call to the page load's own path shares its name (#271): its file tells them apart.
+      const names = reads.map((o) => (o.operation === e.operation ? `${o.operation} (${o.file})` : o.operation));
+      warnings.push(`${e.operation} is a page load, and its page also called reads (${names.join(", ")}): keep those instead when they carry the Task's data (JSON, or HTML inside JSON), and drop the page load (reference/add-task.md step 3).`);
     }
   }
   return { task, dir, startPath, operations: chosen.map((e) => ({ operation: e.operation, file: e.file })), ...(warnings.length ? { warnings } : {}) };

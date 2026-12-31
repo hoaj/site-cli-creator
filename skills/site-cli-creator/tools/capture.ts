@@ -49,11 +49,13 @@ type PageSummary = { path: string; document?: string; operations: string[] };
  * The pages of an explore Capture in the order they were first seen, each with the calls that could be
  * a Task's Operation (no sign-in steps, server actions or RSC streams). A page's own load is its
  * `document` when it answered HTML: an HTML Operation when the page itself carries the data (a site
- * with no JSON calls), else page chrome.
+ * with no JSON calls), else page chrome. A call that shares a page load's name (a call to its own
+ * path, #271) is listed with its shape file.
  */
 function pageSummary(entries: CaptureEntry[]): PageSummary[] {
   const pages = new Map<string, PageSummary>();
   const page = (path: string) => pages.get(path) ?? pages.set(path, { path, operations: [] }).get(path)!;
+  const loads = new Set(entries.filter((e) => e.navigation).map((e) => e.operation));
   for (const e of entries) {
     if (e.loginFlow || e.serverAction || e.rsc) continue;
     if (e.navigation) {
@@ -66,7 +68,8 @@ function pageSummary(entries: CaptureEntry[]): PageSummary[] {
     }
     for (const path of e.pages ?? []) {
       const ops = page(path).operations;
-      if (!ops.includes(e.operation)) ops.push(e.operation);
+      const name = loads.has(e.operation) ? `${e.operation} (${e.file})` : e.operation;
+      if (!ops.includes(name)) ops.push(name);
     }
   }
   return [...pages.values()].map(({ path, document, operations }) => ({ path, ...(document ? { document } : {}), operations }));

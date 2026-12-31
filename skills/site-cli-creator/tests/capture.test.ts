@@ -489,6 +489,11 @@ beforeAll(() => {
         srv.timeout(req, 0); // Bun would close the idle connection after 10 s, and `load` would fire
         return new Promise<Response>(() => {});
       }
+      if (url.pathname === "/webshop") {
+        const fragment = req.headers.has("x-requested-with");
+        const body = fragment ? "<ul><li>b</li></ul>" : `<!doctype html><html><body><ul><li>a</li></ul><script>fetch("/webshop?page=2", { headers: { "x-requested-with": "XMLHttpRequest" } }).then((r) => r.text()).then(() => { window.loaded = true; });</script></body></html>`;
+        return new Response(body, { headers: { "content-type": "text/html" } });
+      }
       if (url.pathname === "/no-answer") return new Response(NO_ANSWER_PAGE, { headers: { "content-type": "text/html" } });
       if (url.pathname === "/api/stream") {
         srv.timeout(req, 0);
@@ -1097,6 +1102,12 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
     // Page lists stay in index.json: shape files are what draft-contract reads.
     const bills = JSON.parse(readFileSync(join(r.dir, entry("GET /api/bills").file), "utf8"));
     expect(bills.pages).toBeUndefined();
+  }, 120_000);
+
+  test("#271: the explore pages name a call to its page load's own path by its file too", async () => {
+    const r = await explore(join(work, "same-path-skill"), ["--script", join(work, "loaded.ts")], "/webshop");
+    expect(r.code, JSON.stringify(r.out) + r.stderr).toBe(0);
+    expect(r.out.pages).toEqual([{ path: "/webshop", document: "GET /webshop", operations: ["GET /webshop (GET-webshop-xhr.shape.json)"] }]);
   }, 120_000);
 
   test("a site with no JSON calls: page loads and HTML in JSON are recorded as outlines with no values, marked html, named as each page's document, and split like any read (#102)", async () => {

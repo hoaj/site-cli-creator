@@ -192,6 +192,9 @@ describe("split-capture.ts", () => {
     );
     const picked = split(["--task", "listing-search", "--op", "GET-webshop-xhr.shape.json"]);
     expect(picked.code, JSON.stringify(picked.out)).toBe(0);
+    // The page load's warning names the call by its file, since both share the Operation name.
+    const page = split(["--task", "listing-page", "--op", "GET-webshop.shape.json"]);
+    expect(page.out.warnings?.join("")).toStartWith("GET /webshop is a page load, and its page also called reads (GET /webshop (GET-webshop-xhr.shape.json)): ");
   });
 
   test("--help lists every flag, exit 0", () => {
