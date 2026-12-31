@@ -105,19 +105,22 @@ const allowReadValue = (op: { operation: string; kind?: string; path?: string })
  * index.json records none (an older Capture), each `allowedRead` of the earlier Capture. A shape file's path may have
  * redacted a value the request's path holds (redactValues), so a path is named only when `matches` (as plan() matches,
  * against the URL this run sent: CaptureRecorder.allowReadMatches) says it lets the read through; a lost one no flag
- * lets through does not keep the earlier Capture, which would be kept again on every run (#249).
+ * lets through does not keep the earlier Capture, which would be kept again on every run (#249). An Operation a flag of
+ * this run (`allowRead`) lets through, as when it matched only some of its calls, is never lost (#315).
  */
 export function allowReadLost(
   operations: OperationShape[],
   earlier: EarlierOperation[],
   matches: (op: OperationShape, flag: string) => boolean,
   earlierIndex: { wrote?: string[]; allowRead?: string[] } = {},
+  thisRun: string[] = [],
 ): { lost: string[]; flags: string[] } {
   const { wrote = [], allowRead } = earlierIndex;
   const byName = new Map(earlier.map((e) => [e.operation, e]));
   const lost = operations.flatMap((op): { op: OperationShape; flag?: string }[] => {
     const before = byName.get(op.operation);
     if (!before || op.aborted === 0 || op.allowedRead || op.loginFlow) return [];
+    if (thisRun.some((flag) => matches(op, flag))) return [];
     const answered = op.effectUnknown && before.responses.some((r) => r.status >= 200 && r.status < 300) && !wrote.includes(op.operation);
     if (!before.allowedRead && !answered) return [];
     if (allowRead?.some((flag) => matches(op, flag))) return [{ op }];
@@ -150,14 +153,14 @@ function elementOutline(startTag: string): string {
 
 const WAIT_NOTE = "the calls the start page makes while it loads are sent before the --script starts (the tool waits up to 10 s for its load event), so a waitForResponse or waitForRequest at the script's start may wait for a call that has already answered: start by waiting for an element the Task needs, and wait for a response only after an action the script takes itself (reference/add-task.md, --script)";
 
-/** The Operations recorded without an answer (#269): not a sign-in step, not an event stream (which answers only when it closes), seen more often than aborted, no response (finished with none, failed without the Capture aborting it, or still under way when settle() gave up). */
+/** The Operations recorded without an answer (#269): not a sign-in step, not an event stream (which answers only when it closes), seen more often than aborted or missed for a reason a new Capture cannot change (cancelled, streams, longPolls: #317), no response (finished with none, failed without the Capture aborting it, or still under way when settle() gave up). */
 export function unanswered(operations: OperationShape[]): string[] {
-  return operations.filter((op) => !op.loginFlow && op.resourceType !== "eventsource" && op.seen > op.aborted && op.responses.length === 0).map((op) => op.operation);
+  return operations.filter((op) => !op.loginFlow && op.resourceType !== "eventsource" && op.seen > op.aborted + (op.cancelled ?? 0) + (op.streams ?? 0) + (op.longPolls ?? 0) && op.responses.length === 0).map((op) => op.operation);
 }
 
 export function unansweredHint(ops: string[]): string {
   const one = ops.length === 1;
-  return `${ops.join(", ")} ${one ? "was" : "were"} recorded without ${one ? "its answer" : "their answers"} (still loading, or cancelled, when the Capture ended): ${one ? "its shape file has" : "their shape files have"} no responses, so draft-contract has nothing to draft a response from. Capture again and let the data show before the --script ends or navigates (wait for an element that shows it).`;
+  return `${ops.join(", ")} ${one ? "was" : "were"} recorded without ${one ? "its answer" : "their answers"} (still loading when the Capture ended, or cancelled when its tab loaded another page): ${one ? "its shape file has" : "their shape files have"} no responses, so draft-contract has nothing to draft a response from. Capture again and let the data show before the --script ends or navigates (wait for an element that shows it).`;
 }
 
 /** A failed --script's error, for every message that describes it (capture.ts): the first line, ANSI codes stripped, then a note in parentheses for what Playwright's call log shows (#291). */

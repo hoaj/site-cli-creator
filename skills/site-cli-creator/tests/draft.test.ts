@@ -236,7 +236,7 @@ describe("draftOperation", () => {
 
   test("a POST --allow-read let through drafts as a read, with no trigger(page) note (#259)", async () => {
     const [search] = capture([{ req: { url: `${ORIGIN}/rest/search`, method: "POST", headers: { "content-type": "application/json" }, postData: json({ q: "x", page: 1 }) }, body: { total: 1, hits: [{ id: "1" }] } }], { allowRead: ["/rest/search"] }) as [OperationShape];
-    expect(search).toMatchObject({ effect: "write", allowedRead: true });
+    expect(search).toMatchObject({ effect: "read", allowedRead: true });
     const { source } = draftOperation(search);
     expect(source).toContain('  effect: "read",');
     expect(source).toContain("Let through by --allow-read, so drafted as a read");
@@ -246,7 +246,7 @@ describe("draftOperation", () => {
 
   test("a persisted query --allow-read let through drafts as a read, without the treated-as-a-write comment (#259)", async () => {
     const [apq] = capture([{ req: { url: `${ORIGIN}/graphql`, method: "POST", postData: json({ operationName: "getPlan", variables: {}, extensions: { persistedQuery: { sha256Hash: "ab" } } }) }, body: { data: { getPlan: { name: "x" } } } }], { allowRead: ["getPlan"] }) as [OperationShape];
-    expect(apq).toMatchObject({ effect: "write", effectUnknown: true, allowedRead: true });
+    expect(apq).toMatchObject({ effect: "read", effectUnknown: true, allowedRead: true });
     const { source } = draftOperation(apq);
     expect(source).toContain('  effect: "read",');
     expect(source).toContain("Let through by --allow-read");
@@ -546,6 +546,36 @@ describe("draftOperation", () => {
     expect(source).toContain('each: "li.event"');
   });
 
+  test("a list in a hidden element, a modal or a widget loses to the result cards, even with more values (#258)", () => {
+    const cards = `<ul class="results">${[1, 2].map((i) => `<li class="card"><a class="title" href="/i/${i}">T${i}</a></li>`).join("")}</ul>`;
+    const rich = (i: number) => `<li class="opt"><a class="o" href="/o/${i}">O${i}</a><h3 class="h">H</h3><p class="p">P</p><span class="s">S</span><time datetime="2026-01-0${i}">d</time></li>`;
+    for (const [open, close] of [["<dialog>", "</dialog>"], ['<div class="bid-modal">', "</div>"], ["<div hidden>", "</div>"], ['<div aria-hidden="true">', "</div>"], ['<div class="loan-calculator">', "</div>"], ['<section class="promo-widget">', "</section>"]]) {
+      const page = `<main>${open}<ul class="opts">${rich(1)}${rich(2)}</ul>${close}${cards}</main>`;
+      expect(draftOperation(htmlCapture(`${ORIGIN}/search`, page, "text/html")).source, open).toContain('each: "li.card"');
+    }
+  });
+
+  test("an item that holds a repeated box outranks the box, and the draft names the box (#258)", () => {
+    const box = (i: number) => `<div class="info-box"><span class="k">K${i}</span><span class="v">V${i}</span><time datetime="2026-01-01">d</time></div>`;
+    const page = `<div class="grid">${[1, 2].map((i) => `<article class="card"><h3 class="title">T${i}</h3>${box(1)}${box(2)}</article>`).join("")}</div>`;
+    const { source } = draftOperation(htmlCapture(`${ORIGIN}/grid`, page, "text/html"));
+    expect(source).toContain('each: "article.card"');
+    expect(source).toContain("div.info-box repeats inside each item, so its values are not drafted");
+  });
+
+  test("an item with a link outranks a list with more values and none, and the draft names the other list (#258)", () => {
+    const facts = `<ul class="facts">${[1, 2].map(() => `<li class="fact"><h4 class="k">K</h4><span class="v">V</span><em class="u">U</em><time datetime="2026-01-01">d</time></li>`).join("")}</ul>`;
+    const cards = `<div class="results">${[1, 2].map((i) => `<div class="card"><a class="title" href="/i/${i}">T${i}</a></div>`).join("")}</div>`;
+    const { source } = draftOperation(htmlCapture(`${ORIGIN}/find`, `<main>${facts}${cards}</main>`, "text/html"));
+    expect(source).toContain('each: "div.card"');
+    expect(source).toContain('Other repeated elements that could be the list (run the command and compare with what the user saw): each "li.fact" in "ul.facts"');
+  });
+
+  test("items that hold the links stay the list when a group around them repeats (#258)", () => {
+    const page = `<main>${[1, 2].map((d) => `<section class="day"><h2 class="date">D${d}</h2><ul class="events">${[1, 2].map((i) => `<li class="event"><a class="title" href="/e/${d}${i}">E</a><span class="where">W</span></li>`).join("")}</ul></section>`).join("")}</main>`;
+    expect(draftOperation(htmlCapture(`${ORIGIN}/days`, page, "text/html")).source).toContain('each: "li.event"');
+  });
+
   test("a <body> class naming the header does not make every list chrome (#125)", () => {
     const head = `<header class="site"><div class="row">${Array.from({ length: 4 }, (_, i) => `<div><a href="/${i}" title="t">M${i}</a><a href="/x${i}" title="t">N</a><span>s</span><b>b</b></div>`).join("")}</div></header>`;
     const events = [1, 2, 3].map((i) => `<article class="event"><h2 class="title">E${i}</h2></article>`).join("");
@@ -753,6 +783,15 @@ describe("draftOperation", () => {
     expect(source).toContain("  graphql: `query getOwner {\n  getOwner {\n    owner {\n      a\n    }\n    items # TODO: seen only as null or []: an object field needs its subfields\n  }\n}`,");
   });
 
+  test("a :name+ path param drafts a string variable that takes segments joined by /, and a file named after it (#312)", () => {
+    const [op] = capture([{ req: { url: `${ORIGIN}/api/tree/1001` }, body: { items: [] } }]);
+    const plus = { ...op!, path: "/api/tree/:path+", operation: "GET /api/tree/:path+" };
+    expect(draftOperation(plus).source).toContain('path: z.string() /* one or more path segments joined by "/" (:path+ in rest.path) */,');
+    expect(operationFileName("GET /:path+/")).toBe("getPath");
+    expect(operationFileName("GET /api/tree/:path+")).toBe("getTree");
+    expect(namePathParams("/shop/:path+/")).toEqual({ path: "/shop/:path+/", params: ["path"] });
+  });
+
   test("names: GraphQL passes through, REST files are verb + noun", () => {
     expect(operationFileName("getAccount")).toBe("getAccount");
     for (const [name, file] of [
@@ -772,6 +811,10 @@ describe("draftOperation", () => {
     ]) {
       expect(operationFileName(name!), name).toBe(file!);
     }
+    // A segment of punctuation only names nothing (#270).
+    expect(operationFileName("POST /1/indexes/*/queries")).toBe("createQuery");
+    expect(operationFileName("GET /api/search/*")).toBe("getSearch");
+    expect(namePathParams("/1/indexes/*/queries")).toEqual({ path: "/1/indexes/*/queries", params: [] });
     expect(operationFileName("POST /api/search", "read")).toBe("getSearch");
     expect(operationFileName("POST /api/listings", "read")).toBe("listListings");
     expect(operationFileName("POST /api/search")).toBe("createSearch");
@@ -905,6 +948,386 @@ describe("draft-contract.ts", () => {
     expect(other.code).toBe(0);
     expect(other.out.mergedFrom).toBeUndefined();
     expect(other.out.source).not.toContain("z.union");
+  }, 30_000);
+
+  test("one call seen at several path depths drafts as one :path+ Contract; a depth whose answer differs is only named (#312)", async () => {
+    const list = { items: [{ name: "x" }], total: 1 };
+    const plant = (task: string, path: string, body: unknown, file: string) => {
+      const [op] = capture([{ req: { url: `${ORIGIN}${path}` }, body }]);
+      const dir = join(work, "depths", "captures", task);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, `${file}.shape.json`), JSON.stringify(op));
+      return join(dir, `${file}.shape.json`);
+    };
+    const first = plant("tree-a", "/api/tree/1001", list, "GET-api-tree-id");
+    plant("tree-a", "/api/tree/1001/2002", list, "GET-api-tree-id-id");
+    plant("tree-b", "/api/tree/1001/2002/3003", list, "GET-api-tree-id-id-id");
+    plant("tree-c", "/api/tree/1001/2002/3003/4004", { id: "x", price: 1 }, "GET-api-tree-id-id-id-id");
+    plant("tree-c", "/api/tree/1001/children", list, "GET-api-tree-id-children");
+    const r = run(first);
+    expect(r.code).toBe(0);
+    expect(r.out.operation).toBe("GET /api/tree/:path+");
+    expect(r.out.file).toBe("src/operations/getTree.ts");
+    expect(r.out.depths).toEqual(["GET /api/tree/:id", "GET /api/tree/:id/:id", "GET /api/tree/:id/:id/:id"]);
+    expect(r.out.mergedFrom).toEqual(["captures/tree-a/GET-api-tree-id-id.shape.json", "captures/tree-b/GET-api-tree-id-id-id.shape.json"]);
+    expect(r.out.source).toContain('path: "/api/tree/:path+"');
+    expect(r.out.source).toContain("Seen at 3 depths and folded into one Contract with :path+");
+    expect(r.out.source).toContain("Also seen at other depths, with a different answer or trailing slash, so not folded in: GET /api/tree/:id/:id/:id/:id (captures/tree-c/GET-api-tree-id-id-id-id.shape.json)");
+    expect(r.out.source).not.toContain("children");
+    const op = await importDraft("getTree.ts", r.out.source);
+    expect(op.variables.safeParse({ path: "a/b" }).success).toBe(true);
+    expect(buildRequest(op as any, { path: "a/b" }, { origin: ORIGIN, headers: {} }).url).toBe(`${ORIGIN}/api/tree/a/b`);
+  }, 30_000);
+
+  test("depths fold page loads with page loads and calls with calls, never one into the other, nor a failed Capture; a folded call is named apart, and so is each call depth in depths and the comment (#312, #271, review)", () => {
+    const list = { items: [{ name: "x" }], total: 1 };
+    const plant = (task: string, path: string, resourceType: string, file: string) => {
+      const r = new CaptureRecorder({ origin: ORIGIN });
+      const plan = r.plan({ method: "GET", url: `${ORIGIN}${path}`, headers: {}, postData: null, resourceType })!;
+      r.record(plan, { response: { status: 200, headers: { "content-type": "application/json" }, body: Buffer.from(JSON.stringify(list)) } });
+      const dir = join(work, "depths-xhr", "captures", task);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, `${file}.shape.json`), JSON.stringify(r.operations()[0]));
+      return join(dir, `${file}.shape.json`);
+    };
+    const page = plant("tree-a", "/api/tree/1001", "document", "GET-api-tree-id");
+    plant("tree-a", "/api/tree/1001", "fetch", "GET-api-tree-id-xhr");
+    const call = plant("tree-b", "/api/tree/1001/2002", "fetch", "GET-api-tree-id-id");
+    plant("tree-c", "/api/tree/1001/2002/3003", "document", "GET-api-tree-id-id-id");
+    plant("tree-d", "/api/tree/1001/2002/3003/4004", "fetch", "GET-api-tree-id-id-id-id");
+    writeFileSync(join(work, "depths-xhr", "captures", "tree-d", "index.json"), JSON.stringify({ scriptFailed: true, operations: [] }));
+    const calls = run(call);
+    expect(calls.code).toBe(0);
+    expect(calls.out.operation).toBe("GET /api/tree/:path+ (xhr)");
+    expect(calls.out.file).toBe("src/operations/getTreeFragment.ts");
+    expect(calls.out.depths).toEqual(["GET /api/tree/:id (xhr)", "GET /api/tree/:id/:id"]);
+    expect(calls.out.source).toContain(": GET /api/tree/:id (xhr) (captures/tree-a/GET-api-tree-id-xhr.shape.json), GET /api/tree/:id/:id (captures/tree-b/GET-api-tree-id-id.shape.json).");
+    expect(calls.out.mergedFrom).toEqual(["captures/tree-a/GET-api-tree-id-xhr.shape.json"]);
+    expect(calls.out.source).not.toContain("Also seen at other depths");
+    const pages = run(page);
+    expect(pages.code).toBe(0);
+    expect(pages.out.operation).toBe("GET /api/tree/:path+");
+    expect(pages.out.depths).toEqual(["GET /api/tree/:id", "GET /api/tree/:id/:id/:id"]);
+    expect(pages.out.mergedFrom).toEqual(["captures/tree-c/GET-api-tree-id-id-id.shape.json"]);
+    expect(pages.out.source).not.toContain("Also seen at other depths");
+  }, 30_000);
+
+  test("a folded call is named apart whenever a page load sits at any depth under its prefix, so the two never fold to one name; a page load only in explore or a failed Capture does not count (#312 review, #271)", () => {
+    const list = { items: [{ name: "x" }], total: 1 };
+    const plant = (skill: string, task: string, path: string, resourceType: string, file: string) => {
+      const r = new CaptureRecorder({ origin: ORIGIN });
+      const plan = r.plan({ method: "GET", url: `${ORIGIN}${path}`, headers: {}, postData: null, resourceType })!;
+      r.record(plan, { response: { status: 200, headers: { "content-type": "application/json" }, body: Buffer.from(JSON.stringify(list)) } });
+      const dir = join(work, skill, "captures", task);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, `${file}.shape.json`), JSON.stringify(r.operations()[0]));
+      return join(dir, `${file}.shape.json`);
+    };
+    const page = plant("depths-apart", "tree-a", "/api/tree/1001", "document", "GET-api-tree-id");
+    plant("depths-apart", "tree-b", "/api/tree/1001/2002/3003", "document", "GET-api-tree-id-id-id");
+    const call = plant("depths-apart", "tree-c", "/api/tree/1001/2002", "fetch", "GET-api-tree-id-id");
+    plant("depths-apart", "tree-d", "/api/tree/1001/2002/3003/4004", "fetch", "GET-api-tree-id-id-id-id");
+    expect(run(page).out.operation).toBe("GET /api/tree/:path+");
+    const calls = run(call).out;
+    expect(calls.operation).toBe("GET /api/tree/:path+ (xhr)");
+    expect(calls.file).toBe("src/operations/getTreeFragment.ts");
+
+    for (const skipped of ["explore", "failed"]) {
+      const skill = `depths-apart-${skipped}`;
+      plant(skill, skipped, "/api/tree/1001", "document", "GET-api-tree-id");
+      if (skipped === "failed") writeFileSync(join(work, skill, "captures", skipped, "index.json"), JSON.stringify({ scriptFailed: true, operations: [] }));
+      const own = plant(skill, "tree-c", "/api/tree/1001/2002", "fetch", "GET-api-tree-id-id");
+      plant(skill, "tree-d", "/api/tree/1001/2002/3003/4004", "fetch", "GET-api-tree-id-id-id-id");
+      expect({ skipped, operation: run(own).out.operation }).toEqual({ skipped, operation: "GET /api/tree/:path+" });
+    }
+  }, 30_000);
+
+  test("HTML pages at several depths fold when they draft the same list, with the trailing slash; an item page stays apart (#312)", () => {
+    const listing = `<ul class="products">${[1, 2].map(() => `<li class="product"><a class="t" href="/p/1">P</a></li>`).join("")}</ul>`;
+    const item = `<main><h1 class="name">N</h1><p class="price">P</p></main>`;
+    const plant = (task: string, path: string, body: string, file: string) => {
+      const r = new CaptureRecorder({ origin: ORIGIN });
+      const plan = r.plan({ method: "GET", url: `${ORIGIN}${path}`, headers: {}, postData: null, resourceType: "document" })!;
+      r.record(plan, { response: { status: 200, headers: { "content-type": "text/html" }, body: Buffer.from(body) } });
+      const dir = join(work, "depths-html", "captures", task);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, `${file}.shape.json`), JSON.stringify(r.operations()[0]));
+      return join(dir, `${file}.shape.json`);
+    };
+    const first = plant("shop-a", "/shop/1001/", listing, "GET-shop-id");
+    plant("shop-b", "/shop/1001/2002/", listing, "GET-shop-id-id");
+    plant("shop-a", "/shop/1001/2002/3003/", item, "GET-shop-id-id-id");
+    const r = run(first);
+    expect(r.code).toBe(0);
+    expect(r.out.operation).toBe("GET /shop/:path+/");
+    expect(r.out.depths).toEqual(["GET /shop/:id/", "GET /shop/:id/:id/"]);
+    expect(r.out.source).toContain('path: "/shop/:path+/"');
+    expect(r.out.source).toContain("Also seen at other depths, with a different answer or trailing slash, so not folded in: GET /shop/:id/:id/:id/");
+  }, 30_000);
+
+  test("a depth whose trailing slash differs from the drafted shape's is not folded in, only named, and the folded path keeps the slash (#312 review)", () => {
+    const listing = `<ul class="products">${[1, 2].map(() => `<li class="product"><a class="t" href="/p/1">P</a></li>`).join("")}</ul>`;
+    const plant = (path: string, file: string) => {
+      const r = new CaptureRecorder({ origin: ORIGIN });
+      const plan = r.plan({ method: "GET", url: `${ORIGIN}${path}`, headers: {}, postData: null, resourceType: "document" })!;
+      r.record(plan, { response: { status: 200, headers: { "content-type": "text/html" }, body: Buffer.from(listing) } });
+      const dir = join(work, "depths-slash", "captures", "shop");
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, `${file}.shape.json`), JSON.stringify(r.operations()[0]));
+      return join(dir, `${file}.shape.json`);
+    };
+    const first = plant("/shop/1001/", "GET-shop-id");
+    plant("/shop/1001/2002", "GET-shop-id-id");
+    plant("/shop/1001/2002/3003/", "GET-shop-id-id-id");
+    const r = run(first);
+    expect(r.code).toBe(0);
+    expect(r.out.operation).toBe("GET /shop/:path+/");
+    expect(r.out.depths).toEqual(["GET /shop/:id/", "GET /shop/:id/:id/:id/"]);
+    expect(r.out.mergedFrom).toEqual(["captures/shop/GET-shop-id-id-id.shape.json"]);
+    expect(r.out.source).toContain("so not folded in: GET /shop/:id/:id (captures/shop/GET-shop-id-id.shape.json)");
+  }, 30_000);
+
+  /** Plants the same path at two depths with their own answers, drafts the first and expects the second only named. */
+  const expectNotFolded = (name: string, contentType: string, one: unknown, two: unknown) => {
+    const dir = join(work, name, "captures", "apart");
+    mkdirSync(dir, { recursive: true });
+    const [first] = [["/x/1001", one], ["/x/1001/2002", two]].map(([path, body], i) => {
+      const r = new CaptureRecorder({ origin: ORIGIN });
+      const plan = r.plan({ method: "GET", url: `${ORIGIN}${path}`, headers: {}, postData: null, resourceType: contentType === "text/html" ? "document" : "fetch" })!;
+      r.record(plan, { response: { status: 200, headers: { "content-type": contentType }, body: Buffer.from(typeof body === "string" ? body : JSON.stringify(body)) } });
+      const file = join(dir, `${i}.shape.json`);
+      writeFileSync(file, JSON.stringify(r.operations()[0]));
+      return file;
+    });
+    const r = run(first!);
+    expect(r.code).toBe(0);
+    expect(r.out.operation).toBe("GET /x/:id");
+    expect(r.out.depths).toBeUndefined();
+    expect(r.out.source).toContain("Also seen at other depths, with a different answer or trailing slash, so not folded in: GET /x/:id/:id (captures/apart/1.shape.json)");
+  };
+
+  test("two depths answering arrays with different item keys are not folded (#312)", () => {
+    expectNotFolded("apart-arrays", "application/json", [{ id: "x", name: "y" }], [{ id: "x", price: 1 }]);
+  }, 30_000);
+
+  test("two depths answering the same envelope with different data are not folded (#312)", () => {
+    expectNotFolded("apart-object", "application/json", { data: { name: "y" }, meta: { page: 1 } }, { data: { price: 1 }, meta: { page: 1 } });
+    expectNotFolded("apart-list", "application/json", { data: [{ name: "y" }], meta: { page: 1 } }, { data: [{ price: 1 }], meta: { page: 1 } });
+  }, 30_000);
+
+  test("two HTML pages without a repeated list are not folded (#312)", () => {
+    expectNotFolded("apart-html", "text/html", `<main><h1 class="name">N</h1></main>`, `<main><p class="price">P</p></main>`);
+  }, 30_000);
+
+  test("two HTML pages that share only a menu, a footer or a modal's list are not folded (#312)", () => {
+    const shared = `<ul class="links">${[1, 2].map((i) => `<li class="link"><a href="/s/${i}">S${i}</a></li>`).join("")}</ul>`;
+    for (const [name, open, close] of [["apart-nav", "<nav>", "</nav>"], ["apart-footer", "<footer>", "</footer>"], ["apart-modal", "<dialog>", "</dialog>"]] as const)
+      expectNotFolded(name, "text/html", `${open}${shared}${close}<main><h1 class="name">N</h1></main>`, `${open}${shared}${close}<main><p class="price">P</p></main>`);
+  }, 30_000);
+
+  test("answers that tell no keys are not folded: a body neither JSON nor HTML, an array seen only empty or of scalars, a top-level scalar, empty object or id-keyed record (#312)", () => {
+    expectNotFolded("apart-text", "text/plain", "a", "b");
+    expectNotFolded("apart-empty-arrays", "application/json", [], []);
+    expectNotFolded("apart-scalar-arrays", "application/json", [1], [2]);
+    expectNotFolded("apart-numbers", "application/json", "1", "2");
+    expectNotFolded("apart-nulls", "application/json", "null", "null");
+    expectNotFolded("apart-booleans", "application/json", "true", "false");
+    expectNotFolded("apart-empty-objects", "application/json", {}, {});
+    expectNotFolded("apart-records", "application/json", { "100001": { name: "a" }, "100002": { name: "b" } }, { "200001": { price: 1 }, "200002": { price: 2 } });
+  }, 30_000);
+
+  test("a depth whose object holds an empty or null list folds with the others; a top-level empty array and two answers that differ do not (#312)", () => {
+    const plantAll = (name: string, bodies: unknown[]) => {
+      const dir = join(work, name, "captures", "leaves");
+      mkdirSync(dir, { recursive: true });
+      return bodies.map((body, i) => {
+        const [op] = capture([{ req: { url: `${ORIGIN}/api/tree${"/1001".repeat(i + 1)}` }, body }]);
+        const file = join(dir, `${i}.shape.json`);
+        writeFileSync(file, JSON.stringify(op));
+        return file;
+      });
+    };
+    for (const [name, full, leaf] of [
+      ["leaf-list", { items: [{ name: "x" }] }, { items: [] }],
+      ["leaf-null", { folder: { name: "x" } }, { folder: null }],
+    ] as const) {
+      const files = plantAll(name, [full, full, leaf]);
+      for (const file of [files[0]!, files[2]!]) expect({ name, depths: run(file).out.depths?.length }).toEqual({ name, depths: 3 });
+    }
+    const top = plantAll("leaf-top", [[{ name: "x" }], [{ name: "x" }], []]);
+    expect(run(top[0]!).out.depths).toEqual(["GET /api/tree/:id", "GET /api/tree/:id/:id"]);
+    expect(run(top[2]!).out.depths).toBeUndefined();
+    const r = run(plantAll("leaf-first", [{ items: [] }, { items: [{ name: "x" }] }, { items: [{ price: 1 }] }])[0]!);
+    expect(r.out.depths).toEqual(["GET /api/tree/:id", "GET /api/tree/:id/:id"]);
+    expect(r.out.source).toContain("so not folded in: GET /api/tree/:id/:id/:id (");
+    // The third depth folds with the empty one, into a Contract of the same name.
+    expect(r.out.source).toContain("Some of those fold too (GET /api/tree/:id/:id/:id), into a separate Contract with this same name");
+  }, 30_000);
+
+  test("two groups of depths that each fold are told to name :path+ apart (#312)", () => {
+    const dir = join(work, "two-groups", "captures", "tree");
+    mkdirSync(dir, { recursive: true });
+    const list = { items: [{ name: "x" }], total: 1 };
+    const item = { id: "x", price: 1 };
+    // The seventh depth answers like no other, so it folds into nothing.
+    const files = [list, list, list, undefined, item, item, { name: "x" }].map((body, i) => {
+      const file = join(dir, `${i + 1}.shape.json`);
+      if (body) writeFileSync(file, JSON.stringify(capture([{ req: { url: `${ORIGIN}/api/tree${"/1001".repeat(i + 1)}` }, body }])[0]));
+      return file;
+    });
+    const at = (depth: number) => `GET /api/tree${"/:id".repeat(depth)}`;
+    for (const [file, others] of [[files[0]!, [5, 6]], [files[4]!, [1, 2, 3]]] as const) {
+      const r = run(file);
+      expect(r.out.operation).toBe("GET /api/tree/:path+");
+      expect(r.out.source).toContain(`${at(7)} (`);
+      expect(r.out.source).toContain(`// Some of those fold too (${others.map(at).join(", ")}), into a separate Contract with this same name: give each Contract's :path+ its own name, in name and rest.path.\n`);
+    }
+  }, 30_000);
+
+  test("#271: a call to a page load's method and path drafts as `METHOD /path (xhr)` with a Fragment file name and is never merged into the page load; alone it keeps `METHOD /path`", () => {
+    const r = new CaptureRecorder({ origin: ORIGIN });
+    for (const [path, resourceType, html] of [
+      ["/webshop?query=x", "document", "<!doctype html><html><body><ul><li><h2>a</h2></li><li><h2>b</h2></li></ul></body></html>"],
+      ["/webshop?query=x&page=2", "xhr", "<li><h2>c</h2></li><li><h2>d</h2></li>"],
+    ] as const) {
+      const plan = r.plan({ method: "GET", url: `${ORIGIN}${path}`, headers: {}, postData: null, resourceType })!;
+      r.record(plan, { response: { status: 200, headers: { "content-type": "text/html" }, body: Buffer.from(html) } });
+    }
+    const [pageOp, callOp] = r.operations() as [OperationShape, OperationShape];
+    const put = (skill: string, task: string, file: string, op: OperationShape) => {
+      const dir = join(work, skill, "captures", task);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, file), JSON.stringify(op));
+      return join(dir, file);
+    };
+
+    const page = put("webshop", "listing-search", "GET-webshop.shape.json", pageOp);
+    const call = put("webshop", "listing-search", "GET-webshop-xhr.shape.json", callOp);
+    const drafted = run(call).out;
+    expect(drafted).toMatchObject({ operation: "GET /webshop (xhr)", file: "src/operations/getWebshopFragment.ts" });
+    expect(drafted.mergedFrom).toBeUndefined();
+    expect(drafted.source).toContain('name: "GET /webshop (xhr)"');
+    expect(drafted.source).toContain('path: "/webshop"');
+    const named = run(call, "--name", "x");
+    expect(named.code).toBe(1);
+    expect(named.out.error.message).toContain('a REST Operation\'s name is "GET /webshop (xhr)"');
+    expect(named.out.error.message).toContain("operations/getWebshopFragment.ts");
+    const loaded = run(page).out;
+    expect(loaded).toMatchObject({ operation: "GET /webshop", file: "src/operations/getWebshop.ts" });
+    expect(loaded.mergedFrom).toBeUndefined();
+
+    put("webshop2", "a", "GET-webshop.shape.json", pageOp);
+    const apart = run(put("webshop2", "b", "GET-webshop.shape.json", callOp)).out;
+    expect(apart.operation).toBe("GET /webshop (xhr)");
+    expect(apart.mergedFrom).toBeUndefined();
+
+    const alone = run(put("webshop3", "c", "GET-webshop.shape.json", callOp)).out;
+    expect(alone).toMatchObject({ operation: "GET /webshop", file: "src/operations/getWebshop.ts" });
+
+    expect(operationFileName("GET /api/items (xhr)")).toBe("listItemsFragment");
+  }, 30_000);
+
+  test("#271 review: a call whose shape file is its -xhr file drafts as `METHOD /path (xhr)` with no page load beside it; a path that ends in xhr is no such file", () => {
+    const r = new CaptureRecorder({ origin: ORIGIN });
+    const plan = r.plan({ method: "GET", url: `${ORIGIN}/webshop?page=2`, headers: {}, postData: null, resourceType: "xhr" })!;
+    r.record(plan, { response: { status: 200, headers: { "content-type": "text/html" }, body: Buffer.from("<li><h2>c</h2></li><li><h2>d</h2></li>") } });
+    const [callOp] = r.operations() as [OperationShape];
+    const put = (skill: string, task: string, file: string, op: OperationShape) => {
+      const dir = join(work, skill, "captures", task);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, file), JSON.stringify(op));
+      return join(dir, file);
+    };
+    expect(run(put("webshop4", "d", "GET-webshop-xhr.shape.json", callOp)).out).toMatchObject({ operation: "GET /webshop (xhr)", file: "src/operations/getWebshopFragment.ts" });
+
+    const [api] = capture([{ req: { url: `${ORIGIN}/api/xhr` }, body: { id: "x" } }]);
+    expect(run(put("xhrpath", "e", "GET-api-xhr.shape.json", api!)).out.operation).toBe("GET /api/xhr");
+  }, 30_000);
+
+  test("#315: a persisted query an older Capture let through as a hash (effect write, allowedRead) merges with another Task's text query and drafts as a read", () => {
+    const post = (body: unknown) => ({ url: `${ORIGIN}/graphql`, method: "POST", headers: { "content-type": "application/json" }, postData: json(body) });
+    const [hashOnly] = capture([{ req: post({ operationName: "getPlan", variables: {}, extensions: { persistedQuery: { sha256Hash: "ab" } } }), body: { data: { getPlan: { name: "x" } } } }], { allowRead: ["getPlan"] });
+    const [text] = capture([{ req: post({ operationName: "getPlan", query: "query getPlan { getPlan { name } }", variables: {} }), body: { data: { getPlan: { name: "x" } } } }]);
+    const [a, b] = ([["plan-a", { ...hashOnly!, effect: "write" }], ["plan-b", text]] as const).map(([task, op]) => {
+      const dir = join(work, "plan", "captures", task);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "getPlan.shape.json"), JSON.stringify(op));
+      return join(dir, "getPlan.shape.json");
+    });
+    const first = run(a!).out;
+    expect(first.mergedFrom).toEqual(["captures/plan-b/getPlan.shape.json"]);
+    expect(first.source).toContain('  effect: "read",');
+    expect(first.source).toContain("Let through by --allow-read");
+    expect(run(b!).out.source).toContain('  effect: "read",');
+  }, 30_000);
+
+  test("#317: in a Capture marked scriptFailed, the write that went through (index.json wrote) drafts with a warning; any other shape is refused, saying the write was already sent", () => {
+    const [write] = capture([{ req: { url: `${ORIGIN}/api/notes`, method: "POST", headers: { "content-type": "application/json" }, postData: json({ text: "x" }) }, body: { id: "n-1" } }]);
+    const [read] = capture([{ req: { url: `${ORIGIN}/api/me` }, body: { id: "x" } }]);
+    const dir = join(work, "sent", "captures", "note-add");
+    mkdirSync(dir, { recursive: true });
+    const writeFile = join(dir, "POST-api-notes.shape.json");
+    const readFile = join(dir, "GET-api-me.shape.json");
+    writeFileSync(writeFile, JSON.stringify(write));
+    writeFileSync(readFile, JSON.stringify(read));
+    writeFileSync(
+      join(dir, "index.json"),
+      JSON.stringify({
+        task: "note-add",
+        scriptFailed: true,
+        write: true,
+        wrote: "POST /api/notes",
+        operations: [
+          { operation: "POST /api/notes", effect: "write", file: "POST-api-notes.shape.json" },
+          { operation: "GET /api/me", effect: "read", file: "GET-api-me.shape.json" },
+        ],
+      }),
+    );
+    const sent = run(writeFile);
+    expect(sent.code, JSON.stringify(sent.out)).toBe(0);
+    expect(sent.out.operation).toBe("POST /api/notes");
+    expect(sent.out.warnings[0]).toContain("--script failed after its write POST /api/notes went through");
+    const other = run(readFile);
+    expect(other.code).toBe(1);
+    expect(other.out.error.message).toContain(
+      "capture the Task again first. Its write POST /api/notes went through before the script failed, so a fresh --write Capture would send it again: draft that write from this Capture first (POST-api-notes.shape.json)",
+    );
+    writeFileSync(writeFile, JSON.stringify({ ...write, responses: [] }));
+    expect(run(writeFile).code).toBe(1);
+  }, 30_000);
+
+  test("#317 review: in a failed Capture, a write that went through without its answer is never offered for drafting: drafting it, or any other shape, says it cannot be drafted and to tell the user", () => {
+    const [write] = capture([{ req: { url: `${ORIGIN}/api/notes`, method: "POST", headers: { "content-type": "application/json" }, postData: json({ text: "x" }) }, body: { id: "n-1" } }]);
+    const [read] = capture([{ req: { url: `${ORIGIN}/api/me` }, body: { id: "x" } }]);
+    const dir = join(work, "sent-unanswered", "captures", "note-add");
+    mkdirSync(dir, { recursive: true });
+    const writeFile = join(dir, "POST-api-notes.shape.json");
+    const readFile = join(dir, "GET-api-me.shape.json");
+    writeFileSync(writeFile, JSON.stringify({ ...write, responses: [] }));
+    writeFileSync(readFile, JSON.stringify(read));
+    writeFileSync(
+      join(dir, "index.json"),
+      JSON.stringify({
+        task: "note-add",
+        scriptFailed: true,
+        write: true,
+        wrote: "POST /api/notes",
+        operations: [
+          { operation: "POST /api/notes", effect: "write", file: "POST-api-notes.shape.json" },
+          { operation: "GET /api/me", effect: "read", file: "GET-api-me.shape.json" },
+        ],
+      }),
+    );
+    const sent = run(writeFile);
+    expect(sent.code).toBe(1);
+    expect(sent.out.error.message).toContain("was recorded without its answer, so draft-contract cannot draft it");
+    expect(sent.out.error.message).toContain("tell the user before");
+    expect(sent.out.error.message).not.toContain("draft that write from this Capture first");
+    const other = run(readFile);
+    expect(other.code).toBe(1);
+    expect(other.out.error.message).toContain("capture the Task again first");
+    expect(other.out.error.message).toContain("POST /api/notes went through before the script failed but was recorded without its answer");
+    expect(other.out.error.message).not.toContain("(POST-api-notes.shape.json)");
   }, 30_000);
 
   test("--help prints the usage and every flag's meaning, exit 0", () => {

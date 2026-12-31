@@ -1,6 +1,6 @@
 import { stripNoise } from "../../starter/skill/cli/src/runtime/graphql";
 import { mergeBodies, type BodyShape } from "./body-shape";
-import { besideHtml, draftHtml, fromSource } from "./draft-html";
+import { besideHtml, draftedListItem, draftHtml, fromSource } from "./draft-html";
 import { sizeOf } from "./html-outline";
 import type { Effect, OperationShape } from "./operation-shape";
 import { mergeShapes, type Shape } from "./shape";
@@ -23,6 +23,9 @@ function singular(noun: string): string {
   return noun.endsWith("s") ? noun.slice(0, -1) : noun;
 }
 
+/** A call (XHR or fetch) named apart from a page load of the same method and path (#271). */
+export const CALL_SUFFIX = " (xhr)";
+
 /**
  * The file name (without .ts) for an Operation. GraphQL names pass through. A REST
  * `METHOD /path` becomes a camelCase verb + noun from its last resource segment:
@@ -32,18 +35,22 @@ function singular(noun: string): string {
  * With `effect` read (draftedEffect: a POST --allow-read let through), a read's verb: `POST /api/search` → `getSearch`.
  * A segment in capitals is skipped when another comes before it (`GET /api/search/SEARCH_KEY` → `getSearch`), and a
  * word in capitals is lower-cased (`GET /api/ITEMS` → `listItems`).
+ * A call named apart from a page load (CALL_SUFFIX): `GET /webshop (xhr)` → `getWebshopFragment`.
  */
 export function operationFileName(name: string, effect?: Effect): string {
   if (IDENT.test(name)) return name;
+  if (name.endsWith(CALL_SUFFIX)) return `${operationFileName(name.slice(0, -CALL_SUFFIX.length), effect)}Fragment`;
   const rest = REST_NAME.exec(name);
   if (rest) {
     const method = rest[1]!;
     const segments = rest[2]!.split("/").filter(Boolean);
     const byId = segments.at(-1)?.startsWith(":") ?? false;
-    const nouns = segments.filter((s) => !s.startsWith(":") && !NOISE_SEGMENT.test(s));
+    const nouns = segments.filter((s) => !s.startsWith(":") && !NOISE_SEGMENT.test(s) && /[A-Za-z0-9]/.test(s));
     // A segment in capitals may be one value of a set (#289): name the file after the resource before it.
     const named = nouns.filter((s) => !CAPITALS.test(s));
-    const noun = ((named.length ? named : nouns).at(-1) ?? "root")
+    // Only variable segments: the last :name+ names what the path holds (`GET /:path+/` → `getPath`).
+    const plus = [...segments].reverse().find((s) => /^:[A-Za-z_$][\w$]*\+$/.test(s))?.slice(1, -1);
+    const noun = ((named.length ? named : nouns).at(-1) ?? plus ?? "root")
       .split(/[^A-Za-z0-9]+/).filter(Boolean)
       .map((w) => (CAPITALS.test(w) ? w.toLowerCase() : w))
       .map((w, i) => (i === 0 ? w : capitalise(w))).join("");
@@ -77,6 +84,51 @@ function successBody(op: OperationShape): BodyShape | undefined {
     body = body ? mergeBodies(body, r.body) : r.body;
   }
   return body;
+}
+
+/**
+ * The sorted keys of an object, or of an array's object items; none for a scalar. Undefined when nothing tells them:
+ * `null`, or a list seen only empty (a tree's leaf).
+ */
+function keysOf(shape: Shape): string | undefined {
+  const members = (s: Shape): Shape[] => (s.type === "union" ? s.anyOf : [s]);
+  const told = members(shape)
+    .filter((s) => s.type !== "null")
+    .flatMap((s) => (s.type !== "array" ? [s] : s.items ? members(s.items) : []));
+  if (!told.length) return undefined;
+  return JSON.stringify([...new Set(told.flatMap((s) => (s.type === "object" ? Object.keys(s.fields) : [])))].sort());
+}
+
+export type AnswerSignature = { kind: string; below: Record<string, string | undefined> };
+
+/**
+ * What a 2xx answer looks like, for telling one call at several depths from another page (#312): a JSON object's keys
+ * and those one level down, a JSON array's item keys, or the drafted HTML list item. Undefined, so never folded,
+ * without a 2xx JSON or HTML body, for any top-level JSON other than an object with keys or an array of objects (a
+ * scalar, an empty object, a record keyed by ids, a union), for an array whose items tell no keys (seen only empty, or scalars), or for HTML
+ * without a repeated list outside the site's chrome and overlays.
+ */
+export function answerSignature(op: OperationShape): AnswerSignature | undefined {
+  const body = successBody(op);
+  if (body?.kind === "html") {
+    const item = draftedListItem(body.outline ?? []);
+    return item ? { kind: `html:${item}`, below: {} } : undefined;
+  }
+  if (body?.kind !== "json") return undefined;
+  const { shape } = body;
+  if (shape.type === "array") {
+    const items = keysOf(shape);
+    return items === undefined || items === "[]" ? undefined : { kind: "json:array", below: { items } };
+  }
+  if (shape.type !== "object") return undefined;
+  const keys = Object.keys(shape.fields).sort();
+  if (!keys.length) return undefined;
+  return { kind: `json:object:${JSON.stringify(keys)}`, below: Object.fromEntries(keys.map((k) => [k, keysOf(shape.fields[k]!)])) };
+}
+
+/** Whether two answers can be one call's: the same kind, and the same keys wherever both tell them. */
+export function answersAlike(a: AnswerSignature, b: AnswerSignature): boolean {
+  return a.kind === b.kind && Object.entries(a.below).every(([k, keys]) => keys === undefined || b.below[k] === undefined || keys === b.below[k]);
 }
 
 /** HTML strings inside the successful JSON answers, by path. */
@@ -232,6 +284,7 @@ function graphqlLines(op: OperationShape, name: string): string[] {
 function restLines(op: OperationShape): string[] {
   const lines: string[] = [];
   const { path, params } = namePathParams(op.path);
+  const plus = new Set(path.split("/").filter((s) => /^:[A-Za-z_$][\w$]*\+$/.test(s)).map((s) => s.slice(1, -1)));
   const queryKeys = objectFields(op.request.query);
   const body = op.request.body;
   const bodyShape = body && (body.kind === "json" || body.kind === "form") ? body.shape : undefined;
@@ -263,7 +316,11 @@ function restLines(op: OperationShape): string[] {
   }
   lines.push(`  rest: { ${rest.join(", ")} },`);
   const varLines = [
-    ...urlKeys.filter((k) => !fieldKeys.includes(k)).map((k) => `    ${propertyKey(k)}: z.string()${queryOptional.has(k) && !params.includes(k) ? ".optional()" : ""},`),
+    ...urlKeys.filter((k) => !fieldKeys.includes(k)).map((k) =>
+      plus.has(k)
+        ? `    ${propertyKey(k)}: z.string() /* one or more path segments joined by "/" (:${k}+ in rest.path) */,`
+        : `    ${propertyKey(k)}: z.string()${queryOptional.has(k) && !params.includes(k) ? ".optional()" : ""},`,
+    ),
     ...fieldKeys.map((k) => `    ${propertyKey(k)}: ${indent(zodSource(bodyFields!.fields[k], 0), 2)}${optional.has(k) ? ".optional()" : ""},`),
     ...(bodyShape && !bodyFields && bodyShape.type !== "record" ? [`    body: ${indent(zodSource(bodyShape, 0), 2)},`] : []),
   ];
@@ -358,7 +415,7 @@ export function draftedEffect(op: OperationShape): Effect {
  */
 export function draftOperation(
   op: OperationShape,
-  opts: { name?: string; from?: string } = {},
+  opts: { name?: string; from?: string; notes?: string[] } = {},
 ): { name: string; source: string } {
   const name = opts.name ?? contractName(op);
   const what = op.kind === "graphql" ? `GraphQL ${op.graphql?.operationType ?? "query"}` : `${op.method} ${op.path}`;
@@ -380,7 +437,7 @@ export function draftOperation(
     lines.push("  // graphql below starts with `mutation`, not `query`.");
   }
   lines.push(`  effect: ${JSON.stringify(draftedEffect(op))},`);
-  lines.push(...(op.kind === "graphql" ? graphqlLines(op, name) : restLines(op)), ...responseLines(op), ...noteLines(op));
+  lines.push(...(op.kind === "graphql" ? graphqlLines(op, name) : restLines(op)), ...responseLines(op), ...noteLines(op), ...(opts.notes ?? []));
   lines.push("});");
   return { name, source: `${lines.join("\n")}\n` };
 }

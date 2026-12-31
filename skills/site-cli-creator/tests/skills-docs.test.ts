@@ -101,7 +101,7 @@ describe("skills", () => {
 
   test("tool commands in the generator SKILL.md match the architecture", () => {
     const md = read(skills.generator);
-    for (const t of ["new.ts --dir", "add-skill.ts --dir", "capture.ts --skill-dir", "draft-contract.ts", "regen.ts --skill-dir", "upgrade.ts --dir"]) expect(md).toContain(t);
+    for (const t of ["new.ts --dir", "add-skill.ts --dir", "capture.ts --skill-dir", "draft-contract.ts", "regen.ts --skill-dir", "upgrade.ts --dir", "rename-segment.ts --skill-dir"]) expect(md).toContain(t);
   });
 
   test.each(["login", "none"] as const)("starter skill SKILL.md follows SPEC §8 (auth %s)", (auth) => {
@@ -465,6 +465,12 @@ describe("SPEC behaviours in the skills", () => {
     const md = read(join(GEN, "starter/skill/SKILL.md"));
     expect(md).toContain("except what the lines at the end of this list name");
     expect(md).not.toContain("does on the site");
+  });
+
+  test("add-task.md closes a forbidden Task's issue naming the entry's why, never saying the user does it on the site (#311)", () => {
+    const para = read(join(GEN, "reference/add-task.md")).split("\n").find((l) => l.includes("`never` list forbids")) ?? "";
+    expect(para).toContain("names the entry's `why`");
+    expect(para).not.toContain("on the site");
   });
 
   test("upgrade's site.ts step says siteTemplateDiff holds both auths' blocks, so a skill takes only its own (#240)", () => {

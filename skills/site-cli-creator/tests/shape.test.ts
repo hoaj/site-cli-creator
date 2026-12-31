@@ -1,13 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import { bodyShape } from "../tools/lib/body-shape";
-import { allowReadLost, captureHints, persistedHint, scriptFailure } from "../tools/lib/capture-hints";
+import { allowReadLost, captureHints, persistedHint, scriptFailure, unanswered } from "../tools/lib/capture-hints";
 import { describeQuery, graphqlFromBody, graphqlFromSearch, isGraphqlPath, NUMBERS_REDACTED, redactQuery } from "../tools/lib/graphql";
-import { shapeFileNames, type OperationShape } from "../tools/lib/operation-shape";
+import { shapeFileNames, type CaptureEntry, type OperationShape } from "../tools/lib/operation-shape";
 import { bearerClaims, blockedBy, CaptureRecorder, setCookieNames, type RequestInfo } from "../tools/lib/recorder";
 import { LinkedSlugs, slugHint } from "../tools/lib/linked-slugs";
 import { isSignInStep } from "../tools/lib/sign-in-steps";
 import { htmlInJson, htmlOutline, mergeOutlines, outlineHasData, type HtmlNode } from "../tools/lib/html-outline";
 import { accountPage } from "../fixtures/site/pages";
+import { draftedEffect } from "../tools/lib/draft";
 import { isIdLike, isValueLikeKey, mergeShapes, redactPath, shapeOf } from "../tools/lib/shape";
 import { schemaDiff } from "../starter/skill/cli/src/runtime/webmcp";
 
@@ -138,8 +139,14 @@ describe("redactPath", () => {
     ["/as/QxAbKfPzRt/resume/as/authorization.ping", "/as/:id/resume/as/:id"],
     ["/flow/k3q9zx7mw2/next", "/flow/:id/next"],
     ["/", "/"],
+    ["/1/indexes/*/queries", "/:id/indexes/*/queries"],
   ])("%s → %s", (input, expected) => {
     expect(redactPath(input)).toBe(expected);
+  });
+
+  test("a segment of punctuation only is no value, free text still is (#270)", () => {
+    for (const seg of ["*", "-", "~", "+", "...", "*.*", "!", "@"]) expect({ seg, idLike: isIdLike(seg) }).toEqual({ seg, idLike: false });
+    for (const seg of [" ", "a b", "x+y", "ø"]) expect({ seg, idLike: isIdLike(seg) }).toEqual({ seg, idLike: true });
   });
 
   test("names stay names", () => {
@@ -289,6 +296,98 @@ describe("CaptureRecorder", () => {
     const r = new CaptureRecorder({ origin });
     expect(r.plan(req({ url: `${origin}/app.js`, resourceType: "script" }))).toBeNull();
     expect(r.plan(req({ url: `${origin}/api/me` }))).not.toBeNull();
+  });
+
+  test("#307: map tiles, glyph ranges, sprites, fonts and image files are assets, left out by path or by a tile's, glyph's or font's content type and counted by family; an API's image, a protobuf API, a write and an unanswered call stay", () => {
+    const r = new CaptureRecorder({ origin });
+    for (const url of [
+      `${origin}/tiles/data/streets/14/8712/5104.pbf`,
+      `${origin}/tiles/data/streets/14/8712/5105.mvt`,
+      `${origin}${encodeURI("/tiles/fonts/Open Sans Regular/0-255.pbf")}`,
+      `${origin}/tiles/styles/basic/sprite.png`,
+      `${origin}/tiles/styles/basic/sprite@2x.json`,
+      `${origin}/static/fonts/brand.woff2`,
+      `${origin}/img/marker.svg`,
+    ])
+      expect(r.plan(req({ url })), url).toBeNull();
+    expect(r.plan(req({ url: `${origin}/upload/photo.png`, method: "POST", postData: Buffer.from("x") }))).not.toBeNull();
+    const answer = (path: string, type: string, body: Buffer) =>
+      r.record(r.plan(req({ url: `${origin}${path}` }))!, { response: { status: 200, headers: { "content-type": type }, body } });
+    const bytes = Buffer.from([1, 2, 3]);
+    answer("/maps/vt/14/8712/5104", "application/vnd.mapbox-vector-tile", bytes);
+    answer("/maps/pb/14/8712/5104", "application/x-protobuf", bytes);
+    answer("/maps/fonts/Noto/0-255", "application/x-protobuf", bytes);
+    answer("/api/glyphs/0-255", "application/x-font-ttf", bytes);
+    answer("/api/qr/1001", "image/png", bytes);
+    answer("/api/feed", "application/x-protobuf", bytes);
+    answer("/api/items", "application/json", json({ items: [] }));
+    r.record(r.plan(req({ url: `${origin}/api/slow` }))!, { headers: {} });
+    expect(r.operations().filter((o) => o.method === "GET").map((o) => o.operation)).toEqual(["GET /api/qr/:id", "GET /api/feed", "GET /api/items", "GET /api/slow"]);
+    expect(r.assets()).toEqual({ tiles: 4, glyphs: 2, sprites: 1, fonts: 2, images: 2 });
+  });
+
+  test("#271: a page load and an XHR or fetch to the same method and path are two Operations, also once a value in the path is redacted, each with its own shape file", () => {
+    const r = new CaptureRecorder({ origin });
+    const answer = (path: string, extra: Partial<RequestInfo>, type: string, body: Buffer) =>
+      r.record(r.plan(req({ url: `${origin}${path}`, ...extra }))!, { response: { status: 200, headers: { "content-type": type }, body } });
+    const page = Buffer.from("<!doctype html><html><body><ul><li>a</li><li>b</li></ul></body></html>");
+    const fragment = Buffer.from("<li>c</li><li>d</li>");
+    answer("/api/brands?q=Fjordkaffe", {}, "application/json", json({ items: [] }));
+    answer("/brand/Fjordkaffe", { resourceType: "document" }, "text/html", page);
+    answer("/brand/Fjordkaffe?page=2", { resourceType: "xhr", headers: { "x-requested-with": "XMLHttpRequest" } }, "text/html", fragment);
+    answer("/brand/Fjordkaffe?page=3", {}, "text/html", fragment);
+    answer("/webshop?query=x", { resourceType: "document" }, "text/html", page);
+    answer("/webshop?query=x&page=2", { resourceType: "xhr" }, "text/html", fragment);
+    const ops = r.operations();
+    expect(ops.map((o) => [o.operation, o.resourceType, o.navigation ?? false, o.seen])).toEqual([
+      ["GET /api/brands", "fetch", false, 1],
+      ["GET /brand/:id", "document", true, 1],
+      ["GET /brand/:id", "xhr", false, 2],
+      ["GET /webshop", "document", true, 1],
+      ["GET /webshop", "xhr", false, 1],
+    ]);
+    const fields = (i: number) => Object.keys((ops[i]!.request.query as { fields?: object } | undefined)?.fields ?? {});
+    expect(fields(1)).not.toContain("page");
+    expect(fields(2)).toContain("page");
+    expect(shapeFileNames(ops, "www.shop.example")).toEqual([
+      "GET-api-brands.shape.json",
+      "GET-brand-id.shape.json",
+      "GET-brand-id-xhr.shape.json",
+      "GET-webshop.shape.json",
+      "GET-webshop-xhr.shape.json",
+    ]);
+  });
+
+  test("#271 review: a call keeps its -xhr file across Captures of its Task, gets it when another Capture of the skill holds its page load, and an ordinary shape is never renamed", () => {
+    const r = new CaptureRecorder({ origin });
+    for (const [resourceType, html] of [
+      ["document", "<!doctype html><html><body><ul><li>a</li><li>b</li></ul></body></html>"],
+      ["xhr", "<li>c</li><li>d</li>"],
+    ] as const)
+      r.record(r.plan(req({ url: `${origin}/webshop`, resourceType }))!, { response: { status: 200, headers: { "content-type": "text/html" }, body: Buffer.from(html) } });
+    const call = r.operations().find((o) => o.resourceType === "xhr")!;
+    const entry = (file: string, navigation: boolean): CaptureEntry => ({
+      operation: "GET /webshop",
+      kind: "rest",
+      effect: "read",
+      method: "GET",
+      host: "www.shop.example",
+      path: "/webshop",
+      file,
+      seen: 1,
+      aborted: 0,
+      ...(navigation ? { navigation: true } : {}),
+    });
+    const name = (skill?: Parameters<typeof shapeFileNames>[2]) => shapeFileNames([call], "www.shop.example", skill);
+    expect(name({ earlier: [entry("GET-webshop.shape.json", true), entry("GET-webshop-xhr.shape.json", false)] })).toEqual(["GET-webshop-xhr.shape.json"]);
+    expect(name({ others: [entry("GET-webshop.shape.json", true)] })).toEqual(["GET-webshop-xhr.shape.json"]);
+    expect(name({ earlier: [entry("GET-webshop.shape.json", false)], others: [entry("GET-webshop.shape.json", true)] })).toEqual(["GET-webshop.shape.json"]);
+    expect(name()).toEqual(["GET-webshop.shape.json"]);
+    expect(name({ others: [{ ...entry("GET-other.shape.json", true), path: "/other" }] })).toEqual(["GET-webshop.shape.json"]);
+    // A write page load (a form POST) has no `navigation`, and stands before the call in the index.
+    const post = (file: string): CaptureEntry => ({ ...entry(file, false), operation: "POST /webshop", method: "POST", effect: "write" });
+    const earlier = [post("POST-webshop.shape.json"), post("POST-webshop-xhr.shape.json")];
+    expect(shapeFileNames([{ ...call, method: "POST" }], "www.shop.example", { earlier })).toEqual(["POST-webshop-xhr.shape.json"]);
   });
 
   test("read Task aborts writes; --write lets exactly the first through; login hosts are never blocked", () => {
@@ -508,6 +607,14 @@ describe("Capture safety", () => {
       const ops = r.operations();
       expect(ops.map((s) => s.operation)).toEqual(["GET /1/indexes/events/settings", "POST /1/indexes/events/query"]);
       expect(ops.map((s) => (s.kind === "rest" ? s.path : ""))).toEqual(["/1/indexes/events/settings", "/1/indexes/events/query"]);
+    });
+
+    test("Algolia's index wildcard * stays a literal and names its shape file (#270)", () => {
+      const r = new CaptureRecorder({ origin: api });
+      r.record(r.plan(req({ url: `${api}/1/indexes/*/queries` }))!, answered);
+      const ops = r.operations();
+      expect(ops.map((s) => s.operation)).toEqual(["GET /1/indexes/*/queries"]);
+      expect(shapeFileNames(ops, new URL(api).hostname)).toEqual(["GET-1-indexes-queries.shape.json"]);
     });
 
     test("but not when the calls to a host differ in it, a call lacks it, nothing follows it, it is 0 or it is longer", () => {
@@ -1444,10 +1551,29 @@ describe("a failed --script's error and calls without an answer (#269, #291)", (
     const facts = { write: false, loginHosts: [], signInHosts: [], suspects: [], blockedElsewhere: [], blockedRequests: [], blockedRedirects: [], sockets: [], explore: false };
     const lost = () => captureHints({ ...facts, operations: r.operations() }).filter((h) => h.includes("recorded without"));
     expect(lost()).toHaveLength(1);
-    expect(lost()[0]).toContain("GET /api/search was recorded without its answer (still loading, or cancelled, when the Capture ended): its shape file has no responses");
+    expect(lost()[0]).toContain("GET /api/search was recorded without its answer (still loading when the Capture ended, or cancelled when its tab loaded another page): its shape file has no responses");
     for (const answered of ["/api/profile", "/api/collect", "/api/live"]) expect(lost()[0]).not.toContain(answered);
     r.record(r.plan(req({ url: `${origin}/api/next` }))!, { headers: {} });
     expect(lost()[0]).toContain("GET /api/search, GET /api/next were recorded without their answers");
+  });
+
+  test("#317: a call the page cancelled, a stream still open and a long poll are counted on the shape and get no capture-again hint; a call with one unexplained miss still does", () => {
+    const r = new CaptureRecorder({ origin: "https://www.shop.example" });
+    const miss = (path: string, noAnswer?: "cancelled" | "stream" | "longPoll") =>
+      r.record(r.plan(req({ url: `https://www.shop.example${path}` }))!, { headers: {}, ...(noAnswer ? { noAnswer } : {}) });
+    miss("/api/typeahead", "cancelled");
+    miss("/api/stream", "stream");
+    miss("/api/poll", "longPoll");
+    miss("/api/poll", "longPoll");
+    miss("/api/search", "cancelled");
+    miss("/api/search");
+    const byName = Object.fromEntries(r.operations().map((o) => [o.operation, o]));
+    expect(byName["GET /api/typeahead"]).toMatchObject({ seen: 1, aborted: 0, cancelled: 1 });
+    expect(byName["GET /api/stream"]).toMatchObject({ seen: 1, streams: 1 });
+    expect(byName["GET /api/poll"]).toMatchObject({ seen: 2, longPolls: 2 });
+    expect(byName["GET /api/search"]).toMatchObject({ seen: 2, cancelled: 1 });
+    expect(byName["GET /api/search"]).not.toHaveProperty("streams");
+    expect(unanswered(r.operations())).toEqual(["GET /api/search"]);
   });
 });
 
@@ -1820,5 +1946,53 @@ describe("persisted queries and client headers, cold read 1 (#249, #250)", () =>
     // An older index.json records no flags: the shape's path is named only where it would match. Here it cannot, so the
     // read does not keep the earlier Capture (a flag that never matches would keep it on every run).
     expect(allowReadLost(now.ops, earlier.ops, matches)).toEqual({ lost: [], flags: [] });
+  });
+});
+
+describe("--allow-read through merges (#315)", () => {
+  const origin = "https://www.example.com";
+  const ok = (body: unknown) => ({ response: { status: 200, headers: { "content-type": "application/json" }, body: json(body) } });
+  const post = (path: string, body: unknown) => req({ url: `${origin}${path}`, method: "POST", headers: { "content-type": "application/json" }, postData: json(body) });
+
+  test("#315: a persisted query let through as a hash only, then retried with its text, keeps allowedRead and is a read in the shape and the draft", () => {
+    const r = new CaptureRecorder({ origin, allowRead: ["getPlan"] });
+    const sent = { operationName: "getPlan", variables: {}, extensions: { persistedQuery: { version: 1, sha256Hash: "ab" } } };
+    const hashOnly = r.plan(post("/graphql", sent))!;
+    expect(hashOnly.effect).toBe("write");
+    expect(r.shouldAbort(hashOnly)).toBe(false);
+    r.record(hashOnly, ok({ errors: [{ message: "PersistedQueryNotFound" }] }));
+    r.record(r.plan(post("/graphql", { ...sent, query: "query getPlan { plan { name } }" }))!, ok({ data: { plan: { name: "x" } } }));
+    const [op] = r.operations();
+    expect(op).toMatchObject({ operation: "getPlan", effect: "read", allowedRead: true });
+    expect(draftedEffect(op!)).toBe("read");
+    expect(op!.graphql?.query).toBeDefined();
+  });
+
+  test("#315: a POST --allow-read let through is recorded with the effect its draft declares; DELETE, PUT, PATCH and a mutation stay writes; the call is still let through", () => {
+    const r = new CaptureRecorder({ origin, allowRead: ["/api/search", "/api/notes", "cancelPlan"] });
+    const search = r.plan(post("/api/search", { q: "x" }))!;
+    expect(search.effect).toBe("write");
+    expect(r.shouldAbort(search)).toBe(false);
+    expect(search.calls[0]!.shape).toMatchObject({ effect: "read", allowedRead: true });
+    const remove = r.plan(req({ url: `${origin}/api/notes/1001`, method: "DELETE" }))!;
+    expect(remove.calls[0]!.shape).toMatchObject({ effect: "write", allowedRead: true });
+    const cancel = r.plan(post("/graphql", { operationName: "cancelPlan", query: "mutation cancelPlan { cancelPlan { ok } }" }))!;
+    expect(cancel.calls[0]!.shape).toMatchObject({ effect: "write", allowedRead: true });
+  });
+
+  test("#315: an --allow-read POST merged with a call the flag did not match stays a write; a run that had that flag loses nothing (allowReadLost)", () => {
+    const r = new CaptureRecorder({ origin, allowRead: ["/api/search/1001"] });
+    for (const id of [1001, 2002]) {
+      const plan = r.plan(post(`/api/search/${id}`, { page: 1 }))!;
+      r.record(plan, r.shouldAbort(plan) ? { aborted: true } : ok({ hits: [] }));
+    }
+    const ops = r.operations();
+    expect(ops).toHaveLength(1);
+    expect(ops[0]).toMatchObject({ operation: "POST /api/search/:id", effect: "write", aborted: 1 });
+    expect(ops[0]!.allowedRead).toBeUndefined();
+    const earlier = [{ operation: "POST /api/search/:id", kind: "rest" as const, path: "/api/search/:id", allowedRead: true as const, responses: [{ status: 200 }] }];
+    const matches = (op: OperationShape, flag: string) => r.allowReadMatches(op, flag);
+    expect(allowReadLost(ops, earlier, matches, { allowRead: ["/api/search/1001"] }, ["/api/search/1001"])).toEqual({ lost: [], flags: [] });
+    expect(allowReadLost(ops, earlier, matches, { allowRead: ["/api/search/1001"] }).lost).toEqual(["POST /api/search/:id"]);
   });
 });

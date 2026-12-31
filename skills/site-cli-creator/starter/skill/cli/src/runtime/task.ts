@@ -124,7 +124,7 @@ export async function runTask(client: Client, command: Command, args: unknown, a
     if (site.auth === "login") await client.ensureSession();
     const chosen = await client.resolveAccount(account);
     deps.note(`${command.name}: ${command.uses.length ? `uses ${command.uses.map((o) => o.name).join(", ")}` : "no Operations"}`);
-    // A refusal the command caught (a fallback) still ends it: the user does that step on the site. So does a write not
+    // A refusal the command caught (a fallback) still ends it: the CLI never does that step. So does a write not
     // sent again (#194): the user checks on the site first. It ends with what refuseResend threw (its session failure, or
     // a bug renewing the sign-in there), marked writeNotResent below.
     let usedEach = false;
@@ -186,7 +186,7 @@ export function failed(e: unknown, site: Site, commandName: string, surface: Sur
     fingerprint: bugKey(site, commandName, e),
     stack: redactStack(e),
     ...marks,
-    // A Task that tried it: the user does it on the site. check's own refusal is a plain bug in the plugin.
+    // A Task that tried it: the CLI never does it, for the rule's why (neverNext). check's own refusal is a plain bug in the plugin.
     ...(e instanceof NeverSent && commandName !== "check" && { next: neverNext(e.rule, site, surface) }),
   });
   return { output: errorEnvelope(bug, site, surface), code: EXIT.bug };

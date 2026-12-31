@@ -4,7 +4,8 @@
 // SKILL.md command table from the CLI's own `help` (SPEC §3 step 5) and its
 // site.never list under "When NOT to use". Only commands/ files that
 // default-export a command are registered. A Contract whose request site.never
-// forbids is refused before anything is written (SPEC §6). Each of the three files
+// forbids is refused before anything is written (SPEC §6). Two operations/ files with
+// one name are refused before anything is written too (#271). Each of the three files
 // is written only when its content changes (`changed` in the JSON), nothing at the
 // plugin level; warnings and hints are in the JSON only.
 
@@ -122,12 +123,15 @@ await runTool(async () => {
   const operations: { name: string; effect: string }[] = [];
   const forbidden: string[] = [];
   const notFoundBad: string[] = [];
+  /** The files that export each name. */
+  const byName = new Map<string, string[]>();
   /** A WebMCP Operation's tool is called from Chrome (#247). */
   let webmcp = false;
   for (const file of operationFiles) {
     const op = await defaultExport(join(paths.operations, file));
     if (op.effect !== "read" && op.effect !== "write") fail(`operations/${file}: effect must be "read" or "write"`);
     operations.push({ name: String(op.name), effect: op.effect });
+    byName.set(String(op.name), [...(byName.get(String(op.name)) ?? []), file]);
     if (op.webmcp) webmcp = true;
     for (const problem of neverProblems(site as unknown as Site, [op as unknown as Operation])) forbidden.push(`operations/${file}: ${problem}`);
     const notFound = notFoundProblem(op as unknown as Operation, site as unknown as Site);
@@ -139,6 +143,12 @@ await runTool(async () => {
     if (html?.fields && typeof html.fields === "object") {
       for (const path of listsWithoutContainer(html.fields as Parameters<typeof listsWithoutContainer>[0])) warnings.push(noContainerWarning(String(op.name), path));
     }
+  }
+  const shared = [...byName].filter(([, files]) => files.length > 1);
+  if (shared.length) {
+    fail(
+      `${shared.map(([name, files]) => `${files.map((f) => `operations/${f}`).join(" and ")} export the same name "${name}"`).join("; ")}: each Operation needs a name of its own, which the Fingerprint, check --op and needs.from key on. When one is a page load and the other a call (XHR or fetch) to the same method and path, name the call "<METHOD /path> (xhr)" (reference/add-task.md, 5. Generate). Nothing was written.`,
+    );
   }
   if (forbidden.length) {
     fail(
