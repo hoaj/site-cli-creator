@@ -53,6 +53,8 @@ Decided in [Who picks a plugin's task commands?](https://github.com/hoaj/site-cl
      effect:  read
    ```
    Command names are `<noun> <verb>` in English. The confirmed `output` is kept in code: the command exports an `output` Zod schema written from the card (a nullable value `.nullable()`, a value the card says cannot be empty `.min(1)` or `.positive()`), which the runtime checks (§8).
+
+   On a public site, the card flags each output field shaped like a private person's address, phone number, email or name, since another record may hold one the Capture did not show, and the user decides per field to keep it, coarsen it (a postcode and town instead of a street) or drop it ([private data in a public listing's fields](https://github.com/hoaj/site-cli-creator/issues/279)).
 5. **Generate.** The agent writes one Contract per Operation (§6) and the command file. The generator regenerates `registry.ts` and the SKILL.md command table (from `help`), then runs `check`. Only the generator writes the command table, in add-task and fix. The release build never rewrites committed files.
 
 ## 4. Generated plugin layout

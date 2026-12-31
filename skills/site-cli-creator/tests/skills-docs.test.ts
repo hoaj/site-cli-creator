@@ -389,6 +389,15 @@ describe("SPEC behaviours in the skills", () => {
     expect(commands).toContain("ignore one filter when another");
   });
 
+  test("contracts.md and the card step flag an output field that may hold another person's data, for a keep, coarsen or drop choice (#279)", () => {
+    const cutting = read(join(GEN, "reference/contracts.md")).split("### Cutting `response` down")[1]!.split("### Persisted queries")[0]!;
+    for (const s of ["Other people's data is personal data too", "not what the Capture showed", "[add-task.md](add-task.md#4-card)"]) expect(cutting).toContain(s);
+    const card = read(join(GEN, "reference/add-task.md")).split("## 4. Card")[1]!.split("## 5. Generate")[0]!;
+    for (const s of ["`personal:`", "keep it, coarsen it", "or drop it"]) expect(card).toContain(s);
+    expect(read(join(GEN, "SKILL.md")).split("## Rules")[1]!.split("## Tools")[0]).toContain("reference/contracts.md#cutting-response-down");
+    expect(read(join(REPO, "SPEC.md")).split("## 3. The Task loop")[1]!.split("## 4.")[0]).toContain("issues/279");
+  });
+
   test("contracts.md and call.ts say when a write that got a sign-in page is told to run again (#152)", () => {
     const hosts = read(join(GEN, "reference/contracts.md")).split("\n").find((l) => l.startsWith("- `startUrl`:")) ?? "";
     for (const s of ["(in remote mode, the Owner's new Session)", "no `refresh`, or the renewal does not succeed", "the headless refresh from the profile, never a Chrome window", "already signed in, or neither succeeds", "`next` names `login`"]) expect(hosts).toContain(s);
