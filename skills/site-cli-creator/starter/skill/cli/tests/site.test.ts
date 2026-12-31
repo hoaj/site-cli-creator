@@ -1,10 +1,36 @@
 // site.ts helpers: config problems, the test-only origin override, login hosts, JWT claims.
 import { describe, expect, test } from "bun:test";
+import { z } from "zod";
+import { defineOperation } from "../src/runtime/operation";
 import { chromeMissing, loginTimeoutMs, siteCookie } from "../src/runtime/login";
 import { decodeJwt, effectiveOrigin, isLoginHost, isRedirectHost, rebase, refreshGrant, siteProblems, tokenMatches } from "../src/runtime/site";
 import { loginSite, makeSite } from "./helpers";
 
 describe("siteProblems", () => {
+  test("siteProblems refuses a rest.host off the site's domain, and a malformed one (#263)", () => {
+    const op = (rest: Record<string, unknown>) => defineOperation({ name: "GET /api/items", effect: "read", rest: { method: "GET", path: "/api/items", ...rest } as any, variables: z.object({}), response: z.unknown() });
+    const problems = (rest: Record<string, unknown>) => siteProblems(makeSite(), [op(rest)]);
+    expect(problems({ host: "api.shop.example.test", sends: { authorization: true, cookie: true, siteHeaders: ["x-requested-with"] } })).toEqual([]);
+    const www = makeSite({ origin: "https://www.shop.example.test" });
+    expect(siteProblems(www, [op({ host: "api.shop.example.test" })])).toEqual([]);
+    expect(siteProblems(www, [op({ host: "shop.example.test" })])).toEqual([]);
+    expect(problems({ host: "api.other.test" })).toEqual([
+      "GET /api/items: rest.host api.other.test is not on the site's domain shop.example.test: an API on another domain is a CLI skill of its own (site-cli-creator's reference/contracts.md, API on another host)",
+    ]);
+    expect(problems({ host: "shop.example.test" })).toEqual(["GET /api/items: rest.host shop.example.test is the origin's own host: leave rest.host out"]);
+    for (const host of ["https://api.shop.example.test", "api.shop.example.test:8443", "api.shop.example.test/x", "", 42]) {
+      expect(problems({ host }), String(host)).toEqual(["GET /api/items: rest.host must be a host name such as api.example.com, without a scheme, port or path"]);
+    }
+    expect(problems({ sends: { authorization: true } })).toEqual(["GET /api/items: rest.sends is only for an Operation with rest.host: on the origin the Session's headers and site.headers always go"]);
+    for (const sends of [{ authorization: "yes" }, { cookie: "yes" }, { siteHeaders: true }, { siteHeaders: [""] }, { other: true }]) {
+      expect(problems({ host: "api.shop.example.test", sends })).toEqual(["GET /api/items: rest.sends must be { authorization?: true, cookie?: true, siteHeaders?: string[] }"]);
+    }
+    expect(problems({ host: "api.shop.example.test", sends: { siteHeaders: ["x-requested-with", "Sec-Fetch-Site"] } })).toEqual([
+      "GET /api/items: rest.sends.siteHeaders names Sec-Fetch-Site: origin, referer and sec-fetch-* say which page sent a request, so the origin's values never go to rest.host",
+    ]);
+    expect(siteProblems(makeSite())).toEqual([]);
+  });
+
   test("a filled-in site has none", () => {
     expect(siteProblems(makeSite())).toEqual([]);
     expect(siteProblems(loginSite())).toEqual([]);

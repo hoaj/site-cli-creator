@@ -7,12 +7,16 @@
 // (captures/explore/) never is: once fix re-captures a Task, its shapes are old.
 // A REST call seen at several depths (a literal prefix, then only `:id` segments)
 // whose 2xx answers match is folded into one `:path+` draft (#312).
+// A REST shape on another host of the site's domain drafts rest.host and rest.sends, read
+// against the skill's cli/src/site.ts (its origin and its headers); a REST shape in a skill
+// fails when that site.ts does not import (#263).
 // With --out, writes it there (never over an existing file) instead of printing the source.
 
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { parseFlags } from "./lib/args";
-import { answerSignature, answersAlike, CALL_SUFFIX, contractName, draftedEffect, draftOperation, operationFileName } from "./lib/draft";
+import { answerSignature, answersAlike, CALL_SUFFIX, contractName, draftedEffect, draftOperation, operationFileName, type DraftSite } from "./lib/draft";
 import { EXPLORE, failedCapture, isCallFile, mergeOperation, pageLoad, type OperationShape } from "./lib/operation-shape";
 import { fail, runTool } from "./lib/output";
 import { parseJson } from "./lib/shape";
@@ -62,6 +66,29 @@ function sameOperationElsewhere(path: string, shape: OperationShape): { files: s
     }
   }
   return { files, shapes };
+}
+
+/** The origin and site.headers of the skill a shape in <skill>/captures/<task>/ belongs to; undefined without them. */
+async function skillSite(path: string): Promise<DraftSite | undefined> {
+  const captures = dirname(dirname(path));
+  if (basename(captures) !== "captures") return undefined;
+  const file = join(dirname(captures), "cli", "src", "site.ts");
+  if (!existsSync(file)) return undefined;
+  let site: { origin?: unknown; headers?: object } | undefined;
+  let notImported: string | undefined;
+  try {
+    site = ((await import(pathToFileURL(file).href)) as { default?: typeof site }).default;
+  } catch (error) {
+    notImported = (error as Error).message;
+  }
+  if (notImported !== undefined) {
+    fail(`could not import ${file}: ${notImported} (run bun install in the skill's cli/ first?). draft-contract reads the skill's origin there to tell whether this Operation is on another host of the site's domain (rest.host)`);
+  }
+  const origin = site?.origin;
+  if (typeof origin !== "string" || !/^https?:\/\//.test(origin) || !URL.canParse(origin)) {
+    fail(`${file}: origin must be an http(s) URL: draft-contract reads it to tell whether this Operation is on another host of the site's domain (rest.host)`);
+  }
+  return { origin, headers: Object.fromEntries(Object.entries(site?.headers ?? {}).filter((h): h is [string, string] => typeof h[1] === "string")) };
 }
 
 /** A path that is a literal prefix followed only by `:id` segments (never a Next.js data path), with their number. */
@@ -244,7 +271,7 @@ await runTool(async () => {
   }
   const others = [...elsewhere.files, ...fold.files];
   const from = capture && [capture, ...others].join(" + ");
-  const { name, source } = draftOperation(shape, { name: values.name ?? restName, from, notes: fold.notes });
+  const { name, source } = draftOperation(shape, { name: values.name ?? restName, from, notes: fold.notes, site: shape.kind === "rest" ? await skillSite(path) : undefined });
   const merged = { ...(others.length ? { mergedFrom: others } : {}), ...(fold.depths ? { depths: fold.depths } : {}) };
   if (values.out) {
     const out = resolve(values.out);

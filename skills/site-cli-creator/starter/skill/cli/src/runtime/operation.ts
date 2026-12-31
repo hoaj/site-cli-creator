@@ -64,6 +64,19 @@ export type Operation<V extends z.ZodType = z.ZodType, R extends z.ZodType = z.Z
   rest?: {
     method: Method;
     path: string;
+    /**
+     * Another host of the site's domain the request goes to over https (`api.example.com` for `www.example.com`), instead of
+     * the origin's (#263). siteProblems refuses one off the site's domain (siteDomain), the origin's own host, and anything but
+     * a host name. Its request carries the Session's other headers, as a redirect within the domain keeps them;
+     * `authorization`, the cookie and site.headers only as `sends` says. Under SITE_CLI_ORIGIN (tests) it stays on the effective origin.
+     */
+    host?: string;
+    /**
+     * With `host`: what the Capture showed the site's own page sending to that host: the Session's `authorization` and cookie,
+     * and the site.headers named in `siteHeaders` (never origin, referer or sec-fetch-*). Without `cookie` the request goes
+     * with credentials "same-origin" (no cookie). draft-contract writes it from the shape.
+     */
+    sends?: { authorization?: true; cookie?: true; siteHeaders?: string[] };
     body?(vars: z.output<V>): unknown;
     /** How `body` is encoded: "json" (the default) or "form" (application/x-www-form-urlencoded). */
     bodyType?: "json" | "form";
@@ -88,7 +101,7 @@ export type Operation<V extends z.ZodType = z.ZodType, R extends z.ZodType = z.Z
   needs?: Record<string, Need>;
   /**
    * How the site says the item asked for does not exist (#273). Reads only, REST or HTML. `status`: 4xx statuses other than
-   * 401, 403, 407 and 429. `redirectTo`: a path on the origin that a redirect hop leads to, its query aside; that page is not
+   * 401, 403, 407 and 429. `redirectTo`: a path on the origin (or rest.host) that a redirect hop leads to, its query aside; that page is not
    * loaded. `call` returns null for that answer; `check` reports it as Drift, since its ids come from `needs`.
    * `redirectTo` is never `/`, a login.paths page or a signInWall page. On a login skill a redirect there is notFound only
    * once the run has shown the Session current; before that the sign-in is renewed (else signed in again) and the request

@@ -10,6 +10,7 @@ import { blockSignal, buildRequest, Client, type Deps } from "../src/runtime/cal
 import { mcpServer, run } from "../src/main";
 import { defineCommand } from "../src/runtime/command";
 import { ContractError, DryRun, errorEnvelope, Failure, WRITE_NOT_RESENT } from "../src/runtime/envelope";
+import { NeverSent } from "../src/runtime/never";
 import { defineOperation } from "../src/runtime/operation";
 import { bootstrapStamp, loadSession, saveSession } from "../src/runtime/session";
 import { SIGN_IN_WALL } from "../src/runtime/site";
@@ -2215,6 +2216,69 @@ describe("bot block: network with `blocked`, never Drift, no sign-in spent on it
   });
 });
 
+describe("rest.host (#263)", () => {
+  const onApi = (extra = {}) =>
+    defineOperation({ name: "GET /api/items/:id", effect: "read", rest: { method: "GET", path: "/api/items/:id", host: "api.shop.example.test", ...extra }, variables: z.object({ id: z.string() }), response: z.object({ id: z.string() }) });
+  const answer = () => fakeFetch(() => json({ id: "1" }));
+
+  test("an Operation with rest.host is sent to that host over https", async () => {
+    const { fetch, calls } = answer();
+    await client(makeSite(), makeDeps(fetch, home.dir).deps).call(onApi(), { id: "1" });
+    expect(calls[0]!.url).toBe("https://api.shop.example.test/api/items/1");
+  });
+
+  test("rest.host gets the Session's cookie, authorization and site.headers only as rest.sends says (#263, review)", async () => {
+    saved({ authorization: "Bearer cached", cookie: "sid=1" });
+    const site = loginSite({ headers: { "x-requested-with": "XMLHttpRequest", accept: "never-wins", "x-client": "cli" } });
+    const plain = answer();
+    await client(site, makeDeps(plain.fetch, home.dir).deps).call(onApi(), { id: "1" });
+    expect(plain.calls[0]!.headers.cookie).toBeUndefined();
+    expect(plain.calls[0]!.headers.authorization).toBeUndefined();
+    expect(plain.calls[0]!.headers["x-requested-with"]).toBeUndefined();
+    expect(plain.calls[0]!.headers["x-client"]).toBeUndefined();
+    expect(plain.calls[0]!.credentials).toBe("same-origin");
+    const sending = answer();
+    await client(site, makeDeps(sending.fetch, home.dir).deps).call(onApi({ sends: { authorization: true, cookie: true, siteHeaders: ["x-requested-with", "accept"] } }), { id: "1" });
+    expect(sending.calls[0]!.headers.cookie).toBe("sid=1");
+    expect(sending.calls[0]!.headers.authorization).toBe("Bearer cached");
+    expect(sending.calls[0]!.headers["x-requested-with"]).toBe("XMLHttpRequest");
+    expect(sending.calls[0]!.headers.accept).toBe("application/json");
+    expect(sending.calls[0]!.headers["x-client"]).toBeUndefined();
+    expect(sending.calls[0]!.credentials).toBe("include");
+  });
+
+  test("under transport browser a rest.host request without sends.cookie keeps the Session's cookie, which only seeds the origin's tab, and goes with credentials same-origin (#263, review)", async () => {
+    saved({ cookie: "sid=1" });
+    const { fetch, calls } = answer();
+    await client(loginSite({ transport: "browser" }), makeDeps(fetch, home.dir).deps).call(onApi(), { id: "1" });
+    expect(calls[0]!.headers.cookie).toBe("sid=1");
+    expect(calls[0]!.credentials).toBe("same-origin");
+  });
+
+  test("under SITE_CLI_ORIGIN (tests) rest.host stays on the effective origin", async () => {
+    const { fetch, calls } = answer();
+    const { deps } = makeDeps(fetch, home.dir);
+    deps.env = { ...deps.env, SITE_CLI_TEST: "1", SITE_CLI_ORIGIN: "http://127.0.0.1:4100" };
+    await client(makeSite(), deps).call(onApi(), { id: "1" });
+    expect(calls[0]!.url).toBe("http://127.0.0.1:4100/api/items/1");
+  });
+
+  test("site.never applies on rest.host as on the origin", async () => {
+    const { fetch, calls } = answer();
+    const site = makeSite({ never: [{ method: "GET", path: "/api/items/*", why: "w" }] });
+    await expect(client(site, makeDeps(fetch, home.dir).deps).call(onApi(), { id: "1" })).rejects.toBeInstanceOf(NeverSent);
+    expect(calls).toEqual([]);
+  });
+
+  test("the CLI refuses at startup an Operation whose rest.host is off the site's domain", async () => {
+    const { fetch, calls } = answer();
+    const r = await run(["help"], makeApp(makeSite(), makeDeps(fetch, home.dir).deps, { operations: [onApi({ host: "api.other.test" })] }));
+    expect(r.code).toBe(1);
+    expect(errorOf(r.output).message).toContain("rest.host api.other.test is not on the site's domain shop.example.test");
+    expect(calls).toEqual([]);
+  });
+});
+
 describe("notFound (#273)", () => {
   const getListing = defineOperation({
     name: "GET /api/listings/:id",
@@ -2264,6 +2328,15 @@ describe("notFound (#273)", () => {
     expect(calls).toHaveLength(2);
     const offsite = await failure(run1(() => to("https://other.test/lots")).c.call(getLot, { id: "X-1" }));
     expect(offsite.fingerprint).toBe("acme:shop:GET /lot/{id}:http::302");
+  });
+
+  test("an Operation with rest.host redirected to notFound.redirectTo on its own host returns null without loading that page (#263, review)", async () => {
+    const onApi = defineOperation({ ...getLot, rest: { ...getLot.rest!, host: "api.shop.example.test" } });
+    for (const location of ["/lots", "https://api.shop.example.test/lots?q=1"]) {
+      const { c, calls } = run1(() => to(location));
+      expect(await c.call(onApi, { id: "X-1" })).toBeNull();
+      expect(calls).toHaveLength(1);
+    }
   });
 
   test("a notFound on a write, a GraphQL or WebMCP Operation, naming nothing, with a 401/403/407/429 or non-4xx status, or a redirectTo that is no path, is a ContractError before anything is sent", async () => {
@@ -2347,6 +2420,29 @@ describe("notFound (#273)", () => {
     expect(await c.call(getLot, { id: "X-2" })).toBeNull();
     expect([renews, calls.length]).toEqual([0, 2]);
     expect(loginCalls).toEqual([]);
+  });
+
+  test("on a login skill, a rest.host Operation the site answered without the Session (no rest.sends.cookie or authorization) does not show it current: a redirect to notFound.redirectTo still renews first (#263, review)", async () => {
+    let renews = 0;
+    const site = loginSite({ login: { ...loginSite().login!, refresh: { renew: async (ctx) => (renews++, { headers: ctx.headers }) } } });
+    saveSession(home.dir, { headers: { authorization: "Bearer old" }, ids: { customerId: "C-1" }, refresh: { token: "r1" } });
+    const onApi = (sends?: { authorization?: true; cookie?: true }) =>
+      defineOperation({ ...getListing, notFound: undefined, rest: { method: "GET", path: "/api/listings/:id", host: "api.shop.example.test", ...(sends && { sends }) } });
+    const go = async (op: ReturnType<typeof onApi>) => {
+      renews = 0;
+      const { fetch } = fakeFetch((r) => (new URL(r.url).pathname.startsWith("/lot/") ? to("/lots") : json({ id: "X-1" })));
+      const { deps, loginCalls } = makeDeps(fetch, home.dir);
+      const c = client(site, deps);
+      expect(await c.call(op, { id: "X-1" })).toEqual({ id: "X-1" });
+      const answered = c.answered;
+      expect(await c.call(getLot, { id: "X-2" })).toBeNull();
+      expect(loginCalls).toEqual([]);
+      return [answered, renews];
+    };
+    expect(await go(onApi())).toEqual([false, 1]);
+    // With the Session's authorization or cookie the site did take it: no renewal.
+    expect(await go(onApi({ authorization: true }))).toEqual([true, 0]);
+    expect(await go(onApi({ cookie: true }))).toEqual([true, 0]);
   });
 });
 

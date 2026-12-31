@@ -344,6 +344,44 @@ describe.skipIf(skip)("transport browser", () => {
     return `https://localhost:${port}`;
   };
 
+  test("a request with credentials same-origin goes from the origin's tab without cookies, so an API host that allows any origin but no credentials answers it (#263, review)", async () => {
+    const apiGot: (string | null)[] = [];
+    // localhost on another port than the site's: the request crosses origins.
+    const api = Bun.serve({ port: 0, fetch: (req) => (apiGot.push(req.headers.get("cookie")), Response.json({ id: "a", total: 1 }, { headers: { "access-control-allow-origin": "*" } })) });
+    minis.push(api);
+    const site = makeSite({ skill: `shop${++n}`, origin: server.url.origin, needsChrome: true, transport: "browser" });
+    const t = browserTransport(site, { env: { SITE_CLI_HOME: `${home.dir}/${site.skill}`, SITE_CLI_TEST: "1" }, note: () => {} });
+    try {
+      expect((await t.fetch(`${api.url.origin}/api/items`, { headers: { cookie: "sid=1" }, credentials: "same-origin" })).status).toBe(200);
+      expect(apiGot).toEqual([null]);
+      expect((await t.cookies()).sid).toBe("1"); // the cookie header still seeded the origin's tab
+      await expect(t.fetch(`${api.url.origin}/api/items`)).rejects.toMatchObject({ code: "browser-TypeError" });
+    } finally {
+      await t.close();
+    }
+  }, 60_000);
+
+  test("the Session's cookies are set for another host of the site's domain only for a request with credentials include, never for one that leaves credentials unset, as a hook's ctx.fetch does (#263, review)", async () => {
+    const apiGot: (string | null)[] = [];
+    const api = Bun.serve({
+      port: 0,
+      fetch: (req) => (apiGot.push(req.headers.get("cookie")), Response.json({}, { headers: { "access-control-allow-origin": req.headers.get("origin") ?? "*", "access-control-allow-credentials": "true" } })),
+    });
+    minis.push(api);
+    // Chrome resolves every *.localhost to this machine: a site on shop.localhost and a host of its domain, same-site.
+    const origin = `http://shop.localhost:${server.port}`;
+    const sister = `http://api.shop.localhost:${api.port}/api/items`;
+    const site = makeSite({ skill: `shop${++n}`, origin, needsChrome: true, transport: "browser" });
+    const t = browserTransport(site, { env: { SITE_CLI_HOME: `${home.dir}/${site.skill}`, SITE_CLI_TEST: "1" }, note: () => {} });
+    try {
+      expect((await t.fetch(sister, { headers: { cookie: "sid=1" } })).status).toBe(200);
+      expect((await t.fetch(sister, { headers: { cookie: "sid=1" }, credentials: "include" })).status).toBe(200);
+      expect(apiGot).toEqual([null, "sid=1"]);
+    } finally {
+      await t.close();
+    }
+  }, 60_000);
+
   test("a write to a site.redirectHosts host goes from the site's tab, as the site's pages send it: only a read gets that host's tab (review)", async () => {
     const { notes, t } = sisterTransport();
     const sister = closedSister();

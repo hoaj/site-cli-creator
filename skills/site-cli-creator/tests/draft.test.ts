@@ -830,6 +830,75 @@ describe("draft-contract.ts", () => {
     return { code: proc.exitCode, out: JSON.parse(proc.stdout.toString()) };
   }
 
+  test("a REST shape on another host of the site's domain drafts rest.host, and rest.sends from what the page sent there (#263)", () => {
+    const skill = join(work, "apihost");
+    const dir = join(skill, "captures", "item-show");
+    mkdirSync(dir, { recursive: true });
+    mkdirSync(join(skill, "cli", "src"), { recursive: true });
+    writeFileSync(join(skill, "cli", "src", "site.ts"), 'export default { origin: "https://www.shop.example", auth: "none", headers: { "x-requested-with": "XMLHttpRequest" } };\n');
+    const api = "https://api.shop.example/api/items/123456";
+    const shape = (url: string, headers: Record<string, string> = {}) => capture([{ req: { url, headers }, body: { id: "x" } }])[0]!;
+    const shapes = {
+      a: shape(api, { authorization: "Bearer t", "x-requested-with": "XMLHttpRequest" }),
+      b: shape(api),
+      c: shape(`${ORIGIN}/api/items/123456`),
+    };
+    const sources: Record<string, string> = {};
+    for (const [name, value] of Object.entries(shapes)) {
+      const file = join(dir, `${name}.shape.json`);
+      writeFileSync(file, JSON.stringify(value));
+      const r = run(file);
+      expect(r.code).toBe(0);
+      sources[name] = r.out.source;
+    }
+    expect(sources.a).toContain('host: "api.shop.example"');
+    expect(sources.a).toContain('sends: { authorization: true, siteHeaders: ["x-requested-with"] }');
+    expect(sources.b).toContain('host: "api.shop.example"');
+    expect(sources.b).not.toContain("sends:");
+    expect(sources.c).not.toContain('host: "');
+    expect(draftOperation(shapes.a).source).not.toContain('host: "');
+  }, 30_000);
+
+  test("a rest.host draft sends only the site.headers the page sent that host with the same value, never origin, referer or sec-fetch-*, and the cookie only when the page sent one (#263, review)", () => {
+    const skill = join(work, "apihost-values");
+    const dir = join(skill, "captures", "item-show");
+    mkdirSync(dir, { recursive: true });
+    mkdirSync(join(skill, "cli", "src"), { recursive: true });
+    writeFileSync(join(skill, "cli", "src", "site.ts"), 'export default { origin: "https://www.shop.example", auth: "none", headers: { "x-requested-with": "XMLHttpRequest", accept: "application/json", "accept-language": "en", "sec-fetch-site": "same-origin", referer: "https://www.shop.example/" } };\n');
+    const shape = capture([{ req: { url: "https://api.shop.example/api/items/123456", headers: { "x-requested-with": "XMLHttpRequest", accept: "text/plain", "accept-language": "en", "sec-fetch-site": "same-site", referer: "https://www.shop.example/", cookie: "a=b" } }, body: { id: "x" } }])[0]!;
+    const file = join(dir, "a.shape.json");
+    writeFileSync(file, JSON.stringify(shape));
+    const r = run(file);
+    expect(r.code).toBe(0);
+    // accept differs from the value the shape keeps; accept-language has none kept (null); sec-fetch-site and referer are origin-only.
+    expect(r.out.source).toContain('sends: { cookie: true, siteHeaders: ["accept-language", "x-requested-with"] }');
+  }, 30_000);
+
+  test("draft-contract fails a REST shape when the skill's site.ts does not import or names no origin, instead of drafting it for the origin (#263, review)", () => {
+    const skill = join(work, "apihost-broken");
+    const dir = join(skill, "captures", "item-show");
+    mkdirSync(dir, { recursive: true });
+    mkdirSync(join(skill, "cli", "src"), { recursive: true });
+    const site = join(skill, "cli", "src", "site.ts");
+    const broken = 'import "./not-installed";\nexport default { origin: "https://www.shop.example", auth: "none" };\n';
+    const file = join(dir, "a.shape.json");
+    writeFileSync(file, JSON.stringify(capture([{ req: { url: "https://api.shop.example/api/items/123456" }, body: { id: "x" } }])[0]));
+    writeFileSync(site, broken);
+    const unimported = run(file);
+    expect(unimported.code).toBe(1);
+    expect(unimported.out.error.message).toContain("could not import");
+    expect(unimported.out.error.message).toContain("rest.host");
+    writeFileSync(site, 'export default { origin: "__ORIGIN__", auth: "none" };\n');
+    const unfilled = run(file);
+    expect(unfilled.code).toBe(1);
+    expect(unfilled.out.error.message).toContain("origin must be an http(s) URL");
+    // GraphQL goes to the origin only, so its draft never reads site.ts.
+    writeFileSync(site, broken);
+    const graphql = join(dir, "b.shape.json");
+    writeFileSync(graphql, JSON.stringify(graphqlOp));
+    expect(run(graphql).code).toBe(0);
+  }, 30_000);
+
   test("prints JSON with the source, or writes it with --out", () => {
     const dir = join(work, "captures", "account-show");
     mkdirSync(dir, { recursive: true });

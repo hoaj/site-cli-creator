@@ -271,6 +271,17 @@ describe("check over writes", () => {
   const origin = "https://shop.example.test";
   const req = (method: string, url: string, body?: unknown) => ({ method, url: new URL(url), body });
 
+  test("matchesOperation: a rest.host Operation's request is matched on that host, not on the origin (#263)", () => {
+    const onApi = defineOperation({ ...renameOrder, rest: { ...renameOrder.rest!, host: "api.shop.example.test" } });
+    const api = "https://api.shop.example.test";
+    expect(matchesOperation(site, onApi, origin, req("PATCH", `${api}/api/orders/77`))).toBe(true);
+    expect(matchesOperation(site, onApi, origin, req("PATCH", `${origin}/api/orders/77`))).toBe(false);
+    const local = "http://127.0.0.1:4100";
+    expect(matchesOperation(site, onApi, local, req("PATCH", `${local}/api/orders/77`))).toBe(true);
+    const readOnApi = defineOperation({ ...getOrder, rest: { ...getOrder.rest!, host: "api.shop.example.test" } });
+    expect(isDeclaredRead(site, [readOnApi], origin, req("GET", `${api}/api/orders/77`))).toBe(true);
+  });
+
   test("matchesOperation: REST by method + path pattern, GraphQL by operationName", () => {
     expect(matchesOperation(site, renameOrder, origin, req("PATCH", `${origin}/api/orders/77`))).toBe(true);
     expect(matchesOperation(site, renameOrder, origin, req("PATCH", `${origin}/api/orders/77/lines`))).toBe(false);

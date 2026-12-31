@@ -1,9 +1,10 @@
 // The site config every CLI skill declares in src/site.ts.
 import type { Call } from "./command";
 import type { Account } from "./envelope";
+import { restHostProblems } from "./hosts";
 import { selectorProblem } from "./html";
 import { neverListProblems } from "./never";
-import type { Method } from "./operation";
+import type { Method, Operation } from "./operation";
 
 export { loginHostName, onSiteDomain, siteDomain } from "./hosts";
 
@@ -244,7 +245,7 @@ export function rebase(url: string, site: Site, env: Env = process.env): string 
 }
 
 /** Problems that make the config unusable; checked at startup, not in defineSite, so the starter file imports cleanly. */
-export function siteProblems(site: Site): string[] {
+export function siteProblems(site: Site, operations: readonly Operation[] = []): string[] {
   const out: string[] = [];
   if (site.auth !== "login" && site.auth !== "none") out.push(`auth must be "login" or "none"`);
   if (!/^https?:\/\//.test(site.origin)) out.push("origin must be an http(s) URL");
@@ -314,6 +315,7 @@ export function siteProblems(site: Site): string[] {
   }
   if (site.redirectHosts !== undefined && !(site.redirectHosts instanceof RegExp)) out.push("redirectHosts must be a RegExp of host names");
   out.push(...neverListProblems(site.never));
+  out.push(...restHostProblems(site.origin, operations));
   return out;
 }
 

@@ -1,4 +1,5 @@
 import { stripNoise } from "../../starter/skill/cli/src/runtime/graphql";
+import { onSiteDomain, originOnlyHeader, siteDomain } from "../../starter/skill/cli/src/runtime/hosts";
 import { mergeBodies, type BodyShape } from "./body-shape";
 import { besideHtml, draftedListItem, draftHtml, fromSource } from "./draft-html";
 import { sizeOf } from "./html-outline";
@@ -281,7 +282,33 @@ function graphqlLines(op: OperationShape, name: string): string[] {
   return lines;
 }
 
-function restLines(op: OperationShape): string[] {
+/** What a draft reads of the skill's site.ts: its origin, and the names and values of site.headers. */
+export type DraftSite = { origin: string; headers: Record<string, string> };
+
+/**
+ * rest.host and rest.sends for a shape on another host of the site's domain (#263): the host, and what the page sent there:
+ * the Session's authorization and cookie by name, and each of site.headers the shape's request has with the same value or
+ * with none kept (null), never an originOnlyHeader.
+ */
+function hostFields(op: OperationShape, site: DraftSite | undefined): string[] {
+  if (!site || !URL.canParse(site.origin)) return [];
+  const host = op.host;
+  if (host === new URL(site.origin).hostname || !onSiteDomain(siteDomain(site.origin), host)) return [];
+  const sent = new Map(Object.entries(op.request.headers ?? {}).map(([n, v]) => [n.toLowerCase(), v]));
+  const names = Object.entries(site.headers)
+    .map(([n, v]) => [n.toLowerCase(), v] as const)
+    .filter(([n, v]) => !originOnlyHeader(n) && sent.has(n) && (sent.get(n) === null || sent.get(n) === v))
+    .map(([n]) => n)
+    .sort();
+  const sends = [
+    ...(sent.has("authorization") ? ["authorization: true"] : []),
+    ...(sent.has("cookie") ? ["cookie: true"] : []),
+    ...(names.length ? [`siteHeaders: [${names.map((n) => JSON.stringify(n)).join(", ")}]`] : []),
+  ];
+  return [`host: ${JSON.stringify(host)}`, ...(sends.length ? [`sends: { ${sends.join(", ")} }`] : [])];
+}
+
+function restLines(op: OperationShape, site: DraftSite | undefined): string[] {
   const lines: string[] = [];
   const { path, params } = namePathParams(op.path);
   const plus = new Set(path.split("/").filter((s) => /^:[A-Za-z_$][\w$]*\+$/.test(s)).map((s) => s.slice(1, -1)));
@@ -296,7 +323,8 @@ function restLines(op: OperationShape): string[] {
   const urlKeys = [...params, ...queryKeys.filter((k) => !params.includes(k))];
   // A query key some calls did not send: check can call the Operation without it.
   const queryOptional = new Set(op.request.query?.type === "object" ? (op.request.query.optional ?? []) : []);
-  const rest: string[] = [`method: ${JSON.stringify(op.method)}`, `path: ${JSON.stringify(path)}`];
+  const elsewhere = hostFields(op, site);
+  const rest: string[] = [`method: ${JSON.stringify(op.method)}`, `path: ${JSON.stringify(path)}`, ...elsewhere];
   if (queryKeys.length) {
     const pairs = queryKeys.map((k) => `${propertyKey(k)}: v[${JSON.stringify(k)}]`).join(", ");
     rest.push(`query: (v) => ({ ${pairs} })`);
@@ -313,6 +341,9 @@ function restLines(op: OperationShape): string[] {
   const clash = fieldKeys.filter((k) => urlKeys.includes(k));
   if (clash.length) {
     lines.push(`  // ${clash.join(", ")}: in the URL and in the body. One variable carries both, and check compares the body's value.`);
+  }
+  if (elsewhere.length) {
+    lines.push("  // On another host of the site's domain: sends lists what the Capture showed the page sending there (reference/contracts.md, Another host of the site's domain).");
   }
   lines.push(`  rest: { ${rest.join(", ")} },`);
   const varLines = [
@@ -415,7 +446,7 @@ export function draftedEffect(op: OperationShape): Effect {
  */
 export function draftOperation(
   op: OperationShape,
-  opts: { name?: string; from?: string; notes?: string[] } = {},
+  opts: { name?: string; from?: string; site?: DraftSite; notes?: string[] } = {},
 ): { name: string; source: string } {
   const name = opts.name ?? contractName(op);
   const what = op.kind === "graphql" ? `GraphQL ${op.graphql?.operationType ?? "query"}` : `${op.method} ${op.path}`;
@@ -437,7 +468,7 @@ export function draftOperation(
     lines.push("  // graphql below starts with `mutation`, not `query`.");
   }
   lines.push(`  effect: ${JSON.stringify(draftedEffect(op))},`);
-  lines.push(...(op.kind === "graphql" ? graphqlLines(op, name) : restLines(op)), ...responseLines(op), ...noteLines(op), ...(opts.notes ?? []));
+  lines.push(...(op.kind === "graphql" ? graphqlLines(op, name) : restLines(op, opts.site)), ...responseLines(op), ...noteLines(op), ...(opts.notes ?? []));
   lines.push("});");
   return { name, source: `${lines.join("\n")}\n` };
 }

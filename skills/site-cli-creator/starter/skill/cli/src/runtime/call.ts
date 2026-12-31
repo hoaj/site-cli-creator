@@ -16,7 +16,7 @@
 // | none: 401/403 (a persisted-query row below aside)      | rerun bootstrap, retry; still → drift auth |
 // | none, a read: a redirect to a signInWall path, or a 2xx HTML answer showing signInWall.selector | network, blocked "sign-in-wall", not retried |
 // | a GraphQL write that ran (root data) with UNAUTHENTICATED | drift auth, not sent again, no renew (no login step) |
-// | a read's answer its Contract declares notFound (a listed status, or a redirect hop to notFound.redirectTo on the origin) | null; under check (notFoundIsDrift): drift http (code = the status, or the 3xx); login: a redirect to it before the run has shown the Session current (fresh, renewed, sessionProbe 2xx, an earlier Operation answered) first reauthenticates and sends once more |
+// | a read's answer its Contract declares notFound (a listed status, or a redirect hop to notFound.redirectTo on the origin or the Operation's rest.host) | null; under check (notFoundIsDrift): drift http (code = the status, or the 3xx); login: a redirect to it before the run has shown the Session current (fresh, renewed, sessionProbe 2xx, an earlier Operation answered with the Session) first reauthenticates and sends once more |
 // | 404/405                                                | drift http (code = status)           |
 // | GraphQL validation error                               | drift graphql                        |
 // | GraphQL: a persisted query's hash unknown (with persistedQuery) | drift graphql PERSISTED_QUERY_NOT_FOUND |
@@ -39,7 +39,7 @@ import { blockHost, blockSignal, retryAfterMs, RETRY_AFTER_CAP_MS, RATE_LIMIT } 
 import { PAGE_REQUEST_TIMEOUT_MS, type PageSeen } from "./chrome-context";
 import { decodeBody, parsedBody, readBody } from "./decode-body";
 import { gqlCode, gqlErrors, gqlMessage, gqlPath, gqlServerError, hasRootData, INPUT_CODES, isPersistedMiss, isValidation, unauthenticated, wantsPersisted } from "./graphql-answer";
-import { onSiteDomain, siteDomain } from "./hosts";
+import { onSiteDomain, operationOrigin, siteDomain } from "./hosts";
 import { extractHtml, extraValues, HtmlPage, htmlMatches, isHtmlType, type HtmlContract } from "./html";
 import { driftFingerprint, errorName, fieldPath, zodDiff, type BreakType } from "./fingerprint";
 import { withSiteHeaders } from "./browser-headers";
@@ -136,7 +136,7 @@ type Refusals = { count: number; last?: NeverSent };
  */
 type RunLog = { refusals: Refusals; writeSent: boolean; writeNotResent: boolean; writeRan: boolean; otherWriteSent?: boolean; otherWriteNotResent?: boolean; notResent?: unknown; answered: boolean };
 
-export type Request = { method: string; url: string; headers: Record<string, string>; body?: string };
+export type Request = { method: string; url: string; headers: Record<string, string>; body?: string; credentials?: RequestCredentials };
 /**
  * `bytes` and `contentType`: the raw answer, for an HTML Operation, which decodes its page by the page's own charset
  * (`decodeBody`) and reads an HTML text that happens to parse as JSON as HTML.
@@ -262,6 +262,36 @@ export function buildRequest(op: Operation, vars: unknown, base: { origin: strin
     }
   }
   return { method: op.rest.method, url: url.toString(), headers, body };
+}
+
+/**
+ * A request to an Operation's rest.host (#263) with what that host gets: the Session's `authorization` only with
+ * rest.sends.authorization and its cookie only with rest.sends.cookie (credentials "include"), else with credentials "same-origin"; of site.headers
+ * (withSiteHeaders adds them on the origin only) those rest.sends.siteHeaders names, under the request's own. The Session's
+ * other headers go as on the origin, as a redirect hop within the site's domain keeps them (hopDrops). Under transport
+ * "browser" the cookie header stays: it only seeds the origin's tab and never goes as a header (transport.ts). A request on
+ * the origin is returned as it is.
+ */
+export function restHostHeaders(op: Operation, req: Request, site: Pick<Site, "headers" | "transport">): Request {
+  const rest = op.rest;
+  if (rest?.host === undefined) return req;
+  const sends = rest.sends ?? {};
+  const listed = new Set((sends.siteHeaders ?? []).map((n) => n.toLowerCase()));
+  const headers: Record<string, string> = {};
+  for (const [k, v] of Object.entries(site.headers ?? {})) if (listed.has(k.toLowerCase())) headers[k.toLowerCase()] = v;
+  for (const [k, v] of Object.entries(req.headers)) {
+    const name = k.toLowerCase();
+    if (name === "authorization" && !sends.authorization) continue;
+    if (name === "cookie" && !sends.cookie && site.transport !== "browser") continue;
+    headers[k] = v;
+  }
+  return { ...req, headers, credentials: sends.cookie ? "include" : "same-origin" };
+}
+
+/** Whether an Operation's request carries the Session: one on the origin, or on rest.host with rest.sends.cookie or .authorization. */
+function carriesSession(op: Operation): boolean {
+  const rest = op.rest;
+  return rest?.host === undefined || !!rest.sends?.cookie || !!rest.sends?.authorization;
 }
 
 /** A request built without the session's headers, with them added as buildRequest adds them (requestHeaders). */
@@ -794,7 +824,7 @@ export class Client {
 
   /**
    * This run has shown the Session current: it signed in, renewed or bootstrapped, login.sessionProbe answered 2xx, or the
-   * site answered an earlier Operation of the run with it (`answered`; #154, #273 review).
+   * site answered an earlier Operation of the run with it (`answered`, never a rest.host one sent without it; #154, #273 review).
    */
   private sessionProven(): boolean {
     return this.fresh || this.renewed || this.probeSignedIn || this.log.answered;
@@ -949,8 +979,9 @@ export class Client {
     if (res.end?.kind === "blocked") throw this.blockedFailure(op, res.end.by);
     if (this.isAuthFailure(op, res)) throw this.authFailure(op, res);
     // The site took the Session (after any renewal or sign-in), whatever classify makes of the answer. Not a hook's
-    // own session: renew's ctx.call to a token Operation answered says nothing about the Session (#198).
-    if (!this.hook) this.log.answered = true;
+    // own session: renew's ctx.call to a token Operation answered says nothing about the Session (#198). Nor a rest.host
+    // request that carried neither its cookie nor its authorization (restHostHeaders): the site never saw it (#263 review).
+    if (!this.hook && carriesSession(op)) this.log.answered = true;
     // Set before classify, whose Contract check may still fail. After a write that ran, it is another write's (writeNotice).
     if (op.effect === "write" && answeredWithSuccess(op, res)) {
       if (this.log.writeRan) this.log.otherWriteSent = true;
@@ -990,10 +1021,10 @@ export class Client {
           return;
         } catch (e) {
           if (!(e instanceof RateLimited)) throw e;
-          if (stopped) throw rateLimitFailure(this.origin, e.waitMs);
+          if (stopped) throw rateLimitFailure(operationOrigin(op, this.site.origin, this.origin), e.waitMs);
           const wait = e.waitMs ?? this.deps.retryDelays.at(-1) ?? 0;
           if (e.epoch < pause.waits) continue; // sent before the shared wait started: it goes again after it
-          if (pause.waits > 0 || wait > RETRY_AFTER_CAP_MS) throw rateLimitFailure(this.origin, e.waitMs);
+          if (pause.waits > 0 || wait > RETRY_AFTER_CAP_MS) throw rateLimitFailure(operationOrigin(op, this.site.origin, this.origin), e.waitMs);
           pause.waits++;
           const seconds = Math.ceil(wait / 1000);
           this.deps.note(e.waitMs === undefined ? `${op.name}: HTTP 429; pausing every call for ${seconds} s` : `${op.name}: HTTP 429, the site asked to wait ${seconds} s; pausing every call`);
@@ -1181,8 +1212,9 @@ export class Client {
 
   /**
    * The site answered an Operation of this run without an auth failure or a bot wall: the Session works (remote mode marks
-   * it valid only then, #198). A run that sent no Operation, a dry run's write, a refused or signed-out answer and a hook's
-   * ctx.call on a session of its own (renew's, postLogin's, bootstrap's) never set it.
+   * it valid only then, #198). A run that sent no Operation, a dry run's write, a refused or signed-out answer, a hook's
+   * ctx.call on a session of its own (renew's, postLogin's, bootstrap's) and a rest.host Operation sent without the Session
+   * (carriesSession) never set it.
    * A write not sent again clears it, so after one it means an answer after that write's renewal (#199).
    */
   get answered(): boolean { return this.log.answered; }
@@ -1195,7 +1227,7 @@ export class Client {
   private prebuild(op: Operation, vars: unknown): { req: Request; rule?: NeverRule } | undefined {
     if (!Array.isArray(this.site.never) || this.site.never.length === 0) return undefined;
     try {
-      const req = buildRequest(op, vars, { origin: this.origin, graphqlPath: this.site.graphqlPath, headers: {} });
+      const req = buildRequest(op, vars, { origin: operationOrigin(op, this.site.origin, this.origin), graphqlPath: this.site.graphqlPath, headers: {} });
       return { req, rule: forbiddenRequest(this.site, req) };
     } catch {
       return undefined;
@@ -1261,7 +1293,10 @@ export class Client {
 
   private async send(op: Operation, vars: unknown, prebuilt?: Request, pause?: CallEachPause): Promise<Answer> {
     const session = this.session ?? (await this.ensureSession());
-    const req = prebuilt ? withSessionHeaders(op, prebuilt, session.headers) : buildRequest(op, vars, { origin: this.origin, graphqlPath: this.site.graphqlPath, headers: session.headers });
+    const origin = operationOrigin(op, this.site.origin, this.origin);
+    const built = prebuilt ? withSessionHeaders(op, prebuilt, session.headers) : buildRequest(op, vars, { origin, graphqlPath: this.site.graphqlPath, headers: session.headers });
+    const req = restHostHeaders(op, built, this.site);
+    const where = new URL(req.url).origin;
     const delays = this.deps.retryDelays;
     let waited = false;
     for (let attempt = 0; ; attempt++) {
@@ -1285,14 +1320,14 @@ export class Client {
         // A rate limit (SPEC §10): the site's own Retry-After, waited for once when it is short, else the retries; then blocked "rate-limit".
         const wait = retryAfterMs(res!.retryAfter, Date.now());
         if (pause) throw new RateLimited(wait, epoch);
-        if (!this.retry429) throw rateLimitFailure(this.origin, wait);
+        if (!this.retry429) throw rateLimitFailure(where, wait);
         if (wait !== undefined && wait <= RETRY_AFTER_CAP_MS && !waited) {
           waited = true;
           this.deps.note(`${op.name}: HTTP 429, the site asked to wait ${Math.ceil(wait / 1000)} s; waiting`);
           await this.deps.sleep(wait);
           continue;
         }
-        if (waited || wait !== undefined || attempt >= delays.length) throw rateLimitFailure(this.origin, wait);
+        if (waited || wait !== undefined || attempt >= delays.length) throw rateLimitFailure(where, wait);
         this.deps.note(`${op.name}: HTTP 429, retrying`);
         await this.deps.sleep(delays[attempt]!);
         continue;
@@ -1304,8 +1339,8 @@ export class Client {
       if (!retryable || attempt >= delays.length) {
         // A write that may have reached the site (a timeout, a reset, a 5xx, a GraphQL server error; not a connection that
         // never opened) may have taken effect: marked as refuseResend marks one, so every envelope from here on says so (#242).
-        if (!retryable && left) this.writeUnanswered(`${this.origin} isn't responding (${why}).`);
-        throw new Failure("network", `${this.origin} isn't responding (${why}).`);
+        if (!retryable && left) this.writeUnanswered(`${where} isn't responding (${why}).`);
+        throw new Failure("network", `${where} isn't responding (${why}).`);
       }
       this.deps.note(`${op.name}: ${why}, retrying`);
       await this.deps.sleep(delays[attempt]);
@@ -1314,14 +1349,14 @@ export class Client {
 
   /** fetch with redirects followed by hand: a login-host redirect means logged out, an off-site one is reported. */
   private async fetchFollowing(req: Request, notFoundPath?: string): Promise<Answer> {
-    let { url, method, body, headers } = req;
+    let { url, method, body, headers, credentials } = req;
     // A read may pass through the site's own sign-in page on its way to the page (a valid session forwarded on): only an
     // answer that ends on a login.paths page is signed out. Any other method stops at the first hop onto one.
     const read = req.method === "GET" || req.method === "HEAD";
     const signInPage = (u: string) => signedOutUrl(this.site, u, this.origin);
     for (let hop = 0; hop < 6; hop++) {
       // deps.fetch is site.never's guard: every hop is checked, a redirect may lead to a forbidden path.
-      const r = await this.deps.fetch(url, { method, headers, body, redirect: "manual" });
+      const r = await this.deps.fetch(url, { method, headers, body, redirect: "manual", ...(credentials ? { credentials } : {}) });
       const location = r.headers.get("location");
       if (r.status < 300 || r.status >= 400 || !location) {
         const { body, bytes } = await readBody(r);
@@ -1346,7 +1381,9 @@ export class Client {
       if (read && isSignInWall(this.site, next.href, this.origin)) return redirect({ kind: "blocked", by: SIGN_IN_WALL });
       const signIn = signInPage(next.href); // `next` is resolved, so a relative Location counts too
       if (signIn === "host" || (signIn === "path" && !read)) return redirect({ kind: "signed-out", by: signIn });
-      if (notFoundPath !== undefined && next.origin === new URL(this.origin).origin && next.pathname === notFoundPath) return redirect({ kind: "not-found" });
+      // On the origin, or on the Operation's own host (rest.host, #263 review).
+      const notFoundHere = next.origin === new URL(this.origin).origin || next.origin === new URL(req.url).origin;
+      if (notFoundPath !== undefined && notFoundHere && next.pathname === notFoundPath) return redirect({ kind: "not-found" });
       if (next.origin !== new URL(url).origin) {
         // site.redirectHosts: a read may follow the site to one of its own other hosts, without the headers fetch drops.
         if (!read || !isRedirectHost(this.site, next)) return redirect({ kind: "offsite" });
