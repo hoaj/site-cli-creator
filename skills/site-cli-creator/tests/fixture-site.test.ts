@@ -531,6 +531,18 @@ describe("drift switches", () => {
     });
   }
 
+  test("GET /notices/<id> serves one notice; an id that names none is redirected to /notices (#273)", async () => {
+    const site = startFixtureSite({ auth: "none" });
+    sites.push(site);
+    const one = await fetch(`${site.url}/notices/${NOTICES[0]!.id}`);
+    expect(one.status).toBe(200);
+    const page = await one.text();
+    expect(page).toContain('class="notice"');
+    expect(page).toContain(NOTICES[0]!.title);
+    const none = await fetch(`${site.url}/notices/no-such-notice`, { redirect: "manual" });
+    expect([none.status, none.headers.get("location")]).toEqual([302, "/notices"]);
+  });
+
   test("write-shape: the new mutation shape is what the site now accepts", async () => {
     const site = startFixtureSite({ auth: "none" });
     sites.push(site);

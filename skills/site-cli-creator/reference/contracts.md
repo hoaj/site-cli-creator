@@ -21,7 +21,7 @@ The fixture's `__ORIGIN__` and other `__TOKENS__` are filled in when it is copie
 ## Runtime facts
 
 - Imports, from a file in `operations/` or `commands/`: `defineOperation` (and `pickFrom`, for [`needs`](#needs-the-chain)) from `../runtime/operation`, another Operation from its file in `operations/` (`import listInvoices from "./listInvoices"`), shared code from its file in `cli/src/lib/` (`import { eventFields } from "../lib/events"`, [below](#commands)), `defineCommand` and `inputFailure` from `../runtime/command`, `z` from `zod`. `site.ts` imports `defineSite` from `./runtime/site`.
-- `call(op, vars)` validates `vars` with `op.variables`, sends the request with the session's headers, classifies the outcome and returns the **parsed `response`** (the Zod output, typed). A GraphQL response keeps its `data` wrapper.
+- `call(op, vars)` validates `vars` with `op.variables`, sends the request with the session's headers, classifies the outcome and returns the **parsed `response`** (the Zod output, typed). A GraphQL response keeps its `data` wrapper. A read whose Contract declares `notFound` returns `null` for that answer ([Commands](#commands)).
 - A command with no flags has `args: z.object({})`. `--account` and `--confirm` are global: never declare them.
 - `inputFailure(message)` ends the command with exit 2 (input). Use it when a value the user gave does not exist; never throw your own errors for that (anything else thrown is a bug, exit 1).
 - `trigger(page)` starts on `about:blank` in a fresh page: navigate first (`await page.goto("/")`, or `await page.goto("/", { waitUntil: "commit" })` on a page whose `load` event never fires, where the plain one times out). Relative URLs resolve against the site's origin.
@@ -46,6 +46,7 @@ One file per Operation: `cli/src/operations/<file>.ts`, `export default defineOp
 | `webmcp` | instead of `graphql` or `rest`: a tool the site's page registers, `{ page, tool, inputSchema, outputSchema?, from? }` ([WebMCP Operations](#webmcp-operations)) |
 | `variables` | every input the call takes, as Zod; a failure is exit 2 (input) and nothing is sent |
 | `response` | only the fields the command reads (below) |
+| `notFound` | reads with `rest` only: `{ status?: [404, 410], redirectTo?: "/listings" }`, how the site answers an id that names nothing (its own status, or a redirect to a fixed path on the origin). `call` then returns `null` instead of Drift; `check` still reports it as Drift. Declare only what you saw it answer a made-up id with ([add-task.md](add-task.md#5-generate)) |
 | `needs` | where each variable comes from (below) |
 | `trigger` | writes only (below) |
 
@@ -279,7 +280,9 @@ One file per Task: `cli/src/commands/<noun>-<verb>.ts`, `export default defineCo
 - `output` is a Zod schema of what `run` returns, written from the confirmed card, with the card's nullability: `.nullable()` where the card says `|null`, and `.min(1)` (a string or an array) or `.positive()` (a number) where it says a value cannot be empty. The runtime checks the result against it before printing, on the CLI and over MCP, and a mismatch is `output` Drift. It is what catches a field that disappeared and now prints `null`, `0` or `[]` through a fallback in `run`. The result still prints as `run` returned it, so `output` may leave out keys the command prints. Take nothing that changes the value (`transform`, `pipe`, `z.preprocess`, `z.coerce`, `default`, `catch`, `.trim()`, `.toLowerCase()`) and no date or custom type: the schema describes what is printed, so conversions and fallbacks belong in `run()`. A command with such a schema fails with a message saying so, and `check` refuses it before any Operation runs. Name the shape, never a value (no `z.literal` of a site's data).
 - `run(args, { call, session, account, note })` returns exactly the card's `output`: rename and reshape freely, and the CLI prints it as JSON. `session.ids` holds the chain-root ids, `account` the selected account, `note()` writes progress to stderr.
 - Call writes with `call` like reads. Without `--confirm`, `call` stops at the first write and the CLI prints the dry run, so build the write's full variables before calling it.
-- **A value the user supplies that names something on the site** (an id, a number): check it against the list Operation before calling the lookup, and end with `inputFailure` when it is not there. A 404 on a known REST path is Drift (exit 3, "stop and file it"); a typo must be exit 2 instead.
+- **A value the user supplies that names something on the site** (an id, a number) must end with `inputFailure` (exit 2) when it names nothing, never with Drift (exit 3, "stop and file it"). Two ways:
+  - **The site tells:** it answers a made-up id with its own status (404, 410) or a redirect to a fixed page on the origin (a listing site sends a listing that does not exist to its list). Declare that as the lookup's `notFound` and end with `inputFailure` when `call` returns `null` (second example below). `check` still reports that answer as Drift on its own `needs` id, so an endpoint the site removed (which also answers 404) is still caught by the daily check, though the command then says the item does not exist.
+  - **A list holds every id** (an account's own invoices): check the value against the list Operation before the lookup, as `invoice show` below does, so a 404 stays Drift in the command too. Prefer this where such a list exists.
 - **Filter flags:** an API can ignore one filter when another is given (an area beside a zip code) and still answer 200 with the same shape, so neither the Contract nor `check` sees it. Test each pair the command allows ([add-task.md](add-task.md#5-generate)), and refuse a pair the API ignores with `inputFailure`, said in the flags' `.describe()`.
 - **A command that calls an Operation once per result** (a detail page per search hit) can meet the site's rate limit: a 429 that outlasts one wait for its `Retry-After` (60 s at most) or the retries ends the run with exit 5 and `blocked: "rate-limit"`. Keep such calls few: give the command a `--limit` flag with a small default (the site's own page size or less) rather than reading every result.
 
@@ -302,6 +305,33 @@ export default defineCommand({
     return { id: invoice.id, due: invoice.dueDate, amountDKK: invoice.amountDKK };
   },
 });
+```
+
+A lookup whose `notFound` says an id names nothing:
+
+```ts
+// cli/src/operations/getListing.ts
+import { z } from "zod";
+import { defineOperation, pickFrom } from "../runtime/operation";
+import searchListings from "./searchListings";
+
+export default defineOperation({
+  name: "GET /listing/:id",
+  effect: "read",
+  rest: { method: "GET", path: "/listing/:id" },
+  html: { fields: { title: "h1.title", price: ".price" } },
+  notFound: { redirectTo: "/listings" },
+  variables: z.object({ id: z.string().min(1) }),
+  response: z.object({ title: z.string().min(1), price: z.string().nullable() }),
+  needs: { id: pickFrom(searchListings, (r) => r.results[0]?.id) },
+});
+
+// cli/src/commands/listing-show.ts, its `run`:
+//   run: async ({ id }, { call }) => {
+//     const listing = await call(getListing, { id });
+//     if (!listing) inputFailure("No listing with that --id: run `listing search` to find one.");
+//     return { id, title: listing.title, price: listing.price };
+//   },
 ```
 
 **Shared code between commands or Operations** (an output mapper, a URL builder, an HTML `fields` map or a response schema two Operations share) goes in `cli/src/lib/<name>.ts`, never in `operations/` (`regen.ts` refuses a file there that is no Operation) or `commands/`: `regen.ts` registers only `commands/` files whose default export is a command, and warns about any other file there, and about a command file not named `<noun>-<verb>.ts` after its command (`warnings` in its JSON).

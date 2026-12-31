@@ -35,6 +35,8 @@ export type Need =
   | { from: string; pick(result: any): unknown }
   | { value: unknown };
 
+export type NotFound = { status?: number[]; redirectTo?: string };
+
 export type Operation<V extends z.ZodType = z.ZodType, R extends z.ZodType = z.ZodType> = {
   /** GraphQL operationName, "METHOD /path/:param" for REST, or the tool's name for WebMCP. */
   name: string;
@@ -83,11 +85,35 @@ export type Operation<V extends z.ZodType = z.ZodType, R extends z.ZodType = z.Z
   /** Only the fields the CLI reads; a parse failure is Drift. */
   response: R;
   needs?: Record<string, Need>;
+  /**
+   * How the site says the item asked for does not exist (#273). Reads only, REST or HTML. `status`: 4xx statuses other than
+   * 401, 403, 407 and 429. `redirectTo`: a path on the origin that a redirect hop leads to, its query aside; that page is not
+   * loaded. `call` returns null for that answer; `check` reports it as Drift, since its ids come from `needs`.
+   */
+  notFound?: NotFound;
   /** Writes only: drives the UI (relative URLs resolve against the site origin) up to the request, which `check --writes` intercepts and aborts. */
   trigger?(page: Page): Promise<void>;
 };
 
-export const defineOperation = <V extends z.ZodType, R extends z.ZodType>(op: Operation<V, R>): Operation<V, R> => op;
+// Overloads: the type says `notFound` is there only when the Contract declares it, so `call`'s result can say `| null`.
+export function defineOperation<V extends z.ZodType, R extends z.ZodType>(op: Operation<V, R> & { notFound: NotFound }): Operation<V, R> & { notFound: NotFound };
+export function defineOperation<V extends z.ZodType, R extends z.ZodType>(op: Operation<V, R>): Operation<V, R>;
+export function defineOperation(op: Operation): Operation {
+  return op;
+}
+
+/** Why `op.notFound` is wrong, if it is: `call` and `check` refuse it before anything is sent (not at import, which would crash `help` too). */
+export function notFoundProblem(op: Operation): string | undefined {
+  const notFound = op.notFound;
+  if (!notFound) return undefined;
+  if (op.effect !== "read") return `${op.name}: notFound is for read Operations only`;
+  if (!op.rest || op.graphql !== undefined || op.webmcp) return `${op.name}: notFound needs a REST or HTML Operation (rest), not GraphQL or WebMCP`;
+  const status = notFound.status ?? [];
+  if (status.length === 0 && notFound.redirectTo === undefined) return `${op.name}: notFound names neither a status nor redirectTo`;
+  if (status.some((s) => !Number.isInteger(s) || s < 400 || s > 499 || [401, 403, 407, 429].includes(s))) return `${op.name}: notFound.status takes 4xx statuses other than 401, 403, 407 and 429`;
+  if (notFound.redirectTo !== undefined && !/^\/(?!\/)[^?#\s]*$/.test(notFound.redirectTo)) return `${op.name}: notFound.redirectTo is a path on the site's origin: one leading /, no ? or #`;
+  return undefined;
+}
 
 /**
  * A `needs` entry picked from another Operation's parsed result, with `pick` typed by that Operation's `response`

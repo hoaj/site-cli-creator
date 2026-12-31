@@ -16,6 +16,7 @@
 // | none: 401/403 (a persisted-query row below aside)      | rerun bootstrap, retry; still → drift auth |
 // | none, a read: a redirect to a signInWall path, or a 2xx HTML answer showing signInWall.selector | network, blocked "sign-in-wall", not retried |
 // | a GraphQL write that ran (root data) with UNAUTHENTICATED | drift auth, not sent again, no renew (no login step) |
+// | a read's answer its Contract declares notFound (a listed status, or a redirect hop to notFound.redirectTo on the origin) | null; under check (notFoundIsDrift): drift http (code = the status, or the 3xx) |
 // | 404/405                                                | drift http (code = status)           |
 // | GraphQL validation error                               | drift graphql                        |
 // | GraphQL: a persisted query's hash unknown (with persistedQuery) | drift graphql PERSISTED_QUERY_NOT_FOUND |
@@ -43,7 +44,7 @@ import { extractHtml, extraValues, HtmlPage, htmlMatches, isHtmlType, type HtmlC
 import { driftFingerprint, errorName, fieldPath, zodDiff, type BreakType } from "./fingerprint";
 import { withSiteHeaders } from "./browser-headers";
 import { forbiddenOperation, forbiddenRequest, guardFetch, hopDrops, NeverSent } from "./never";
-import type { Operation } from "./operation";
+import { notFoundProblem, type Operation } from "./operation";
 import { rejectedFields } from "./rejected-fields";
 import { schemaDiff, type ToolAnswer, type ToolFound, type ToolSignedOut, type WebMcpTransport } from "./webmcp";
 import { bootstrapStamp, loadSession, saveSession, stateDir, withRenewLock, type Session } from "./session";
@@ -155,9 +156,10 @@ function pageOf(answer: Answer): HtmlPage {
  * - "signed-out": its sign-in, as a redirect to a login `host`, a redirect to a login.paths page (`path`)
  *   or a page showing login.signedOutSelector (`selector`);
  * - "offsite": a redirect to another origin (but a read's to a site.redirectHosts host), or more redirects than fetchFollowing follows;
- * - "blocked": the refusal of the bot protection `by` (bot-wall.ts), or a signed-out site's sign-in wall (`by` SIGN_IN_WALL).
+ * - "blocked": the refusal of the bot protection `by` (bot-wall.ts), or a signed-out site's sign-in wall (`by` SIGN_IN_WALL);
+ * - "not-found": a redirect hop to the Operation's notFound.redirectTo.
  */
-type AnswerEnd = { kind: "signed-out"; by: "host" | "path" | "selector" } | { kind: "offsite" } | { kind: "blocked"; by: string };
+type AnswerEnd = { kind: "signed-out"; by: "host" | "path" | "selector" } | { kind: "offsite" } | { kind: "blocked"; by: string } | { kind: "not-found" };
 
 /** A signed-out answer, as a message names it. */
 const SIGN_IN_ANSWERS = { host: "a redirect to a login host", path: "a redirect to its sign-in page", selector: "its sign-in form" };
@@ -301,6 +303,8 @@ export class Client {
   readonly confirm: boolean;
   /** True once this run signed in or bootstrapped, and from the start with reauth false: a further 401/403 is Drift. */
   fresh = false;
+  /** check sets it: its ids come from `needs` and name items that exist, so a notFound answer is Drift (#273). */
+  notFoundIsDrift = false;
   /** True once this run asked login.sessionProbe whether the saved session is still signed in. */
   private probed = false;
   /** True once login.sessionProbe answered 2xx in this run: the Session it sent is current (#154 review). */
@@ -817,6 +821,8 @@ export class Client {
   }
 
   call: Call = (async (op: Operation, vars: unknown) => {
+    const problem = notFoundProblem(op);
+    if (problem) throw new ContractError(problem);
     const v = op.variables.safeParse(vars);
     if (!v.success) {
       const issues = v.error.issues.map((i) => `${fieldPath(i.path, op.variables) || "(variables)"}: ${i.message}`).join("; ");
@@ -1099,7 +1105,7 @@ export class Client {
       let transport: string | undefined;
       let left = true;
       try {
-        res = await this.fetchFollowing(req);
+        res = await this.fetchFollowing(req, op.notFound?.redirectTo);
       } catch (e) {
         if (e instanceof Failure || e instanceof NeverSent) throw e; // no Chrome to send from (transport "browser"), or site.never
         transport = transportName(e);
@@ -1140,7 +1146,7 @@ export class Client {
   }
 
   /** fetch with redirects followed by hand: a login-host redirect means logged out, an off-site one is reported. */
-  private async fetchFollowing(req: Request): Promise<Answer> {
+  private async fetchFollowing(req: Request, notFoundPath?: string): Promise<Answer> {
     let { url, method, body, headers } = req;
     // A read may pass through the site's own sign-in page on its way to the page (a valid session forwarded on): only an
     // answer that ends on a login.paths page is signed out. Any other method stops at the first hop onto one.
@@ -1173,6 +1179,7 @@ export class Client {
       if (read && isSignInWall(this.site, next.href, this.origin)) return redirect({ kind: "blocked", by: SIGN_IN_WALL });
       const signIn = signInPage(next.href); // `next` is resolved, so a relative Location counts too
       if (signIn === "host" || (signIn === "path" && !read)) return redirect({ kind: "signed-out", by: signIn });
+      if (notFoundPath !== undefined && next.origin === new URL(this.origin).origin && next.pathname === notFoundPath) return redirect({ kind: "not-found" });
       if (next.origin !== new URL(url).origin) {
         // site.redirectHosts: a read may follow the site to one of its own other hosts, without the headers fetch drops.
         if (!read || !isRedirectHost(this.site, next)) return redirect({ kind: "offsite" });
@@ -1198,6 +1205,7 @@ export class Client {
   private classify(op: Operation, res: Answer): unknown {
     const { status, body } = res;
     if (res.end?.kind === "offsite") return this.fail(op, "http", "", String(status), `the site now redirects this request elsewhere (HTTP ${status})`);
+    if (res.end?.kind === "not-found" || (!res.end && op.notFound?.status?.includes(status))) return this.notFound(op, res);
     if (status === 404 || status === 405) return this.fail(op, "http", "", String(status), `the site no longer serves this request (HTTP ${status})`);
     if (op.graphql !== undefined) {
       const errors = gqlErrors(body);
@@ -1225,6 +1233,13 @@ export class Client {
     }
     if (status < 200 || status >= 300) return this.fail(op, "http", "", String(status), `unexpected HTTP ${status}`);
     return this.parse(op, op.html ? this.pickHtml(op, op.html, res) : body);
+  }
+
+  /** The answer the Contract's `notFound` declares: null, or Drift under check (notFoundIsDrift). */
+  private notFound(op: Operation, res: Answer): null {
+    if (!this.notFoundIsDrift) return null;
+    const what = res.end?.kind === "not-found" ? `redirects this request to ${op.notFound!.redirectTo} (HTTP ${res.status})` : `answered HTTP ${res.status}`;
+    return this.fail(op, "http", "", String(res.status), `the site ${what}, which the Contract reads as notFound, though check sent an id from its needs`);
   }
 
   /** What `response` makes of the answer's value; a mismatch is zod Drift. */

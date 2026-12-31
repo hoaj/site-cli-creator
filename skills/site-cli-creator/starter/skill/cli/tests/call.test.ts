@@ -2214,3 +2214,84 @@ describe("bot block: network with `blocked`, never Drift, no sign-in spent on it
     expect(loginCalls).toEqual([]);
   });
 });
+
+describe("notFound (#273)", () => {
+  const getListing = defineOperation({
+    name: "GET /api/listings/:id",
+    effect: "read",
+    rest: { method: "GET", path: "/api/listings/:id" },
+    notFound: { status: [404, 410] },
+    variables: z.object({ id: z.string() }),
+    response: z.object({ id: z.string() }),
+  });
+  const getLot = defineOperation({
+    name: "GET /lot/:id",
+    effect: "read",
+    rest: { method: "GET", path: "/lot/:id" },
+    html: { fields: { title: "h1" } },
+    notFound: { redirectTo: "/lots" },
+    variables: z.object({ id: z.string() }),
+    response: z.object({ title: z.string().min(1) }),
+  });
+  const run1 = (answer: () => Response) => {
+    const { fetch, calls } = fakeFetch(answer);
+    return { c: client(makeSite(), makeDeps(fetch, home.dir).deps), calls };
+  };
+  const to = (location: string) => new Response(null, { status: 302, headers: { location } });
+
+  test("a status the Contract declares notFound returns null instead of Drift; another status is still Drift", async () => {
+    for (const status of [404, 410]) {
+      const { c, calls } = run1(() => json({}, status));
+      expect(await c.call(getListing, { id: "X-1" })).toBeNull();
+      expect(calls).toHaveLength(1);
+    }
+    const e = await failure(run1(() => json({}, 405)).c.call(getListing, { id: "X-1" }));
+    expect([e.kind, e.fingerprint]).toEqual(["drift", "acme:shop:GET /api/listings/{id}:http::405"]);
+    const other = await failure(run1(() => json({}, 404)).c.call(getOrder, { orderId: "1" }));
+    expect([other.kind, other.fingerprint?.endsWith(":http::404")]).toEqual(["drift", true]);
+  });
+
+  test("a same-origin redirect to notFound.redirectTo returns null without loading that page", async () => {
+    for (const location of ["/lots?q=1", `${ORIGIN}/lots`]) {
+      const { c, calls } = run1(() => to(location));
+      expect(await c.call(getLot, { id: "X-1" })).toBeNull();
+      expect(calls).toHaveLength(1);
+    }
+    const { fetch, calls } = fakeFetch((r) => (r.url.endsWith("/lots/other") ? html("<p>other</p>") : to("/lots/other")));
+    const followed = await failure(client(makeSite(), makeDeps(fetch, home.dir).deps).call(getLot, { id: "X-1" }));
+    expect(followed.kind).toBe("drift");
+    expect(followed.fingerprint).toMatch(/:(html|zod):/);
+    expect(calls).toHaveLength(2);
+    const offsite = await failure(run1(() => to("https://other.test/lots")).c.call(getLot, { id: "X-1" }));
+    expect(offsite.fingerprint).toBe("acme:shop:GET /lot/{id}:http::302");
+  });
+
+  test("a notFound on a write, a GraphQL or WebMCP Operation, naming nothing, with a 401/403/407/429 or non-4xx status, or a redirectTo that is no path, is a ContractError before anything is sent", async () => {
+    const webmcp = { page: "/", tool: "t", inputSchema: {} };
+    const bad = [
+      defineOperation({ ...renameOrder, notFound: { status: [404] } }),
+      defineOperation({ ...getCustomer, notFound: { status: [404] } }),
+      defineOperation({ ...getListing, webmcp }),
+      defineOperation({ ...getListing, notFound: {} }),
+      defineOperation({ ...getListing, notFound: { status: [] } }),
+      ...[401, 403, 407, 429, 302, 500].map((status) => defineOperation({ ...getListing, notFound: { status: [status] } })),
+      ...["lots", "//x", "/lots?x=1", "https://x.test/lots"].map((redirectTo) => defineOperation({ ...getListing, notFound: { redirectTo } })),
+    ];
+    for (const op of bad) {
+      const { c, calls } = run1(() => json({}));
+      await expect(c.call(op, { id: "X-1", orderId: "1", name: "n", customerId: "C-1" } as never)).rejects.toThrow(ContractError);
+      expect(calls).toHaveLength(0);
+    }
+  });
+
+  test("the type of call says null only for a notFound Operation", () => {
+    const _types = async (c: Client) => {
+      const r = await c.call(getListing, { id: "x" });
+      // @ts-expect-error a notFound Operation may answer null
+      r.id;
+      const o = await c.call(getOrder, { orderId: "1" });
+      o.id;
+    };
+    expect(typeof _types).toBe("function");
+  });
+});

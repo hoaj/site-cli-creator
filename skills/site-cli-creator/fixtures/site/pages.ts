@@ -321,6 +321,19 @@ function escapeHtml(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
+/** One service notice's own page (#273). */
+export function noticePage(n: Notice): string {
+  const time = n.startsAt ? `<time datetime="${n.startsAt}">${escapeHtml(n.startsText)}</time>` : `<em>${escapeHtml(n.startsText)}</em>`;
+  return `<!doctype html>
+<html lang="da">
+<head><meta charset="utf-8"><title>${escapeHtml(n.title)}</title><style>${STYLE}</style></head>
+<body>
+  <article class="notice" data-id="${n.id}"><h1 class="title">${escapeHtml(n.title)}</h1><p class="area">${escapeHtml(n.area)}</p><p class="streets">${n.streets.map(escapeHtml).join("<br>")}</p><p class="when">${time}</p></article>
+  <p><a href="/notices">Alle driftsmeddelelser</a></p>
+</body>
+</html>`;
+}
+
 /**
  * The service notices, rendered on the server with no script and no JSON call, as an old CGI site writes
  * HTML: no </li>, an unclosed <p>, a <br> inside a text (#102). `layout: "moved"` (the html-layout drift)

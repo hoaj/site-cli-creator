@@ -3,8 +3,14 @@ import type { z } from "zod";
 import { Failure } from "./envelope";
 import type { Operation } from "./operation";
 
-/** Performs one Operation: validates variables, sends, classifies, returns the parsed response. */
-export type Call = <O extends Operation>(op: O, vars: z.input<O["variables"]>) => Promise<z.output<O["response"]>>;
+/** What `call` returns for an Operation: its parsed response, or null too when its Contract declares `notFound`. */
+export type CallResult<O extends Operation> = O extends { notFound: object } ? z.output<O["response"]> | null : z.output<O["response"]>;
+
+/**
+ * Performs one Operation: validates variables, sends, classifies, returns the parsed response.
+ * null: the site answered as the Operation's `notFound` says it does for an item that does not exist.
+ */
+export type Call = <O extends Operation>(op: O, vars: z.input<O["variables"]>) => Promise<CallResult<O>>;
 
 export type CommandCtx = {
   call: Call;
@@ -38,7 +44,8 @@ export const defineCommand = <A extends z.ZodObject>(command: Command<A>): Comma
 
 /**
  * Ends the command with exit 2 (input): the user's flags are wrong, not the site. Use it when a
- * value the user gave does not exist, e.g. an id that is not in the list Operation's result, so a
+ * value the user gave does not exist, e.g. an id that is not in the list Operation's result, or a
+ * lookup whose `notFound` answer `call` returned as null, so a
  * typo never reaches the site and never looks like Drift. The message is shown to the agent:
  * name the flag and the command that lists valid values, never echo site data.
  */
