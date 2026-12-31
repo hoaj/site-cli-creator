@@ -2350,6 +2350,17 @@ describe("a hook's request answered 429 (#314)", () => {
     });
   });
 
+  test("a renew that catches the 429 from ctx.fetch and throws an error of its own keeps the token too (review)", async () => {
+    await renewKeeps(async (ctx) => {
+      try {
+        await ctx.fetch(`${ctx.origin}/oauth/token`, { method: "POST" });
+      } catch {
+        throw new Error("the token endpoint failed");
+      }
+      return { headers: { ...ctx.headers, authorization: "Bearer new" } };
+    });
+  });
+
   test("bootstrap's ctx.fetch answered 429 is network with blocked rate-limit, never a bug in the hook", async () => {
     const site = makeSite({
       bootstrap: async (ctx) => {

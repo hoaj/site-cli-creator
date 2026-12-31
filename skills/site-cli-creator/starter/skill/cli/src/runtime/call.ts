@@ -612,7 +612,9 @@ export class Client {
           if (!neverSent(e) && !(e instanceof Failure && e.details.blocked)) this.dropRefresh(current);
           throw caught;
         }
-        if (e instanceof Failure && e.details.blocked) return this.renewWasBlocked(e.details.blocked);
+        // A block (a bot wall, a 429) renew met, thrown as it is or caught and followed by an error of its own: the site never took the token (#314 review).
+        const wall = e instanceof Failure && e.details.blocked ? e : blockedBy();
+        if (wall) return this.renewWasBlocked(wall.details.blocked!);
         // The error's name only: its message may carry what the site sent.
         const name = errorName(e);
         if (neverSent(e) && attempt < this.deps.retryDelays.length) {
