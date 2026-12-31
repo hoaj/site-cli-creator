@@ -250,6 +250,7 @@ One file per Task: `cli/src/commands/<noun>-<verb>.ts`, `export default defineCo
 - `run(args, { call, session, account, note })` returns exactly the card's `output`: rename and reshape freely, and the CLI prints it as JSON. `session.ids` holds the chain-root ids, `account` the selected account, `note()` writes progress to stderr.
 - Call writes with `call` like reads. Without `--confirm`, `call` stops at the first write and the CLI prints the dry run, so build the write's full variables before calling it.
 - **A value the user supplies that names something on the site** (an id, a number): check it against the list Operation before calling the lookup, and end with `inputFailure` when it is not there. A 404 on a known REST path is Drift (exit 3, "stop and file it"); a typo must be exit 2 instead.
+- **A command that calls an Operation once per result** (a detail page per search hit) can meet the site's rate limit: a 429 that outlasts one wait for its `Retry-After` (60 s at most) or the retries ends the run with exit 5 and `blocked: "rate-limit"`. Keep such calls few: give the command a `--limit` flag with a small default (the site's own page size or less) rather than reading every result.
 
 ```ts
 import { z } from "zod";

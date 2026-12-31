@@ -815,6 +815,10 @@ describe("checkSession", () => {
     expect(await checkSession(appWith(() => json({}, 503)), candidate)).toEqual({ ok: false, reason: "the site is not responding right now; try again later" });
   });
 
+  test("a site that limits how often it is asked says to try again in a few minutes, not bot protection (#294)", async () => {
+    expect(await checkSession(appWith(() => json({}, 429)), candidate)).toEqual({ ok: false, reason: "the site is limiting how often it may be asked right now (HTTP 429); try again in a few minutes" });
+  });
+
   test("a bot block says the site refuses the server as automated traffic, not 'try again later' (#95, review)", async () => {
     const wall = () => new Response("<title>Just a moment...</title>", { status: 403, headers: { "content-type": "text/html" } });
     const r = await checkSession(appWith(wall), candidate);

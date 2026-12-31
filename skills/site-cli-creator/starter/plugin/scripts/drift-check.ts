@@ -11,7 +11,7 @@
 //                     while its fix is not released yet)
 //   exit 1/2 (error)  "check: <plugin>:<skill>: the daily check failed (<kind>)", label bug
 //   exit 4 (session)  "ci-session: <plugin>:<skill>: …", label ci-session: the CI session expired
-//   exit 5 (network)  reported in the run's summary only; a sign-in wall (blocked "sign-in-wall") too, until it
+//   exit 5 (network)  reported in the run's summary only; a rate limit (blocked "rate-limit") always; a sign-in wall (blocked "sign-in-wall") too, until it
 //                     has been seen on every run for a day (--walls keeps since when; --dry-run leaves it as it was): then
 //                     "check: <plugin>:<skill>: the daily check failed (sign-in-wall)", label bug; so is Imunify360
 //                     (blocked "imunify360"), which refuses some runners' addresses only, after three days, filed as (blocked)
@@ -111,6 +111,8 @@ export function classify(code: number, stdout: string): Outcome {
   // Killed at its time limit: a hang (a deadlocked renew, a Chrome window that never opens), filed once.
   if (code === TIMED_OUT && !err) return { result: "error", detail: "check timed out", drifts: [], kind: "timeout" };
   if (code === KILLED && !err) return { result: "error", detail: "check was killed by a signal", drifts: [], kind: "crash" };
+  // A rate limit (a 429 past the CLI's wait or retries) passes with time: a day the site did not answer, never filed.
+  if (err?.blocked === "rate-limit") return { result: "network", detail: "the site limited the runner's requests (HTTP 429)", drifts: [], kind: "rate-limit" };
   // A signed-out site's sign-in wall (site.signInWall) comes and goes with how much the runner's address has asked:
   // a day the site did not answer, which a later day's check makes up for, unless it lasts (lastingWall).
   if (err?.blocked === "sign-in-wall") return { result: "network", detail: "the site showed the runner its sign-in page", drifts: [], kind: "sign-in-wall" };

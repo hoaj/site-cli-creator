@@ -22,7 +22,7 @@ import { EXPLORE, markers, shapeFileNames, type CaptureEntry } from "./lib/opera
 import { fail, firstLine, progress, runTool } from "./lib/output";
 import { toolCommand } from "./lib/paths";
 import { blockedBy, CaptureRecorder, type Planned } from "./lib/recorder";
-import { deniedCalls, LoadLog, pageAnswer, refusedPage, type Answered, type PageAnswer } from "./lib/refused-page";
+import { abortedElsewhere, deniedCalls, LoadLog, pageAnswer, refusedPage, type Answered, type PageAnswer } from "./lib/refused-page";
 import { parseHttpUrl, parseOrigin } from "./lib/scaffold";
 import { parseJson, redactPath } from "./lib/shape";
 import { loginHostName } from "../starter/skill/cli/src/runtime/site";
@@ -532,7 +532,7 @@ async function attachRecorder(context: BrowserContext, recorder: CaptureRecorder
       once(`aborted --block request: ${blocked} (not recorded)`);
       abort = true;
     } else if (!plan && !recorder.allowElsewhere(elsewhere)) {
-      once(`aborted write outside the recorded hosts: ${req.method()} ${new URL(req.url()).hostname} (not recorded)`);
+      once(abortedElsewhere(req.method(), new URL(req.url()).hostname));
       abort = true;
     } else if (plan && recorder.shouldAbort(plan)) {
       aborted.add(req);
