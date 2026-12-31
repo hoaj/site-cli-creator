@@ -12,7 +12,7 @@
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { parseFlags } from "./lib/args";
-import { answerSignature, contractName, draftedEffect, draftOperation, operationFileName } from "./lib/draft";
+import { answerSignature, answersAlike, contractName, draftedEffect, draftOperation, operationFileName } from "./lib/draft";
 import { EXPLORE, mergeOperation, type OperationShape } from "./lib/operation-shape";
 import { fail, runTool } from "./lib/output";
 import { parseJson } from "./lib/shape";
@@ -95,7 +95,8 @@ function otherDepths(path: string, shape: OperationShape): { members: AtDepth[];
   const captures = dirname(taskDir);
   const depth = shape.kind === "rest" ? depthOf(shape.path) : null;
   if (!depth || basename(captures) !== "captures") return found;
-  const signature = answerSignature(shape);
+  // The members merged so far: what a leaf leaves untold, a member folded before it tells.
+  let folded = shape;
   for (const task of readdirSync(captures, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort()) {
     const dir = join(captures, task);
     if (dir !== taskDir && (task === EXPLORE || scriptFailed(dir))) continue;
@@ -106,7 +107,10 @@ function otherDepths(path: string, shape: OperationShape): { members: AtDepth[];
       const at = depthOf(other.path);
       if (!at || at.ids === depth.ids || at.prefix.join("/") !== depth.prefix.join("/")) continue;
       const theirs = answerSignature(other);
-      (theirs !== undefined && theirs === signature ? found.members : found.near).push({ file: `captures/${task}/${f}`, shape: other });
+      const ours = answerSignature(folded);
+      const alike = ours !== undefined && theirs !== undefined && answersAlike(ours, theirs);
+      if (alike) folded = mergeOperation(folded, other);
+      (alike ? found.members : found.near).push({ file: `captures/${task}/${f}`, shape: other });
     }
   }
   return found;

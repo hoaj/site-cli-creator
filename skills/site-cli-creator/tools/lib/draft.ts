@@ -81,27 +81,43 @@ function successBody(op: OperationShape): BodyShape | undefined {
   return body;
 }
 
-/** The sorted keys of an object, or of an array's object items; none for any other shape. */
-function keysOf(shape: Shape): string[] | undefined {
-  const object = shape.type === "array" ? shape.items : shape;
-  return object?.type === "object" ? Object.keys(object.fields).sort() : undefined;
+/**
+ * The sorted keys of an object, or of an array's object items; none for a scalar. Undefined when nothing tells them:
+ * `null`, or a list seen only empty (a tree's leaf).
+ */
+function keysOf(shape: Shape): string | undefined {
+  const members = (s: Shape): Shape[] => (s.type === "union" ? s.anyOf : [s]);
+  const told = members(shape)
+    .filter((s) => s.type !== "null")
+    .flatMap((s) => (s.type !== "array" ? [s] : s.items ? members(s.items) : []));
+  if (!told.length) return undefined;
+  return JSON.stringify([...new Set(told.flatMap((s) => (s.type === "object" ? Object.keys(s.fields) : [])))].sort());
 }
+
+export type AnswerSignature = { kind: string; below: Record<string, string | undefined> };
 
 /**
  * What a 2xx answer looks like, for telling one call at several depths from another page (#312): the body kind, plus
  * a JSON object's keys and those one level down, a JSON array's item keys, or the drafted HTML list item. Undefined,
  * so never folded, without a 2xx body or for HTML without a repeated list.
  */
-export function answerSignature(op: OperationShape): string | undefined {
+export function answerSignature(op: OperationShape): AnswerSignature | undefined {
   const body = successBody(op);
   if (body?.kind === "html") {
     const item = draftedListItem(body.outline ?? []);
-    return item && `html:${item}`;
+    return item ? { kind: `html:${item}`, below: {} } : undefined;
   }
-  if (body?.kind !== "json") return body?.kind;
+  if (body?.kind !== "json") return body && { kind: body.kind, below: {} };
   const { shape } = body;
-  const fields = shape.type === "object" ? (keysOf(shape) ?? []).map((k) => [k, keysOf(shape.fields[k]!)]) : keysOf(shape);
-  return `json:${shape.type}:${JSON.stringify(fields)}`;
+  if (shape.type === "array") return { kind: "json:array", below: { items: keysOf(shape) } };
+  if (shape.type !== "object") return { kind: `json:${shape.type}`, below: {} };
+  const keys = Object.keys(shape.fields).sort();
+  return { kind: `json:object:${JSON.stringify(keys)}`, below: Object.fromEntries(keys.map((k) => [k, keysOf(shape.fields[k]!)])) };
+}
+
+/** Whether two answers can be one call's: the same kind, and the same keys wherever both tell them. */
+export function answersAlike(a: AnswerSignature, b: AnswerSignature): boolean {
+  return a.kind === b.kind && Object.entries(a.below).every(([k, keys]) => keys === undefined || b.below[k] === undefined || keys === b.below[k]);
 }
 
 /** HTML strings inside the successful JSON answers, by path. */
