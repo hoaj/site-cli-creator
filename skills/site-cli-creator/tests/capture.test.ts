@@ -1461,6 +1461,28 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
     }
   }, 180_000);
 
+  test("#317 review: a refused or denied Capture kept over a failed one whose write went through names that write's draft-contract command, or says it cannot be drafted, before any advice to remove it", async () => {
+    for (const [path, script, answered] of [["/denied", "loaded.ts", true], ["/walled", "noop.ts", false]] as const) {
+      const skill = join(work, `${path.slice(1)}-over-wrote-skill`);
+      const dir = earlierCapture(skill, "profile-show");
+      writeFileSync(
+        join(dir, "index.json"),
+        JSON.stringify({ task: "profile-show", scriptFailed: true, write: true, wrote: "POST /api/notes", operations: [{ operation: "POST /api/notes", kind: "rest", effect: "write", method: "POST", host: "127.0.0.1", path: "/api/notes", file: "POST-api-notes.shape.json", seen: 1, aborted: 0 }] }) + "\n",
+      );
+      writeFileSync(join(dir, "POST-api-notes.shape.json"), JSON.stringify({ operation: "POST /api/notes", responses: answered ? [{ status: 201, body: { kind: "json" } }] : [] }) + "\n");
+      const r = await capture(skill, ["--script", join(work, script)], path);
+      expect(r.code, path + JSON.stringify(r.out)).toBe(1);
+      expect(r.files).toEqual(["POST-api-notes.shape.json", "index.json"]);
+      const message: string = r.out.error.message;
+      expect(message).not.toContain("(still marked scriptFailed: build nothing on it)");
+      if (answered) {
+        const draft = `draft-contract.ts ${join(dir, "POST-api-notes.shape.json")}`;
+        expect(message).toContain(draft);
+        expect(message.indexOf(draft)).toBeLessThan(message.indexOf(`remove ${dir}`));
+      } else expect(message).toContain("its write POST /api/notes went through before its script failed and was recorded without its answer, so draft-contract cannot draft it: tell the user");
+    }
+  }, 180_000);
+
   test("a refused --explore keeps the earlier explore Capture (#158)", async () => {
     const skill = join(work, "walled-explore-skill");
     const dir = earlierCapture(skill, "explore");

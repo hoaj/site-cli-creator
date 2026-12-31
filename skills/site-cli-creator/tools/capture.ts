@@ -18,7 +18,7 @@ import { parseFlags, requireKebab } from "./lib/args";
 import { allowReadFlags, allowReadLost, BLOCKED_HINT, captureHints, persistedAborted, persistedHint, scriptFailure, unanswered, unansweredHint, type EarlierOperation } from "./lib/capture-hints";
 import { writeJson } from "./lib/manifests";
 import { slugHint } from "./lib/linked-slugs";
-import { EXPLORE, markers, shapeFileNames, type CaptureEntry } from "./lib/operation-shape";
+import { EXPLORE, failedCapture, markers, shapeFileNames, type CaptureEntry } from "./lib/operation-shape";
 import { fail, firstLine, progress, runTool } from "./lib/output";
 import { toolCommand } from "./lib/paths";
 import { blockedBy, isStreamType, CaptureRecorder, type Planned } from "./lib/recorder";
@@ -814,6 +814,15 @@ await runTool(async () => {
   const persisted = options.write ? [] : persistedAborted(operations);
   const allow = [...new Set([...(options.write ? [] : dropped.flags), ...persisted])].filter((a) => !options.allowRead.includes(a));
   const word = (arg: string) => (/^[\w@%+=:,./-]+$/.test(arg) ? arg : `'${arg.replace(/'/g, `'\\''`)}'`);
+  // The write an earlier failed Capture let through, which a kept-Capture error names before any advice to remove it (#317).
+  const earlierFailed = failedEarlier ? failedCapture(dir) : undefined;
+  const earlierDrafts = (earlierFailed?.files ?? []).map((f) => `${toolCommand("draft-contract")} ${word(join(dir, f))}`);
+  const draftable = earlierFailed ? earlierFailed.wrote.filter((w) => !earlierFailed.unanswered.includes(w)) : [];
+  const stillFailed = !failedEarlier
+    ? ""
+    : !earlierFailed?.wrote.length
+      ? " (still marked scriptFailed: build nothing on it)"
+      : ` (still marked scriptFailed${draftable.length ? `; its write ${draftable.join(", ")} went through before its script failed: draft it from that Capture first (${earlierDrafts.join(" and ")})` : ""}${earlierFailed.unanswered.length ? `; its write ${earlierFailed.unanswered.join(", ")} went through before its script failed and was recorded without its answer, so draft-contract cannot draft it: tell the user before any new --write Capture, which would send it again` : ""}; build nothing else on it)`;
   const again = allow.length ? `${toolCommand("capture")} ${options.rerun.map(word).join(" ")} ${allowReadFlags(allow.map(word))}` : undefined;
   // A --script that failed may have waited for data such a query held back: its error says how to let them through.
   // Only for an aborted persisted query: `again` may hold only the earlier Capture's REST --allow-read (a refused re-capture).
@@ -856,7 +865,7 @@ await runTool(async () => {
       : keptFor === "lost"
         ? `${lost.map((l) => l.operation).join(", ")} answered with data in it and now ${lost.length === 1 ? "answers" : "answer"} ${[...new Set(lost.map((l) => l.status))].sort().join(" or ")}, and this Capture's data calls answered only ${denials!.join(" or ")} (sign-in steps aside), so it never replaces an earlier one. If the Task's data is in the page's HTML and you are signed out, sign in and capture again`
         : keptFor === "denied"
-          ? `this Capture's data calls answered only ${denials!.join(" or ")} (sign-in steps aside), and a denied Capture never replaces an earlier one, not even one whose --script failed. If the Task's data is in the page's HTML (a public page whose script only asks who is signed in), remove ${dir} and capture again`
+          ? `this Capture's data calls answered only ${denials!.join(" or ")} (sign-in steps aside), and a denied Capture never replaces an earlier one, not even one whose --script failed. If the Task's data is in the page's HTML (a public page whose script only asks who is signed in), ${earlierFailed?.wrote.length ? "once its write is drafted or the user is told (above), " : ""}remove ${dir} and capture again`
         : keptFor === "allow-read"
           ? `${dropped.lost.join(", ")} went through with --allow-read in it and this Capture aborted ${dropped.lost.length === 1 ? "it" : "them"} without that flag, so it never replaces an earlier one: it would lack ${dropped.lost.length === 1 ? "it" : "them"} and every call the page sends once ${dropped.lost.length === 1 ? "it answers" : "they answer"}. Capture again with ${allowReadFlags(dropped.flags)}, which let the earlier Capture's reads through${again ? " (next is that command)" : ""}`
           : "its --script failed, and a failed Capture never replaces an earlier one: it may have stopped before some of the Task's calls";
@@ -864,7 +873,7 @@ await runTool(async () => {
   // A write that went through before this failure is sent again by the next --write Capture: every failed Capture's error says so (#317).
   const wrote = recorder.wrote;
   const keptSent = wrote ? ` The write ${wrote} went through all the same, and nothing of this Capture was written: a new --write Capture sends it again, so draft it from the earlier Capture if that one holds it, and otherwise tell the user before you run one.` : "";
-  if (kept) fail(`${why}the earlier Capture in ${dir} was kept as it was${failedEarlier ? " (still marked scriptFailed: build nothing on it)" : ""}: ${because}.${keptSent}${suspectNote}${refusedNote}${deniedNote}${blockNote}${keptNext ? "" : persistedNote}`, { ...blocked, ...keptNext, ...(wrote ? { wrote } : {}) });
+  if (kept) fail(`${why}the earlier Capture in ${dir} was kept as it was${stillFailed}: ${because}.${keptSent}${suspectNote}${refusedNote}${deniedNote}${blockNote}${keptNext ? "" : persistedNote}`, { ...blocked, ...keptNext, ...(wrote ? { wrote } : {}) });
   const files = shapeFileNames(operations, new URL(origin).hostname, skillEntries(skillDir, task));
   mkdirSync(dir, { recursive: true });
   clearPreviousCapture(dir);
