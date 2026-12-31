@@ -217,6 +217,8 @@ describe("host, one segment and except (#260)", () => {
     expect(r(`${ORIGIN}/1/indexes/items/`)).toBe(why);
     expect(r(`${ORIGIN}/1/indexes/items/queries`)).toBeUndefined();
     expect(r(`${ORIGIN}/1/indexes/`)).toBeUndefined();
+    expect(r(`${ORIGIN}/1/indexes/a%2Fb`)).toBe(why);
+    expect(r(`${ORIGIN}/1/indexes/a%2fb`)).toBe(why);
     expect(post(makeSite({ never: [{ method: "POST", path: "/1/indexes/*", why: "w" }] }))(`${ORIGIN}/1/indexes/items/queries`)).toBe("w");
     const addObject = defineOperation({ name: "POST /1/indexes/:indexName", effect: "write", rest: { method: "POST", path: "/1/indexes/:indexName" }, variables: z.object({ indexName: z.string() }), response: z.unknown() });
     expect(forbiddenOperation(s, addObject)?.why).toBe(why);
@@ -236,6 +238,7 @@ describe("host, one segment and except (#260)", () => {
     expect(r(`${ORIGIN}/api/saved/7/view`)).toBeUndefined();
     expect(r(`${ORIGIN}/api/search/by-request/x`)).toBe(why);
     expect(r(`${ORIGIN}/api/saved/7/8/view`)).toBe(why);
+    expect(r(`${ORIGIN}/api/saved/a%2Fb/view`)).toBe(why);
     expect(r(`${ORIGIN}/api/order/place`)).toBe(why);
     expect(r(`${ORIGIN}/api/search/by-request%2F..%2F..%2Forder`)).toBe(why);
     expect(forbiddenRequest(s, { method: "GET", url: `${ORIGIN}/api/order/place` })).toBeUndefined();

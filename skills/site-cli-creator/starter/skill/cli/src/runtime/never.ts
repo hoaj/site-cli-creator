@@ -75,13 +75,18 @@ function globRe(path: string): RegExp {
 /**
  * A request path as a server may read it: percent-escapes decoded (an encoded `/` included), repeated
  * slashes collapsed and `.`/`..` segments resolved, so a variable holding `x/../../order/place` does
- * not walk past a rule.
+ * not walk past a rule. With `keepSlash` an encoded `/` stays encoded inside its segment, as a server
+ * that splits before it decodes reads it.
  */
-function normalPath(pathname: string): string {
-  let p = pathname;
-  try {
-    p = decodeURIComponent(pathname);
-  } catch {}
+function normalPath(pathname: string, keepSlash = false): string {
+  const decode = (s: string) => {
+    try {
+      return decodeURIComponent(s);
+    } catch {
+      return s;
+    }
+  };
+  const p = keepSlash ? pathname.split(/(%2f)/i).map((s, i) => (i % 2 ? s : decode(s))).join("") : decode(pathname);
   const segments: string[] = [];
   for (const segment of p.split("/")) {
     if (segment === "..") segments.pop();
@@ -100,8 +105,9 @@ const testOriginHost = (env: Env) => {
 };
 const hostMatches = (rule: NeverRule, hosts: string[]) => rule.host === undefined || hosts.includes(rule.host.toLowerCase());
 const pathMatches = (rule: NeverRule, path: string) => globRe(rule.path!).test(path) && !(rule.except ?? []).some((e) => globRe(e).test(path));
-const ruleMatches = (rule: NeverRule, method: string, hosts: string[], path: string, names: string[]) =>
-  rule.path !== undefined ? methodMatches(rule, method) && hostMatches(rule, hosts) && pathMatches(rule, path) : nameMatches(rule, names);
+/** A path rule holds when it matches any form of the path, with no except entry covering that same form. */
+const ruleMatches = (rule: NeverRule, method: string, hosts: string[], paths: string[], names: string[]) =>
+  rule.path !== undefined ? methodMatches(rule, method) && hostMatches(rule, hosts) && paths.some((p) => pathMatches(rule, p)) : nameMatches(rule, names);
 
 /**
  * The root fields of every mutation in a GraphQL document, aliases resolved: `placeOrder` in
@@ -203,7 +209,7 @@ export function forbiddenRequest(site: Site, req: { method: string; url: string;
   } catch {
     return undefined;
   }
-  const path = normalPath(url.pathname);
+  const paths = [normalPath(url.pathname), normalPath(url.pathname, true)];
   const host = url.hostname.toLowerCase();
   const hosts = host === testOriginHost(env) ? [host, originHost(site)] : [host];
   // Names are read only when a GraphQL rule needs them: most requests are no GraphQL.
@@ -215,7 +221,7 @@ export function forbiddenRequest(site: Site, req: { method: string; url: string;
     if (query) names.push(...graphqlNames({ query }));
     if (req.body) names.push(...bodyNames(req.body));
   }
-  return list.find((r) => ruleMatches(r, req.method, hosts, path, names));
+  return list.find((r) => ruleMatches(r, req.method, hosts, paths, names));
 }
 
 /**
@@ -233,11 +239,11 @@ export function forbiddenOperation(site: Site, op: Operation): NeverRule | undef
   if (op.graphql !== undefined) {
     const names = [op.name, ...graphqlNames({ query: op.graphql })];
     const path = site.graphqlPath ?? "/graphql";
-    return list.find((r) => ruleMatches(r, "POST", hosts, path, names));
+    return list.find((r) => ruleMatches(r, "POST", hosts, [path], names));
   }
   if (!op.rest) return undefined;
   const { method, path } = op.rest;
-  return list.find((r) => ruleMatches(r, method, hosts, path, []));
+  return list.find((r) => ruleMatches(r, method, hosts, [path], []));
 }
 
 const describeRule = (rule: NeverRule) => `${neverRuleLabel(rule)} (${rule.why})`;
