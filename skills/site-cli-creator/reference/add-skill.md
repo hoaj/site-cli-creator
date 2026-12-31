@@ -18,6 +18,8 @@ Done when the skill's Tasks pass `check --writes`, and (outside `new`) the PR, w
 
 For `login`, confirm the maintainer's own account can perform every Task.
 
+**With no person to ask** (an unattended run, [add-task.md](add-task.md#4-card)): **never** and **daily check** are the maintainer's to decide, so the run's instructions give them with the spec (never may be "nothing"); when either is missing, stop here and report instead of guessing. **Proxy** not given is `no`: nothing in the plugin depends on it.
+
 Compare the plugin's `generated.json` `generatedWith` with this generator's version (`.claude-plugin/plugin.json` two levels above `<gen>`). When it is older, offer `upgrade` first, as its own PR ([upgrade.md](upgrade.md)): a skill added now gets this generator's Starter code while the plugin's other parts keep theirs. When it is newer, update the generator first. `add-skill.ts` says the same in `warnings`.
 
 Ask **daily check** with your question tool (AskUserQuestion in Claude Code; else in plain words), every time, as its own question with two options:

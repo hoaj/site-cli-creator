@@ -409,7 +409,11 @@ describe("SPEC behaviours in the skills", () => {
     expect(read(join(GEN, "reference/new.md")).split("\n").find((l) => l.startsWith("Done when"))).toContain("In its own repo, with cards taken from a spec");
     expect(read(join(GEN, "reference/new.md")).split("\n").find((l) => l.startsWith("Done when"))).toContain("Into a shared repo, with cards taken from a spec and no person to accept them, done when its PR is green and reviewed with its cards in its body, unmerged ([add-task.md](add-task.md#4-card))");
     expect(read(join(GEN, "reference/add-skill.md")).split("\n").find((l) => l.startsWith("Done when"))).toContain("or, when the cards came from a spec with no person to accept them, is green and reviewed with its cards in its body ([add-task.md](add-task.md#4-card))");
+    // add-skill step 1 asks the maintainer before any card exists: an unattended run needs those answers from its spec too.
+    const asked = read(join(GEN, "reference/add-skill.md")).split("## 1. Ask")[1]!.split("## 2. Scaffold")[0]!.split("\n").find((l) => l.startsWith("**With no person to ask**"));
+    for (const s of ["[add-task.md](add-task.md#4-card)", "**never** and **daily check**", "when either is missing, stop here and report instead of guessing", "**Proxy** not given is `no`"]) expect(asked).toContain(s);
     const spec = read(join(REPO, "SPEC.md"));
+    expect(spec.split("## 3. The Task loop")[1]!.split("## 4.")[0]).toContain("the `never` list and the daily check among them");
     expect(spec.split("\n").find((l) => l.startsWith("In Claude Code, the agent that runs a mode"))).toContain("cards an unattended run took from a spec");
     expect(spec.split("## 3. The Task loop")[1]!.split("## 4.")[0]).toContain("issues/290");
   });
