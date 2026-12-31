@@ -405,6 +405,8 @@ describe("SPEC behaviours in the skills", () => {
     expect(read(join(GEN, "SKILL.md")).split("## Pull requests")[1]).toContain("cards came from a spec");
     expect(read(join(GEN, "SKILL.md")).split("## The Task loop")[1]!.split("## Rules")[0]).toContain("reference/add-task.md#4-card");
     expect(read(join(GEN, "reference/new.md")).split("## 5. Push")[1]!.split("## 6.")[0]).toContain("commit, but don't push");
+    // Scoped to its own repo: `new --into` also has a step 5, which pushes and opens a PR.
+    expect(read(join(GEN, "reference/new.md")).split("\n").find((l) => l.startsWith("Done when"))).toContain("In its own repo, with cards taken from a spec");
     const spec = read(join(REPO, "SPEC.md"));
     expect(spec.split("\n").find((l) => l.startsWith("In Claude Code, the agent that runs a mode"))).toContain("cards an unattended run took from a spec");
     expect(spec.split("## 3. The Task loop")[1]!.split("## 4.")[0]).toContain("issues/290");
