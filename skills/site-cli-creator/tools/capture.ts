@@ -21,7 +21,7 @@ import { slugHint } from "./lib/linked-slugs";
 import { EXPLORE, markers, shapeFileNames, type CaptureEntry } from "./lib/operation-shape";
 import { fail, firstLine, progress, runTool } from "./lib/output";
 import { toolCommand } from "./lib/paths";
-import { blockedBy, CaptureRecorder, type Planned } from "./lib/recorder";
+import { blockedBy, isStreamType, CaptureRecorder, type Planned } from "./lib/recorder";
 import { abortedElsewhere, deniedCalls, LoadLog, pageAnswer, refusedPage, type Answered, type PageAnswer } from "./lib/refused-page";
 import { parseHttpUrl, parseOrigin } from "./lib/scaffold";
 import { parseJson, redactPath } from "./lib/shape";
@@ -40,6 +40,8 @@ const NOTES = [
 ];
 
 const SETTLE_MS = 5_000;
+/** A call still unanswered when settle gives up that was sent at least this long before is a long poll (#317). */
+const LONG_POLL_MS = 2 * SETTLE_MS;
 
 type PageSummary = { path: string; document?: string; operations: string[] };
 
@@ -445,8 +447,13 @@ async function attachRecorder(context: BrowserContext, recorder: CaptureRecorder
   const suspects = new Set<string>();
   const aborted = new WeakSet<Request>();
   const pending = new Set<Promise<void>>();
-  /** In-scope requests sent but not yet finished or failed. */
-  const inflight = new Set<Request>();
+  /** In-scope requests sent but not yet finished or failed, each with when it was sent. */
+  const inflight = new Map<Request, number>();
+  /** Requests whose answer is a stream (isStreamType). */
+  const streams = new WeakSet<Request>();
+  /** How many page loads each tab has started, and how many it had when each call was sent: a call cancelled by a later one is not the page's own cancel (#317). */
+  const loads = new WeakMap<Page, number>();
+  const sentOn = new WeakMap<Request, number>();
   let open = true;
   const loadLog = new LoadLog();
   /** The answer of each page load the refusal rule reads, read as it answers. */
@@ -508,17 +515,22 @@ async function attachRecorder(context: BrowserContext, recorder: CaptureRecorder
     }
     // Here, not in the route handler: a page load that follows a redirect (a site handing sign-in to its
     // login host) never reaches the route handler, and a write aborted there later is a sign-in suspect.
-    if (isPageLoad(req)) recorder.notePageHost(req.url());
-    else {
+    if (isPageLoad(req)) {
+      recorder.notePageHost(req.url());
       const tab = tabOf(req);
+      if (tab) loads.set(tab, (loads.get(tab) ?? 0) + 1);
+    } else {
+      const tab = tabOf(req);
+      if (tab) sentOn.set(req, loads.get(tab) ?? 0);
       const from = tab && tabAnswers.get(tab);
       if (from) sentFrom.set(req, from);
     }
-    if (planOf(req)) inflight.add(req);
+    if (planOf(req)) inflight.set(req, Date.now());
   });
   // Before the page's own scripts run, so a call a block page sends is told apart from the Task's data (#159).
   context.on("response", (response) => {
     const req = response.request();
+    if (isStreamType(response.headers()["content-type"])) streams.add(req);
     const tab = isPageLoad(req) ? tabOf(req) : undefined;
     if (!tab) return;
     const plan = planOf(req);
@@ -629,7 +641,10 @@ async function attachRecorder(context: BrowserContext, recorder: CaptureRecorder
   context.on("requestfailed", (req) =>
     track(req, async () => {
       const plan = planOf(req);
-      if (plan) recorder.record(plan, { headers: req.headers(), aborted: aborted.has(req) });
+      if (!plan) return;
+      const tab = tabOf(req);
+      const cancelled = !aborted.has(req) && req.failure()?.errorText === "net::ERR_ABORTED" && tab !== undefined && sentOn.get(req) === (loads.get(tab) ?? 0);
+      recorder.record(plan, { headers: req.headers(), aborted: aborted.has(req), ...(cancelled ? { noAnswer: "cancelled" as const } : {}) });
     }),
   );
 
@@ -644,9 +659,10 @@ async function attachRecorder(context: BrowserContext, recorder: CaptureRecorder
       const deadline = Date.now() + SETTLE_MS;
       while ((inflight.size > 0 || pending.size > 0) && Date.now() < deadline) await Bun.sleep(50);
       open = false;
-      for (const req of inflight) {
+      for (const [req, sentAt] of inflight) {
         const plan = planOf(req);
-        if (plan) recorder.record(plan, { headers: req.headers() });
+        const noAnswer = streams.has(req) ? "stream" : Date.now() - sentAt >= LONG_POLL_MS ? "longPoll" : undefined;
+        if (plan) recorder.record(plan, { headers: req.headers(), ...(noAnswer ? { noAnswer } : {}) });
       }
       await loadLog.settle();
     },
@@ -759,8 +775,9 @@ await runTool(async () => {
 
   const operations = recorder.operations();
   const dir = join(skillDir, "captures", task);
-  // A Capture whose --script failed was written only for want of an earlier one (#281): it counts as none, so the next Capture of the Task replaces it.
-  const earlier = captureFiles(dir).length > 0 && !earlierIndex(dir).scriptFailed;
+  // A Capture whose --script failed was written only for want of an earlier one (#281): it counts as none, so the next Capture of the Task replaces it, unless that one was refused or denied, which never replaces any (#317).
+  const failedEarlier = captureFiles(dir).length > 0 && earlierIndex(dir).scriptFailed === true;
+  const earlier = captureFiles(dir).length > 0 && !failedEarlier;
   // Reads the earlier Capture of the Task let through with --allow-read that this one aborted without it: it would
   // replace that Capture with one that lacks them and every call they lead to, so it is kept (cold read 1, #249).
   const dropped =
@@ -794,13 +811,14 @@ await runTool(async () => {
   // Lost data (#221): Operations that had data in the earlier Capture now answer 401 or 403 and nothing has data, so the
   // data calls hold only the site's errors (the page's HTML may have changed all the same: an accepted limit). Failed
   // (#214): a --script that failed stopped partway, so its shapes may lack the Task's other Operations. Without an earlier
-  // Capture (or over one whose --script failed, #281), it is written as usual (refused with earlier data: the refusal as a note; denied: a hint; failed: then exit 1).
+  // Capture (or over one whose --script failed, #281), it is written as usual (refused with earlier data: the refusal as a note; denied: a hint; failed: then exit 1),
+  // except that a refused or a denied Capture keeps a failed one too (#317): any denial, with no comparison.
   // Reads lost for want of --allow-read (dropped) come before a failed --script, which they may have caused.
-  const keptFor = refusal ? "refused" : lost.length ? "lost" : dropped.lost.length ? "allow-read" : scriptError ? "script" : undefined;
-  const kept = keptFor !== undefined && earlier;
+  const keptFor = refusal ? "refused" : lost.length ? "lost" : denials && failedEarlier ? "denied" : dropped.lost.length ? "allow-read" : scriptError ? "script" : undefined;
+  const kept = keptFor !== undefined && (earlier || (failedEarlier && (keptFor === "refused" || keptFor === "denied")));
   const refused = refusal ? refusedPage(refusal, options.headless, kept) : undefined;
   const refusedNote = refused ? ` ${refused}` : "";
-  const denied = denials ? deniedCalls(denials, options.headless, !kept ? "written" : keptFor === "lost" ? "named" : "kept") : undefined;
+  const denied = denials ? deniedCalls(denials, options.headless, !kept ? "written" : keptFor === "lost" || keptFor === "denied" ? "named" : "kept") : undefined;
   const deniedNote = denied ? ` ${denied}` : "";
   const why = scriptError ? `--script failed: ${scriptFailure(scriptError.message)}; ` : "";
   // No refusedNote here: every page load the refusal rule reads is also recorded as an Operation (#163).
@@ -810,11 +828,13 @@ await runTool(async () => {
       ? "this Capture's page load was refused (below), and a refused Capture never replaces an earlier one"
       : keptFor === "lost"
         ? `${lost.map((l) => l.operation).join(", ")} answered with data in it and now ${lost.length === 1 ? "answers" : "answer"} ${[...new Set(lost.map((l) => l.status))].sort().join(" or ")}, and this Capture's data calls answered only ${denials!.join(" or ")} (sign-in steps aside), so it never replaces an earlier one. If the Task's data is in the page's HTML and you are signed out, sign in and capture again`
+        : keptFor === "denied"
+          ? `this Capture's data calls answered only ${denials!.join(" or ")} (sign-in steps aside), and a denied Capture never replaces an earlier one, not even one whose --script failed. If the Task's data is in the page's HTML (a public page whose script only asks who is signed in), remove ${dir} and capture again`
         : keptFor === "allow-read"
           ? `${dropped.lost.join(", ")} went through with --allow-read in it and this Capture aborted ${dropped.lost.length === 1 ? "it" : "them"} without that flag, so it never replaces an earlier one: it would lack ${dropped.lost.length === 1 ? "it" : "them"} and every call the page sends once ${dropped.lost.length === 1 ? "it answers" : "they answer"}. Capture again with ${allowReadFlags(dropped.flags)}, which let the earlier Capture's reads through${again ? " (next is that command)" : ""}`
           : "its --script failed, and a failed Capture never replaces an earlier one: it may have stopped before some of the Task's calls";
   const keptNext = keptFor === "allow-read" && again ? { next: again } : undefined;
-  if (kept) fail(`${why}the earlier Capture in ${dir} was kept as it was: ${because}.${suspectNote}${refusedNote}${deniedNote}${blockNote}${keptNext ? "" : persistedNote}`, { ...blocked, ...keptNext });
+  if (kept) fail(`${why}the earlier Capture in ${dir} was kept as it was${failedEarlier ? " (still marked scriptFailed: build nothing on it)" : ""}: ${because}.${suspectNote}${refusedNote}${deniedNote}${blockNote}${keptNext ? "" : persistedNote}`, { ...blocked, ...keptNext });
   const files = shapeFileNames(operations, new URL(origin).hostname);
   mkdirSync(dir, { recursive: true });
   clearPreviousCapture(dir);

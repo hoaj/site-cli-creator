@@ -387,6 +387,15 @@ const UNANSWERED_PAGE = `<!doctype html><html><body><script>
 fetch("/data/profile").then((r) => r.json()).then(() => { fetch("/never-answers").catch(() => {}); window.loaded = true; });
 </script></body></html>`;
 
+const NO_ANSWER_PAGE = `<!doctype html><html><body><script>
+fetch("/api/stream").then((r) => { r.body.getReader().read(); window.streaming = true; });
+fetch("/api/poll").catch(() => {});
+const c = new AbortController();
+fetch("/api/held-search", { signal: c.signal }).catch(() => {});
+setTimeout(() => c.abort(), 200);
+fetch("/data/profile").then((r) => r.json()).then(() => { window.loaded = true; });
+</script></body></html>`;
+
 function json(body: unknown, init: ResponseInit = {}) {
   return new Response(JSON.stringify(body), {
     ...init,
@@ -462,6 +471,7 @@ beforeAll(() => {
   writeFileSync(join(work, "events.ts"), "export default async (page) => {\n  await page.waitForFunction(() => window.loaded === true);\n  await page.click('#detail');\n  await page.waitForLoadState();\n};\n");
   writeFileSync(join(work, "pf.ts"), "export default async (page) => {\n  await page.click('#signin');\n  await page.waitForURL(/localhost/);\n  await page.waitForFunction(() => window.done === true);\n  if (await page.evaluate(() => window.token) !== 'yes') throw new Error('token exchange blocked');\n};\n");
   writeFileSync(join(work, "pf-stall.ts"), "export default async (page) => {\n  await page.waitForFunction(() => window.done === true);\n  throw new Error('signing in never finished');\n};\n");
+  writeFileSync(join(work, "long-poll.ts"), "export default async (page) => {\n  await page.waitForFunction(() => window.loaded === true && window.streaming === true);\n  await page.waitForTimeout(6_000);\n};\n");
   server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -477,6 +487,16 @@ beforeAll(() => {
       if (url.pathname === "/stuck-stylesheet") return new Response(STUCK_STYLESHEET_PAGE, { headers: { "content-type": "text/html" } });
       if (url.pathname === "/never-answers") {
         srv.timeout(req, 0); // Bun would close the idle connection after 10 s, and `load` would fire
+        return new Promise<Response>(() => {});
+      }
+      if (url.pathname === "/no-answer") return new Response(NO_ANSWER_PAGE, { headers: { "content-type": "text/html" } });
+      if (url.pathname === "/api/stream") {
+        srv.timeout(req, 0);
+        const body = new ReadableStream({ start: (c) => c.enqueue(new TextEncoder().encode("data: 1\n\n")) });
+        return new Response(body, { headers: { "content-type": "text/event-stream" } });
+      }
+      if (url.pathname === "/api/poll" || url.pathname === "/api/held-search") {
+        srv.timeout(req, 0);
         return new Promise<Response>(() => {});
       }
       if (url.pathname === "/guarded") return new Response(GUARDED_PAGE, { headers: { "content-type": "text/html" } });
@@ -1373,6 +1393,33 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
     const third = await capture(skill, ["--script", join(work, "loaded.ts")]);
     expect(third.code, third.stderr).toBe(0);
     expect(index(third).scriptFailed).toBeUndefined();
+  }, 180_000);
+
+  test("#317: a stream still open, a long poll and a call the page cancelled get no capture-again hint and are counted in their shape files", async () => {
+    const r = await capture(join(work, "no-answer-skill"), ["--script", join(work, "long-poll.ts")], "/no-answer");
+    expect(r.code, JSON.stringify(r.out) + r.stderr).toBe(0);
+    expect((r.out.hints ?? []).filter((h: string) => h.includes("recorded without"))).toEqual([]);
+    const shape = (f: string) => JSON.parse(readFileSync(join(r.dir, f), "utf8"));
+    expect(shape("GET-api-stream.shape.json")).toMatchObject({ seen: 1, streams: 1, responses: [] });
+    expect(shape("GET-api-poll.shape.json")).toMatchObject({ longPolls: 1 });
+    expect(shape("GET-api-held-search.shape.json")).toMatchObject({ cancelled: 1 });
+  }, 120_000);
+
+  test("#317: a refused or denied Capture never replaces an earlier one marked scriptFailed: exit 1, the failed Capture kept byte for byte", async () => {
+    for (const [path, script] of [["/walled", "noop.ts"], ["/denied", "loaded.ts"]] as const) {
+      const skill = join(work, `${path.slice(1)}-over-failed-skill`);
+      const dir = earlierCapture(skill, "profile-show");
+      const index = '{"task":"profile-show","scriptFailed":true}\n';
+      writeFileSync(join(dir, "index.json"), index);
+      writeFileSync(join(dir, "GET-planted.shape.json"), '{"planted":true}\n');
+      const r = await capture(skill, ["--script", join(work, script)], path);
+      expect(r.code, path + JSON.stringify(r.out)).toBe(1);
+      expect(r.files).toEqual(["GET-planted.shape.json", "index.json"]);
+      expect(readFileSync(join(dir, "index.json"), "utf8")).toBe(index);
+      expect(readFileSync(join(dir, "GET-planted.shape.json"), "utf8")).toBe('{"planted":true}\n');
+      expect(r.out.error.message).toContain(`the earlier Capture in ${dir} was kept as it was (still marked scriptFailed: build nothing on it)`);
+      if (path === "/denied") expect(r.out.error.message).toContain("a denied Capture never replaces an earlier one, not even one whose --script failed");
+    }
   }, 180_000);
 
   test("a refused --explore keeps the earlier explore Capture (#158)", async () => {

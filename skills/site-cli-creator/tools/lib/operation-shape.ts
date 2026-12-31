@@ -72,6 +72,12 @@ export type OperationShape = {
   responses: ResponseShape[];
   seen: number;
   aborted: number;
+  /** Calls recorded without an answer because the page cancelled them itself (not the Capture's abort, no page load in its tab since): a new Capture cannot change that (#317). Absent when none. */
+  cancelled?: number;
+  /** Calls recorded without an answer because it was a stream still open when the Capture ended (#317). Absent when none. */
+  streams?: number;
+  /** Calls still under way when the Capture ended, after waiting LONG_POLL_MS or more: long polls, recorded without an answer (#317). Absent when none. */
+  longPolls?: number;
 };
 
 /** A page load (a `document` request), as against a call (XHR, fetch, event stream) to the same method and path: the Capture keeps them apart (#271). */
@@ -148,6 +154,11 @@ export function mergeOperation(a: OperationShape, b: OperationShape): OperationS
     seen: a.seen + b.seen,
     aborted: a.aborted + b.aborted,
   };
+  for (const k of ["cancelled", "streams", "longPolls"] as const) {
+    const n = (a[k] ?? 0) + (b[k] ?? 0);
+    if (n) merged[k] = n;
+    else delete merged[k];
+  }
   // One ordinary write (a write without --allow-read) keeps a merged Operation a write (#259); an observation that is itself a read keeps the other's (#315).
   const plainWrite = (o: OperationShape) => o.effect === "write" && !o.allowedRead;
   if (!(a.allowedRead || b.allowedRead) || plainWrite(a) || plainWrite(b)) delete merged.allowedRead;

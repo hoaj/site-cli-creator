@@ -943,6 +943,41 @@ describe("draft-contract.ts", () => {
     expect(run(b!).out.source).toContain('  effect: "read",');
   }, 30_000);
 
+  test("#317: in a Capture marked scriptFailed, the write that went through (index.json wrote) drafts with a warning; any other shape is refused, saying the write was already sent", () => {
+    const [write] = capture([{ req: { url: `${ORIGIN}/api/notes`, method: "POST", headers: { "content-type": "application/json" }, postData: json({ text: "x" }) }, body: { id: "n-1" } }]);
+    const [read] = capture([{ req: { url: `${ORIGIN}/api/me` }, body: { id: "x" } }]);
+    const dir = join(work, "sent", "captures", "note-add");
+    mkdirSync(dir, { recursive: true });
+    const writeFile = join(dir, "POST-api-notes.shape.json");
+    const readFile = join(dir, "GET-api-me.shape.json");
+    writeFileSync(writeFile, JSON.stringify(write));
+    writeFileSync(readFile, JSON.stringify(read));
+    writeFileSync(
+      join(dir, "index.json"),
+      JSON.stringify({
+        task: "note-add",
+        scriptFailed: true,
+        write: true,
+        wrote: "POST /api/notes",
+        operations: [
+          { operation: "POST /api/notes", effect: "write", file: "POST-api-notes.shape.json" },
+          { operation: "GET /api/me", effect: "read", file: "GET-api-me.shape.json" },
+        ],
+      }),
+    );
+    const sent = run(writeFile);
+    expect(sent.code, JSON.stringify(sent.out)).toBe(0);
+    expect(sent.out.operation).toBe("POST /api/notes");
+    expect(sent.out.warnings[0]).toContain("--script failed after its write POST /api/notes went through");
+    const other = run(readFile);
+    expect(other.code).toBe(1);
+    expect(other.out.error.message).toContain(
+      "capture the Task again first. Its write POST /api/notes went through before the script failed, so a fresh --write Capture would send it again: draft that write from this Capture first (POST-api-notes.shape.json)",
+    );
+    writeFileSync(writeFile, JSON.stringify({ ...write, responses: [] }));
+    expect(run(writeFile).code).toBe(1);
+  }, 30_000);
+
   test("--help prints the usage and every flag's meaning, exit 0", () => {
     const r = run("--help");
     expect(r.code).toBe(0);

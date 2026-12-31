@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { bodyShape } from "../tools/lib/body-shape";
-import { allowReadLost, captureHints, persistedHint, scriptFailure } from "../tools/lib/capture-hints";
+import { allowReadLost, captureHints, persistedHint, scriptFailure, unanswered } from "../tools/lib/capture-hints";
 import { describeQuery, graphqlFromBody, graphqlFromSearch, isGraphqlPath, NUMBERS_REDACTED, redactQuery } from "../tools/lib/graphql";
 import { shapeFileNames, type OperationShape } from "../tools/lib/operation-shape";
 import { bearerClaims, blockedBy, CaptureRecorder, setCookieNames, type RequestInfo } from "../tools/lib/recorder";
@@ -1496,10 +1496,29 @@ describe("a failed --script's error and calls without an answer (#269, #291)", (
     const facts = { write: false, loginHosts: [], signInHosts: [], suspects: [], blockedElsewhere: [], blockedRequests: [], blockedRedirects: [], sockets: [], explore: false };
     const lost = () => captureHints({ ...facts, operations: r.operations() }).filter((h) => h.includes("recorded without"));
     expect(lost()).toHaveLength(1);
-    expect(lost()[0]).toContain("GET /api/search was recorded without its answer (still loading, or cancelled, when the Capture ended): its shape file has no responses");
+    expect(lost()[0]).toContain("GET /api/search was recorded without its answer (still loading when the Capture ended, or cancelled when its tab loaded another page): its shape file has no responses");
     for (const answered of ["/api/profile", "/api/collect", "/api/live"]) expect(lost()[0]).not.toContain(answered);
     r.record(r.plan(req({ url: `${origin}/api/next` }))!, { headers: {} });
     expect(lost()[0]).toContain("GET /api/search, GET /api/next were recorded without their answers");
+  });
+
+  test("#317: a call the page cancelled, a stream still open and a long poll are counted on the shape and get no capture-again hint; a call with one unexplained miss still does", () => {
+    const r = new CaptureRecorder({ origin: "https://www.shop.example" });
+    const miss = (path: string, noAnswer?: "cancelled" | "stream" | "longPoll") =>
+      r.record(r.plan(req({ url: `https://www.shop.example${path}` }))!, { headers: {}, ...(noAnswer ? { noAnswer } : {}) });
+    miss("/api/typeahead", "cancelled");
+    miss("/api/stream", "stream");
+    miss("/api/poll", "longPoll");
+    miss("/api/poll", "longPoll");
+    miss("/api/search", "cancelled");
+    miss("/api/search");
+    const byName = Object.fromEntries(r.operations().map((o) => [o.operation, o]));
+    expect(byName["GET /api/typeahead"]).toMatchObject({ seen: 1, aborted: 0, cancelled: 1 });
+    expect(byName["GET /api/stream"]).toMatchObject({ seen: 1, streams: 1 });
+    expect(byName["GET /api/poll"]).toMatchObject({ seen: 2, longPolls: 2 });
+    expect(byName["GET /api/search"]).toMatchObject({ seen: 2, cancelled: 1 });
+    expect(byName["GET /api/search"]).not.toHaveProperty("streams");
+    expect(unanswered(r.operations())).toEqual(["GET /api/search"]);
   });
 });
 

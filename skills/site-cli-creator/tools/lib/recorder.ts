@@ -36,6 +36,10 @@ const ASSET_PATH = /\.(?:pbf|mvt|woff2?|ttf|otf|eot|png|jpe?g|gif|webp|avif|svg|
 /** An answer that is a map tile, a font or an image (#307). `application/x-protobuf` alone is not: a site's own protobuf API answers with it. */
 const ASSET_TYPE = /^(?:image\/|font\/|application\/(?:x-)?font-|application\/vnd\.mapbox-vector-tile$)/;
 
+const STREAM_TYPES = new Set(["text/event-stream", "application/x-ndjson", "multipart/x-mixed-replace"]);
+/** Whether a Content-Type names an answer that stays open and keeps sending (#317). */
+export const isStreamType = (contentType: string | undefined) => STREAM_TYPES.has(mediaType(contentType) ?? "");
+
 export type RequestInfo = {
   method: string;
   url: string;
@@ -577,8 +581,8 @@ export class CaptureRecorder {
     return planned.calls.some((c) => c.shape.effect === "write" && (c.shape.operation === op || this.nameOf(c.shape) === op)) || planned.where.some((w) => w.includes(op));
   }
 
-  record(planned: Planned, outcome: { response?: ResponseInfo; aborted?: boolean; headers?: Record<string, string> }) {
-    const { response, aborted = false } = outcome;
+  record(planned: Planned, outcome: { response?: ResponseInfo; aborted?: boolean; headers?: Record<string, string>; noAnswer?: "cancelled" | "stream" | "longPoll" }) {
+    const { response, aborted = false, noAnswer } = outcome;
     const contentType = response ? mediaType(header(response.headers, "content-type")) : undefined;
     let splitBodies: unknown[] | null = null;
     let parsed: ReturnType<typeof parseJson> | undefined;
@@ -615,6 +619,9 @@ export class CaptureRecorder {
       }
       shape.seen = 1;
       shape.aborted = aborted ? 1 : 0;
+      if (noAnswer === "cancelled") shape.cancelled = 1;
+      else if (noAnswer === "stream") shape.streams = 1;
+      else if (noAnswer === "longPoll") shape.longPolls = 1;
       if (contentType === "text/x-component") shape.rsc = true;
       if (response) {
         const body: BodyShape =
