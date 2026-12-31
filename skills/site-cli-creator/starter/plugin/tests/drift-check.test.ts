@@ -59,6 +59,12 @@ describe("classify", () => {
     expect(mixed.drifts.map((d) => d.fingerprint)).toEqual([FP]);
   });
 
+  test("a rate limit (blocked rate-limit) is a day the site did not answer: in the summary only, never filed (#294)", () => {
+    const o = classify(5, JSON.stringify({ error: { kind: "network", message: "m", blocked: "rate-limit" } }));
+    expect(o).toMatchObject({ result: "network", kind: "rate-limit" });
+    expect(planIssues(SKILL, o, [], undefined, [], "acme/shop-plugin")).toEqual([]);
+  });
+
   test("a check killed by its time limit is an error to file once (a hang every day must be seen), and Drift with no Fingerprint is an error (review 1, 3)", () => {
     expect(classify(124, "")).toMatchObject({ result: "error", kind: "timeout" });
     expect(classify(3, "not json")).toMatchObject({ result: "error", kind: "drift" });

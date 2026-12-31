@@ -394,6 +394,12 @@ describe("SPEC behaviours in the skills", () => {
     expect(applyAuth(md, "login")).not.toContain("sign-in-wall");
   });
 
+  test("starter skill SKILL.md never claims the user does a never entry's request on the site: a why says so where it fits (#261, cold read)", () => {
+    const md = read(join(GEN, "starter/skill/SKILL.md"));
+    expect(md).toContain("except what the lines at the end of this list name");
+    expect(md).not.toContain("does on the site");
+  });
+
   test("upgrade's site.ts step says siteTemplateDiff holds both auths' blocks, so a skill takes only its own (#240)", () => {
     const step4 = read(join(GEN, "reference/upgrade.md")).split("## 4. site.ts")[1]?.split("\n## ")[0] ?? "";
     for (const marker of ["//#@login", "//#@none", "//#@end"]) expect(step4).toContain(marker);

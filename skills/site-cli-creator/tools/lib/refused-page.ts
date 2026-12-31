@@ -1,6 +1,6 @@
 // Whether a site refused the Capture's Chrome (#119): what each page load answered, whether anything else
-// answered with data, and the sentence that says so. No Playwright here, so the rule can be tested with
-// plain objects; capture.ts reads the answers.
+// answered with data, the sentence that says so, and the line for a bot challenge's aborted answer. No
+// Playwright here, so the rule can be tested with plain objects; capture.ts reads the answers.
 import { blockSignal } from "../../starter/skill/cli/src/runtime/bot-wall";
 import { parsedBody } from "../../starter/skill/cli/src/runtime/decode-body";
 import { bodyShape } from "./body-shape";
@@ -8,6 +8,19 @@ import { outlineHasData } from "./html-outline";
 
 /** The statuses of a refused page load: the Capture's own rule (ARCHITECTURE §6). */
 const REFUSALS = new Set([403, 429, 503]);
+
+/** Hosts a bot challenge solved in the tab sends its answer to, as a write, and the vendor (#287). */
+const CHALLENGE_ANSWERS: [RegExp, string][] = [
+  [/(?:^|\.)awswaf\.com$/i, "aws-waf"],
+  [/(?:^|\.)challenges\.cloudflare\.com$/i, "cloudflare"],
+];
+
+/** The stderr line for a write aborted outside the recorded hosts; for a bot challenge's answer it names the vendor and the flag (#287). */
+export function abortedElsewhere(method: string, hostname: string): string {
+  const line = `aborted write outside the recorded hosts: ${method} ${hostname} (not recorded)`;
+  const challenge = CHALLENGE_ANSWERS.find(([host]) => host.test(hostname));
+  return challenge ? `${line}: the answer to a bot challenge (${challenge[1]}); if the page stays on the challenge, capture again with --allow-read ${hostname}` : line;
+}
 
 /**
  * How long settle waits for the answer of a page load a call was sent from that never finished (#219). Its answer

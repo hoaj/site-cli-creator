@@ -157,6 +157,8 @@ export async function enableWebMcp(cdp: { send(method: string): Promise<unknown>
 }
 
 const PAGE_TIMEOUT_MS = 30_000;
+/** How long the page may keep loading after `load` (a challenge that reloads), as transport "browser"'s tab (transport.ts). */
+const SETTLE_MS = 5_000;
 /** How long a page has to register the tool after its load: many register it from a script that runs late. */
 const TOOL_WAIT_MS = 10_000;
 /** How long a tool call may run; a write then may have taken effect. */
@@ -167,9 +169,10 @@ const transportError = (code: string) => Object.assign(new Error(`WebMCP failed:
 /**
  * `seen`: the first answer of the site (a document, fetch or XHR on its domain) that refused the sign-in (401, 403) and
  * the first that was down (5xx, 429), since the page opened, since the tab was used again, and since the tool was called
- * once it is.
+ * once it is. A page load's answer counts only until the next one. `doc`: the last answer to a page load of the tab
+ * itself, which says whether it is blocked: a challenge the page solves and reloads past is no block.
  */
-type Tab = { page: Page; cdp: CDPSession; key: string; tools: Map<string, PageTool>; end?: ToolPageEnd; added: Set<() => void>; seen: { refused?: Response; down?: Response } };
+type Tab = { page: Page; cdp: CDPSession; key: string; doc?: Response; tools: Map<string, PageTool>; end?: ToolPageEnd; added: Set<() => void>; seen: { refused?: Response; down?: Response } };
 
 /** The site's own answers a tab watches (Tab.seen): pages and the page's API calls, not its images or scripts. */
 const WATCHED = new Set(["document", "fetch", "xhr"]);
@@ -215,7 +218,13 @@ export function webmcpTransport(site: Site, options: { env: Env }): WebMcpTransp
     if (neverList(site).length > 0) await refuseRedirects(context, page, refuse); // a redirect hop too
     const cdp = await context.newCDPSession(page);
     const opened: Tab = { page, cdp, key, tools: new Map(), added: new Set(), seen: {} };
+    const isPageLoad = (r: Response) => r.request().isNavigationRequest() && r.frame() === page.mainFrame();
     page.on("response", (r) => {
+      if (isPageLoad(r)) {
+        opened.doc = r;
+        if (opened.seen.refused && isPageLoad(opened.seen.refused)) delete opened.seen.refused;
+        if (opened.seen.down && isPageLoad(opened.seen.down)) delete opened.seen.down;
+      }
       if (!WATCHED.has(r.request().resourceType()) || !URL.canParse(r.url()) || !onSiteDomain(domain, new URL(r.url()).hostname)) return;
       const status = r.status();
       if (status === 401 || status === 403) opened.seen.refused ??= r;
@@ -232,12 +241,17 @@ export function webmcpTransport(site: Site, options: { env: Env }): WebMcpTransp
     const url = new URL(path, `${origin}/`).href;
     const answer = await page.goto(url, { waitUntil: "commit", timeout: PAGE_TIMEOUT_MS }).catch(() => null);
     // On some pages `load` never fires (#230): what is still loading is stopped, and the tools registered so far count.
-    if (answer) await page.waitForLoadState("load", { timeout: PAGE_TIMEOUT_MS }).catch(() => page.evaluate(() => window.stop()).catch(() => {}));
+    if (answer) {
+      await page.waitForLoadState("load", { timeout: PAGE_TIMEOUT_MS }).catch(() => page.evaluate(() => window.stop()).catch(() => {}));
+      // A challenge page often sets its cookie and reloads after `load`: let it finish first.
+      await page.waitForLoadState("networkidle", { timeout: SETTLE_MS }).catch(() => {});
+    }
     if (refused) opened.end = { kind: "never", rule: refused };
     else {
       const signedOut = await signedOutNow(page);
-      const blocked = answer ? await blockedBy(answer) : undefined;
-      const status = answer?.status() ?? 0;
+      const last = opened.doc ?? answer;
+      const blocked = last ? await blockedBy(last) : undefined;
+      const status = last?.status() ?? 0;
       if (signedOut) opened.end = { kind: "signed-out", by: signedOut };
       else if (blocked) opened.end = { kind: "blocked", by: blocked };
       else if (await onSignInWall(page)) opened.end = { kind: "blocked", by: SIGN_IN_WALL };
@@ -276,7 +290,7 @@ export function webmcpTransport(site: Site, options: { env: Env }): WebMcpTransp
     if (signedOut) return { kind: "signed-out", by: signedOut, ...mark };
     if (await onSignInWall(t.page)) return { kind: "blocked", by: SIGN_IN_WALL, ...mark };
     const { refused: r, down } = t.seen;
-    const blocked = (r && (await blockedBy(r))) || (down && (await blockedBy(down)));
+    const blocked = (r && (await blockedBy(r))) || (down && (await blockedBy(down))) || (t.doc && (await blockedBy(t.doc)));
     if (blocked) return { kind: "blocked", by: blocked, ...mark };
     if (r) return { kind: "signed-out", by: "status", status: r.status(), ...mark };
     if (down) throw transportError(`${called ? "tool" : "page"}-${down.status()}`);
