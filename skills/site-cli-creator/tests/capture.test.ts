@@ -389,7 +389,8 @@ fetch("/data/profile").then((r) => r.json()).then(() => { fetch("/never-answers"
 
 const NO_ANSWER_PAGE = `<!doctype html><html><body><script>
 fetch("/api/stream").then((r) => { r.body.getReader().read(); window.streaming = true; });
-fetch("/api/poll").catch(() => {});
+fetch("/api/poll").then((r) => r.json()).then(() => fetch("/api/poll?wait=1").catch(() => {}));
+fetch("/api/slow-report").catch(() => {});
 const c = new AbortController();
 fetch("/api/held-search", { signal: c.signal }).catch(() => {});
 setTimeout(() => c.abort(), 200);
@@ -501,7 +502,8 @@ beforeAll(() => {
         const body = new ReadableStream({ start: (c) => c.enqueue(new TextEncoder().encode("data: 1\n\n")) });
         return new Response(body, { headers: { "content-type": "text/event-stream" } });
       }
-      if (url.pathname === "/api/poll" || url.pathname === "/api/held-search") {
+      if (url.pathname === "/api/poll" && !url.searchParams.has("wait")) return json({});
+      if (url.pathname === "/api/poll" || url.pathname === "/api/held-search" || url.pathname === "/api/slow-report") {
         srv.timeout(req, 0);
         return new Promise<Response>(() => {});
       }
@@ -1427,13 +1429,18 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
     expect(index(third).scriptFailed).toBeUndefined();
   }, 180_000);
 
-  test("#317: a stream still open, a long poll and a call the page cancelled get no capture-again hint and are counted in their shape files", async () => {
+  test("#317: a stream still open, a long poll (sent again after an answer) and a call the page cancelled get no capture-again hint and are counted; a slow call sent once keeps the hint", async () => {
     const r = await capture(join(work, "no-answer-skill"), ["--script", join(work, "long-poll.ts")], "/no-answer");
     expect(r.code, JSON.stringify(r.out) + r.stderr).toBe(0);
-    expect((r.out.hints ?? []).filter((h: string) => h.includes("recorded without"))).toEqual([]);
+    const lost = (r.out.hints ?? []).filter((h: string) => h.includes("recorded without"));
+    expect(lost).toHaveLength(1);
+    expect(lost[0]).toStartWith("GET /api/slow-report was recorded without its answer");
     const shape = (f: string) => JSON.parse(readFileSync(join(r.dir, f), "utf8"));
     expect(shape("GET-api-stream.shape.json")).toMatchObject({ seen: 1, streams: 1, responses: [] });
-    expect(shape("GET-api-poll.shape.json")).toMatchObject({ longPolls: 1 });
+    expect(shape("GET-api-poll.shape.json")).toMatchObject({ seen: 2, longPolls: 1 });
+    expect(shape("GET-api-poll.shape.json").responses).toHaveLength(1);
+    expect(shape("GET-api-slow-report.shape.json")).toMatchObject({ seen: 1, responses: [] });
+    expect(shape("GET-api-slow-report.shape.json")).not.toHaveProperty("longPolls");
     expect(shape("GET-api-held-search.shape.json")).toMatchObject({ cancelled: 1 });
   }, 120_000);
 

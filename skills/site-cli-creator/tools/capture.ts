@@ -40,8 +40,6 @@ const NOTES = [
 ];
 
 const SETTLE_MS = 5_000;
-/** A call still unanswered when settle gives up that was sent at least this long before is a long poll (#317). */
-const LONG_POLL_MS = 2 * SETTLE_MS;
 
 type PageSummary = { path: string; document?: string; operations: string[] };
 
@@ -450,8 +448,12 @@ async function attachRecorder(context: BrowserContext, recorder: CaptureRecorder
   const suspects = new Set<string>();
   const aborted = new WeakSet<Request>();
   const pending = new Set<Promise<void>>();
-  /** In-scope requests sent but not yet finished or failed, each with when it was sent. */
-  const inflight = new Map<Request, number>();
+  /** In-scope requests sent but not yet finished or failed. */
+  const inflight = new Set<Request>();
+  /** The keys (`plan.calls[].key`) of the Operations that got an answer in this Capture: what tells a long poll's next round (#317). */
+  const answered = new Set<string>();
+  /** Requests sent after an earlier call of each of their Operations had answered: a long poll's next round when never answered (#317). */
+  const repeats = new WeakSet<Request>();
   /** Requests whose answer is a stream (isStreamType). */
   const streams = new WeakSet<Request>();
   /** How many page loads each tab has started, and how many it had when each call was sent: a call cancelled by a later one is not the page's own cancel (#317). */
@@ -528,11 +530,16 @@ async function attachRecorder(context: BrowserContext, recorder: CaptureRecorder
       const from = tab && tabAnswers.get(tab);
       if (from) sentFrom.set(req, from);
     }
-    if (planOf(req)) inflight.set(req, Date.now());
+    const planned = planOf(req);
+    if (planned) {
+      inflight.add(req);
+      if (planned.calls.length > 0 && planned.calls.every((c) => answered.has(c.key))) repeats.add(req);
+    }
   });
   // Before the page's own scripts run, so a call a block page sends is told apart from the Task's data (#159).
   context.on("response", (response) => {
     const req = response.request();
+    for (const c of planOf(req)?.calls ?? []) answered.add(c.key);
     if (isStreamType(response.headers()["content-type"])) streams.add(req);
     const tab = isPageLoad(req) ? tabOf(req) : undefined;
     if (!tab) return;
@@ -662,9 +669,9 @@ async function attachRecorder(context: BrowserContext, recorder: CaptureRecorder
       const deadline = Date.now() + SETTLE_MS;
       while ((inflight.size > 0 || pending.size > 0) && Date.now() < deadline) await Bun.sleep(50);
       open = false;
-      for (const [req, sentAt] of inflight) {
+      for (const req of inflight) {
         const plan = planOf(req);
-        const noAnswer = streams.has(req) ? "stream" : Date.now() - sentAt >= LONG_POLL_MS ? "longPoll" : undefined;
+        const noAnswer = streams.has(req) ? "stream" : repeats.has(req) ? "longPoll" : undefined;
         if (plan) recorder.record(plan, { headers: req.headers(), ...(noAnswer ? { noAnswer } : {}) });
       }
       await loadLog.settle();

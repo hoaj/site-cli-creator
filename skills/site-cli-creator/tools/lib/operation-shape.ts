@@ -76,7 +76,7 @@ export type OperationShape = {
   cancelled?: number;
   /** Calls recorded without an answer because it was a stream still open when the Capture ended (#317). Absent when none. */
   streams?: number;
-  /** Calls still under way when the Capture ended, after waiting LONG_POLL_MS or more: long polls, recorded without an answer (#317). Absent when none. */
+  /** Calls still under way when the Capture ended that were sent after an earlier call of the same Operation in this Capture had answered (a long poll's next round), recorded without an answer (#317). Absent when none. */
   longPolls?: number;
 };
 
