@@ -398,6 +398,18 @@ describe("SPEC behaviours in the skills", () => {
     expect(read(join(REPO, "SPEC.md")).split("## 3. The Task loop")[1]!.split("## 4.")[0]).toContain("issues/279");
   });
 
+  test("an unattended run takes its cards from a spec, writes them in the PR and leaves it unmerged until the maintainer accepts them (#290)", () => {
+    const card = read(join(GEN, "reference/add-task.md")).split("## 4. Card")[1]!.split("## 5. Generate")[0]!;
+    for (const s of ["**Without a person to accept it**", "under a `## Cards` heading", "stop and report instead of guessing", "[merge.md](merge.md#3-merge)", "[new.md](new.md#5-push)"]) expect(card).toContain(s);
+    expect(read(join(GEN, "reference/merge.md")).split("## 3. Merge")[1]).toContain("cards taken from a spec");
+    expect(read(join(GEN, "SKILL.md")).split("## Pull requests")[1]).toContain("cards came from a spec");
+    expect(read(join(GEN, "SKILL.md")).split("## The Task loop")[1]!.split("## Rules")[0]).toContain("reference/add-task.md#4-card");
+    expect(read(join(GEN, "reference/new.md")).split("## 5. Push")[1]!.split("## 6.")[0]).toContain("commit, but don't push");
+    const spec = read(join(REPO, "SPEC.md"));
+    expect(spec.split("\n").find((l) => l.startsWith("In Claude Code, the agent that runs a mode"))).toContain("cards an unattended run took from a spec");
+    expect(spec.split("## 3. The Task loop")[1]!.split("## 4.")[0]).toContain("issues/290");
+  });
+
   test("contracts.md and call.ts say when a write that got a sign-in page is told to run again (#152)", () => {
     const hosts = read(join(GEN, "reference/contracts.md")).split("\n").find((l) => l.startsWith("- `startUrl`:")) ?? "";
     for (const s of ["(in remote mode, the Owner's new Session)", "no `refresh`, or the renewal does not succeed", "the headless refresh from the profile, never a Chrome window", "already signed in, or neither succeeds", "`next` names `login`"]) expect(hosts).toContain(s);

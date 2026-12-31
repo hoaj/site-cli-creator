@@ -4,7 +4,7 @@ Creates a plugin repo from the Starter code, then its first CLI skill. The perso
 
 A plugin lives in one of two places: the root of **its own repo**, which is also its own marketplace (`--dir`), or the folder `plugins/<plugin>` of a **shared repo** that holds other plugins and one marketplace (`--into`, see [Into a shared repo](#into-a-shared-repo)). Steps 1–6 are for its own repo.
 
-Done when `main` holds the plugin with at least one CLI skill whose Tasks pass `check --writes`, and the `v0.1.0` release workflow (`<plugin>-v0.1.0` in a shared repo) has started.
+Done when `main` holds the plugin with at least one CLI skill whose Tasks pass `check --writes`, and the `v0.1.0` release workflow (`<plugin>-v0.1.0` in a shared repo) has started. With cards taken from a spec and no person to accept them, done when the commit is made and reported, unpushed (step 5).
 
 ## 1. Ask
 
@@ -54,6 +54,8 @@ Run [add-skill.md](add-skill.md) without its version bump and PR steps: everythi
 cd <plugin> && bun install && bun run test
 git add -A && git commit -m "new: <plugin> 0.1.0" && git push -u origin HEAD:main
 ```
+
+**When the cards came from a spec, with no person to accept them** ([add-task.md](add-task.md#4-card)): commit, but don't push. The push to `main` releases `v0.1.0` from cards nobody accepted, and the repo has no `main` yet for a PR to target. Stop and report instead: the cards as that step writes them, the `check --writes` result, the commit, and the push command above (`git push -u origin HEAD:main`) for the maintainer to run once they accept the cards.
 
 The push to `main` starts `release.yml`, which tags `v0.1.0` and builds every CLI skill for five targets. Watch it with `gh run watch <run> --exit-status --repo <owner/name>` (`<run>` from `gh run list --repo <owner/name> --workflow release.yml --limit 1`) and report the result. Until the release exists, a user's `install.sh` says the binary is still being built.
 

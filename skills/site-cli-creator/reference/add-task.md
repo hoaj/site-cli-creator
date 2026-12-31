@@ -2,7 +2,7 @@
 
 Adds one command per Task to an existing CLI skill, reusing its Operations. Triggered by a `feature: <skill>: <Task>` issue or by the maintainer.
 
-Done when every Task is a command that returns the card's output from source, `check --writes` exits 0, and (outside `new` / `add-skill`) the PR, with a minor bump, is reviewed and merged ([merge.md](merge.md)).
+Done when every Task is a command that returns the card's output from source, `check --writes` exits 0, and (outside `new` / `add-skill`) the PR, with a minor bump, is reviewed and merged ([merge.md](merge.md)), or, when the cards came from a spec with no person to accept them, is green and reviewed with its cards in its body ([step 4](#4-card)).
 
 ## 1. State the Tasks
 
@@ -130,6 +130,8 @@ Task 1: "see my subscription and price"
 `output` is the command's JSON with the nullability you decided, and it becomes the command's `output` Zod schema (step 5), so mark every value that can never be empty or zero (a name, an id, an amount above 0) as such on the card: the schema turns that into `.min(1)` or `.positive()`. `effect` is `write` if any used Operation writes; a write command prints a dry run unless `--confirm` is passed.
 
 **A field that may hold another person's data.** On a public site, add a `personal:` line to the card (`personal: <field>, <field>`) naming each output field shaped like a private person's address, phone number, email or name, even when the Capture showed something harmless ([contracts.md](contracts.md#cutting-response-down)). The user decides per field: keep it, coarsen it (a postcode and town instead of a street, parsed in `run()` and said so in the field's `.describe()`), or drop it.
+
+**Without a person to accept it** (an unattended run): when the run's instructions give the Tasks as a spec (noun, verb, flags and output fields), take them as the accepted cards and build. When the spec leaves out something only the maintainer can decide (a write's `effect`, an output field it does not name), stop and report instead of guessing; with no spec at all, stop here and report. Write each card in full in the body of the mode's PR (add-task's, add-skill's or `new --into`'s), under a `## Cards` heading: the command, the output with the nullability and the `.min(1)` or `.positive()` you chose, the kept and dropped Operations with a reason each, `effect`, and the `personal:` line with what you built for each field (as the spec says; the maintainer may still choose to coarsen or drop it). That PR stops green and reviewed, unmerged, until the maintainer accepts the cards there ([merge.md](merge.md#3-merge)); `new` in its own repo, which opens no PR, stops before its push ([new.md](new.md#5-push)).
 
 ## 5. Generate
 
