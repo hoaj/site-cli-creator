@@ -1032,6 +1032,25 @@ describe("draft-contract.ts", () => {
     const r = run(plantAll("leaf-first", [{ items: [] }, { items: [{ name: "x" }] }, { items: [{ price: 1 }] }])[0]!);
     expect(r.out.depths).toEqual(["GET /api/tree/:id", "GET /api/tree/:id/:id"]);
     expect(r.out.source).toContain("so not folded in: GET /api/tree/:id/:id/:id (");
+    // The third depth folds with the empty one, into a Contract of the same name.
+    expect(r.out.source).toContain("Some of those fold too");
+  }, 30_000);
+
+  test("two groups of depths that each fold are told to name :path+ apart (#312)", () => {
+    const dir = join(work, "two-groups", "captures", "tree");
+    mkdirSync(dir, { recursive: true });
+    const list = { items: [{ name: "x" }], total: 1 };
+    const item = { id: "x", price: 1 };
+    const files = [list, list, list, undefined, item, item].map((body, i) => {
+      const file = join(dir, `${i + 1}.shape.json`);
+      if (body) writeFileSync(file, JSON.stringify(capture([{ req: { url: `${ORIGIN}/api/tree${"/1001".repeat(i + 1)}` }, body }])[0]));
+      return file;
+    });
+    for (const file of [files[0]!, files[4]!]) {
+      const r = run(file);
+      expect(r.out.operation).toBe("GET /api/tree/:path+");
+      expect(r.out.source).toContain("Some of those fold too, into a separate Contract with this same name: give each Contract's :path+ its own name, in name and rest.path.");
+    }
   }, 30_000);
 
   test("--help prints the usage and every flag's meaning, exit 0", () => {

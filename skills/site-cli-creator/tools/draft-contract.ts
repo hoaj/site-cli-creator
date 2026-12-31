@@ -142,6 +142,11 @@ function foldDepths(path: string, shape: OperationShape, ownFiles: string[]) {
   }
   if (near.length) {
     notes.push(`  // Also seen at other depths, with a different answer, so not folded in: ${near.map((n) => `${n.shape.method} ${n.shape.path} (${n.file})`).join(", ")}.`);
+    // A near depth that would fold when drafted itself becomes a second :path+ Contract of the same name.
+    const root = dirname(dirname(dirname(path)));
+    if (depths && near.some((n) => otherDepths(join(root, n.file), n.shape).members.length)) {
+      notes.push("  // Some of those fold too, into a separate Contract with this same name: give each Contract's :path+ its own name, in name and rest.path.");
+    }
   }
   return { shape: folded, files: members.map((m) => m.file), notes, depths };
 }
