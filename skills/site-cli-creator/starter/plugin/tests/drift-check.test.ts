@@ -200,6 +200,43 @@ describe("planIssues", () => {
     expect(p!.body).toContain("dailyCheck: false");
   });
 
+  test("a bare 403 on a skill with no sign-in is a possible block of the runner's address, filed as (blocked) after three days; every other auth Drift stays Drift (#299)", () => {
+    const NONE: Skill = { ...SKILL, auth: "none" };
+    const FP403 = "shop:shop:GET /api/items/{id}:auth::403";
+    const check = (...fps: string[]) => classify(3, JSON.stringify({ error: { kind: "drift", message: "m", drifts: fps.map((fingerprint, i) => ({ operation: `op${i}`, fingerprint, diff: [] })) } }));
+    const now = Date.parse("2026-11-17T05:20:00Z");
+    // A day the site did not answer: summary only, and the row starts.
+    const walls: Record<string, string> = {};
+    const day = lastingWall(NONE, check(FP403), walls, now);
+    expect(day).toMatchObject({ result: "network", kind: "http-403" });
+    expect(walls).toEqual({ "shop:shop:http-403": "2026-11-17T05:20:00.000Z" });
+    expect(planIssues(NONE, day, [], undefined, [], "acme/shop-plugin")).toEqual([]);
+    // Two days in a row are no lasting block.
+    expect(lastingWall(NONE, check(FP403), { "shop:shop:http-403": "2026-11-15T05:20:00Z" }, now)).toMatchObject({ result: "network", kind: "http-403" });
+    // The CLI's Drift stands for a 401, a redirect, UNAUTHENTICATED, a 403 beside other Drift or beside an entry with no Fingerprint; each ends the row.
+    for (const o of [check("shop:shop:GET /api/items/{id}:auth::401"), check("shop:shop:GET /api/items/{id}:auth::redirect"), check("shop:shop:listOrders:auth::UNAUTHENTICATED"), check(FP403, FP), check(FP403, "")]) {
+      const w: Record<string, string> = { "shop:shop:http-403": "2026-11-10T05:20:00Z" };
+      expect(lastingWall(NONE, o, w, now)).toBe(o);
+      expect(w).toEqual({});
+    }
+    // A login skill's 403 after a fresh sign-in stays Drift.
+    const login = check(FP403);
+    expect(lastingWall(SKILL, login, {}, now)).toBe(login);
+    // Three days: one check: issue, (blocked), label bug, naming the Fingerprint and how to tell Drift from the runner's address.
+    const lasting = lastingWall(NONE, check(FP403), { "shop:shop:http-403": "2026-11-14T05:30:00Z" }, now);
+    expect(lasting).toMatchObject({ result: "error", kind: "blocked" });
+    const [p] = planIssues(NONE, lasting, [], undefined, [], "acme/shop-plugin");
+    expect(p).toMatchObject({ title: "check: shop:shop: the daily check failed (blocked)", labels: ["bug"] });
+    expect(p!.body).toContain(`\`${FP403}\``);
+    expect(p!.body).toContain("on every run since 2026-11-14T05:30:00Z");
+    expect(p!.body).toContain("skills/shop/bin/shop check");
+    expect(p!.body).toContain("`fix` mode");
+    expect(p!.body).toContain("`SITE_CLI_PROXY` repository secret");
+    expect(p!.body).toContain("dailyCheck: false");
+    // A bot wall's (blocked) issue keeps its own text.
+    expect(planIssues(NONE, classify(5, JSON.stringify({ error: { kind: "network", blocked: "challenge page" } })), [], undefined, [], "acme/shop-plugin")[0]!.body).not.toContain("403");
+  });
+
   test("a secret the workflow does not pass, or one with no session in it, is said in the issue itself", () => {
     const [issue] = planIssues(SKILL, { result: "error", detail: "drift-check.yml does not pass the skill's session", drifts: [], kind: "secret" }, [], undefined, [], "acme/shop-plugin");
     expect(issue!.body).toContain("drift-check.yml does not pass the skill's session");
@@ -430,6 +467,48 @@ test("main: a sign-in wall seen on every run for a day is filed once as a check:
     expect(main(args, exec, {})).toBe(0);
     expect(created).toEqual([]);
     expect(Date.now() - Date.parse(JSON.parse(readFileSync(walls, "utf8"))["shop:shop"])).toBeLessThan(60_000);
+  } finally {
+    err.mockRestore();
+  }
+});
+
+test("main: a bare 403 on a skill with no sign-in opens no Drift issue: only the summary, until every run for three days met it, then one check: issue (#299)", () => {
+  const root = pluginRoot("main-403", "none");
+  const dir = join(tmp, "walls-403");
+  const walls = join(dir, "walls.json");
+  const err = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const FP403 = "shop:shop:GET /api/items/{id}:auth::403";
+    const forbidden = { code: 3, stdout: JSON.stringify({ error: { kind: "drift", message: "m", drifts: [{ operation: "GET /api/items/:id", fingerprint: FP403, diff: [] }] } }), stderr: "" };
+    const created: string[][] = [];
+    const bodies: string[] = [];
+    const exec: Exec = (cmd, opts = {}) => {
+      if (cmd[0] === "bash") return { code: 0, stdout: "", stderr: "" };
+      if (cmd[0] === "gh" && cmd[2] === "list") return { code: 0, stdout: "[]", stderr: "" };
+      if (cmd[0] === "gh") {
+        created.push(cmd);
+        bodies.push(opts.stdin ?? "");
+        return { code: 0, stdout: "https://github.com/acme/shop-plugin/issues/9\n", stderr: "" };
+      }
+      return forbidden;
+    };
+    const args = ["--root", root, "--repo", "acme/shop-plugin", "--walls", walls];
+    const hoursAgo = (h: number) => new Date(Date.now() - h * 3600_000).toISOString();
+    const plant = (since: string) => (mkdirSync(dir, { recursive: true }), writeFileSync(walls, JSON.stringify({ "shop:shop:http-403": since })));
+    const titles = () => created.map((c) => c[c.indexOf("--title") + 1]);
+    const summary = join(tmp, "summary-403.md");
+    expect(main(args, exec, { GITHUB_STEP_SUMMARY: summary })).toBe(0);
+    expect(created).toEqual([]);
+    expect(readFileSync(summary, "utf8")).toContain("| shop | 1.2.3 | network |");
+    expect(Date.now() - Date.parse(JSON.parse(readFileSync(walls, "utf8"))["shop:shop:http-403"])).toBeLessThan(60_000);
+    plant(hoursAgo(48));
+    expect(main(args, exec, {})).toBe(0);
+    expect(created).toEqual([]);
+    plant(hoursAgo(69));
+    expect(main(args, exec, {})).toBe(0);
+    expect(titles()).toEqual(["check: shop:shop: the daily check failed (blocked)"]);
+    expect(created[0]).toContain("bug");
+    expect(bodies[0]).toContain(`\`${FP403}\``);
   } finally {
     err.mockRestore();
   }
