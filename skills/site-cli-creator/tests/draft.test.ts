@@ -976,7 +976,7 @@ describe("draft-contract.ts", () => {
     expect(r.out.mergedFrom).toEqual(["captures/tree-a/GET-api-tree-id-id.shape.json", "captures/tree-b/GET-api-tree-id-id-id.shape.json"]);
     expect(r.out.source).toContain('path: "/api/tree/:path+"');
     expect(r.out.source).toContain("Seen at 3 depths and folded into one Contract with :path+");
-    expect(r.out.source).toContain("Also seen at other depths, with a different answer, so not folded in: GET /api/tree/:id/:id/:id/:id (captures/tree-c/GET-api-tree-id-id-id-id.shape.json)");
+    expect(r.out.source).toContain("Also seen at other depths, with a different answer or trailing slash, so not folded in: GET /api/tree/:id/:id/:id/:id (captures/tree-c/GET-api-tree-id-id-id-id.shape.json)");
     expect(r.out.source).not.toContain("children");
     const op = await importDraft("getTree.ts", r.out.source);
     expect(op.variables.safeParse({ path: "a/b" }).success).toBe(true);
@@ -1066,7 +1066,29 @@ describe("draft-contract.ts", () => {
     expect(r.out.operation).toBe("GET /shop/:path+/");
     expect(r.out.depths).toEqual(["GET /shop/:id/", "GET /shop/:id/:id/"]);
     expect(r.out.source).toContain('path: "/shop/:path+/"');
-    expect(r.out.source).toContain("Also seen at other depths, with a different answer, so not folded in: GET /shop/:id/:id/:id/");
+    expect(r.out.source).toContain("Also seen at other depths, with a different answer or trailing slash, so not folded in: GET /shop/:id/:id/:id/");
+  }, 30_000);
+
+  test("a depth whose trailing slash differs from the drafted shape's is not folded in, only named, and the folded path keeps the slash (#312 review)", () => {
+    const listing = `<ul class="products">${[1, 2].map(() => `<li class="product"><a class="t" href="/p/1">P</a></li>`).join("")}</ul>`;
+    const plant = (path: string, file: string) => {
+      const r = new CaptureRecorder({ origin: ORIGIN });
+      const plan = r.plan({ method: "GET", url: `${ORIGIN}${path}`, headers: {}, postData: null, resourceType: "document" })!;
+      r.record(plan, { response: { status: 200, headers: { "content-type": "text/html" }, body: Buffer.from(listing) } });
+      const dir = join(work, "depths-slash", "captures", "shop");
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, `${file}.shape.json`), JSON.stringify(r.operations()[0]));
+      return join(dir, `${file}.shape.json`);
+    };
+    const first = plant("/shop/1001/", "GET-shop-id");
+    plant("/shop/1001/2002", "GET-shop-id-id");
+    plant("/shop/1001/2002/3003/", "GET-shop-id-id-id");
+    const r = run(first);
+    expect(r.code).toBe(0);
+    expect(r.out.operation).toBe("GET /shop/:path+/");
+    expect(r.out.depths).toEqual(["GET /shop/:id/", "GET /shop/:id/:id/:id/"]);
+    expect(r.out.mergedFrom).toEqual(["captures/shop/GET-shop-id-id-id.shape.json"]);
+    expect(r.out.source).toContain("so not folded in: GET /shop/:id/:id (captures/shop/GET-shop-id-id.shape.json)");
   }, 30_000);
 
   /** Plants the same path at two depths with their own answers, drafts the first and expects the second only named. */
@@ -1085,7 +1107,7 @@ describe("draft-contract.ts", () => {
     expect(r.code).toBe(0);
     expect(r.out.operation).toBe("GET /x/:id");
     expect(r.out.depths).toBeUndefined();
-    expect(r.out.source).toContain("Also seen at other depths, with a different answer, so not folded in: GET /x/:id/:id (captures/apart/1.shape.json)");
+    expect(r.out.source).toContain("Also seen at other depths, with a different answer or trailing slash, so not folded in: GET /x/:id/:id (captures/apart/1.shape.json)");
   };
 
   test("two depths answering arrays with different item keys are not folded (#312)", () => {

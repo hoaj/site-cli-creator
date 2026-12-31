@@ -79,7 +79,7 @@ type AtDepth = { file: string; shape: OperationShape };
 
 /**
  * The same method and host at other depths, in the skill's Captures (the drafted shape's own Task included): `members`
- * answer as the drafted shape does, `near` do not. Never captures/explore/ (unless drafted from) nor a failed Capture,
+ * answer as the drafted shape does and end as it does (with a trailing slash or without), `near` do not. Never captures/explore/ (unless drafted from) nor a failed Capture,
  * nor a page load for a call or a call for a page load (#271). `pageLoadUnder`: for a call, whether a page load sits at any
  * depth under its prefix there, so a folded call is named apart (#271).
  */
@@ -104,6 +104,10 @@ function otherDepths(path: string, shape: OperationShape): { members: AtDepth[];
       // A page load and a call (#271) are never one Operation, at any depth.
       if (other.path === shape.path || pageLoad(other) !== pageLoad(shape)) continue;
       if (!at || at.ids === depth.ids || at.prefix.join("/") !== depth.prefix.join("/")) continue;
+      if (at.slash !== depth.slash) {
+        found.near.push({ file: `captures/${task}/${f}`, shape: other });
+        continue;
+      }
       const theirs = answerSignature(other);
       const ours = answerSignature(folded);
       const alike = ours !== undefined && theirs !== undefined && answersAlike(ours, theirs);
@@ -143,7 +147,7 @@ function foldDepths(path: string, shape: OperationShape, ownFiles: string[]) {
     folded = { ...folded, path: foldedPath, operation: `${folded.method} ${foldedPath}` };
   }
   if (near.length) {
-    notes.push(`  // Also seen at other depths, with a different answer, so not folded in: ${near.map((n) => `${n.shape.method} ${n.shape.path} (${n.file})`).join(", ")}.`);
+    notes.push(`  // Also seen at other depths, with a different answer or trailing slash, so not folded in: ${near.map((n) => `${n.shape.method} ${n.shape.path} (${n.file})`).join(", ")}.`);
     // A near depth that would fold when drafted itself becomes a second :path+ Contract of the same name.
     const apart = depths ? near.filter((n) => otherDepths(join(root, n.file), n.shape).members.length) : [];
     if (apart.length) {
