@@ -1016,10 +1016,13 @@ describe("draft-contract.ts", () => {
       expectNotFolded(name, "text/html", `${open}${shared}${close}<main><h1 class="name">N</h1></main>`, `${open}${shared}${close}<main><p class="price">P</p></main>`);
   }, 30_000);
 
-  test("answers that tell no keys are not folded: a body neither JSON nor HTML, an array seen only empty or of scalars (#312)", () => {
+  test("answers that tell no keys are not folded: a body neither JSON nor HTML, an array seen only empty or of scalars, a top-level scalar (#312)", () => {
     expectNotFolded("apart-text", "text/plain", "a", "b");
     expectNotFolded("apart-empty-arrays", "application/json", [], []);
     expectNotFolded("apart-scalar-arrays", "application/json", [1], [2]);
+    expectNotFolded("apart-numbers", "application/json", "1", "2");
+    expectNotFolded("apart-nulls", "application/json", "null", "null");
+    expectNotFolded("apart-booleans", "application/json", "true", "false");
   }, 30_000);
 
   test("a depth whose object holds an empty or null list folds with the others; a top-level empty array and two answers that differ do not (#312)", () => {
