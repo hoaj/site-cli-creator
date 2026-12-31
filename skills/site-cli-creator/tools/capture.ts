@@ -837,7 +837,10 @@ await runTool(async () => {
           ? `${dropped.lost.join(", ")} went through with --allow-read in it and this Capture aborted ${dropped.lost.length === 1 ? "it" : "them"} without that flag, so it never replaces an earlier one: it would lack ${dropped.lost.length === 1 ? "it" : "them"} and every call the page sends once ${dropped.lost.length === 1 ? "it answers" : "they answer"}. Capture again with ${allowReadFlags(dropped.flags)}, which let the earlier Capture's reads through${again ? " (next is that command)" : ""}`
           : "its --script failed, and a failed Capture never replaces an earlier one: it may have stopped before some of the Task's calls";
   const keptNext = keptFor === "allow-read" && again ? { next: again } : undefined;
-  if (kept) fail(`${why}the earlier Capture in ${dir} was kept as it was${failedEarlier ? " (still marked scriptFailed: build nothing on it)" : ""}: ${because}.${suspectNote}${refusedNote}${deniedNote}${blockNote}${keptNext ? "" : persistedNote}`, { ...blocked, ...keptNext });
+  // A write that went through before this failure is sent again by the next --write Capture: every failed Capture's error says so (#317).
+  const wrote = recorder.wrote;
+  const keptSent = wrote ? ` The write ${wrote} went through all the same, and nothing of this Capture was written: a new --write Capture sends it again, so draft it from the earlier Capture if that one holds it, and otherwise tell the user before you run one.` : "";
+  if (kept) fail(`${why}the earlier Capture in ${dir} was kept as it was${failedEarlier ? " (still marked scriptFailed: build nothing on it)" : ""}: ${because}.${keptSent}${suspectNote}${refusedNote}${deniedNote}${blockNote}${keptNext ? "" : persistedNote}`, { ...blocked, ...keptNext, ...(wrote ? { wrote } : {}) });
   const files = shapeFileNames(operations, new URL(origin).hostname);
   mkdirSync(dir, { recursive: true });
   clearPreviousCapture(dir);
@@ -879,7 +882,14 @@ await runTool(async () => {
   writeJson(join(dir, "index.json"), index);
 
   const unansweredNote = scriptError ? unanswered(operations) : [];
-  if (scriptError) fail(`--script failed: ${scriptFailure(scriptError.message)} (shapes so far written to ${dir}, marked scriptFailed in its index.json: build nothing on them; the next Capture of the Task replaces them).${suspectNote}${refusedNote}${deniedNote}${blockNote}${unansweredNote.length ? ` ${unansweredHint(unansweredNote)}` : ""}${persistedNote}`, blocked);
+  if (scriptError) {
+    // What draft-contract drafts from a failed Capture: the write that went through, when its answer was recorded (#317).
+    const drafts = operations.flatMap((op, i) => (wrote?.split(", ").includes(op.operation) && op.effect === "write" && op.responses.length ? [`${toolCommand("draft-contract")} ${word(join(dir, files[i] as string))}`] : []));
+    const state = !wrote
+      ? `(shapes so far written to ${dir}, marked scriptFailed in its index.json: build nothing on them; the next Capture of the Task replaces them).`
+      : `(shapes so far written to ${dir}, marked scriptFailed in its index.json). The write ${wrote} went through before the script failed, so a new --write Capture would send it again: ${drafts.length ? `draft it from this Capture first (${drafts.join(" and ")}) and build nothing else on these shapes` : "it was recorded without its answer, so draft-contract cannot draft it: tell the user before you run one"}.`;
+    fail(`--script failed: ${scriptFailure(scriptError.message)} ${state}${suspectNote}${refusedNote}${deniedNote}${blockNote}${unansweredNote.length ? ` ${unansweredHint(unansweredNote)}` : ""}${persistedNote}`, { ...blocked, ...(wrote ? { wrote } : {}) });
+  }
   const hints = captureHints({
     origin,
     refused,

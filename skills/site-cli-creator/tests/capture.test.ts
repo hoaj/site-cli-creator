@@ -416,6 +416,7 @@ beforeAll(() => {
   work = mkdtempSync(join(tmpdir(), "capture-test-"));
   writeFileSync(join(work, "script.ts"), SCRIPT);
   writeFileSync(join(work, "loaded.ts"), "export default async (page) => {\n  await page.waitForFunction(() => window.loaded === true);\n};\n");
+  writeFileSync(join(work, "broken-write.ts"), `${SCRIPT.replace("export default", "const run =")}\nexport default async (page) => {\n  await run(page);\n  throw new Error('nope after the write');\n};\n`);
   writeFileSync(join(work, "broken.ts"), "export default async () => { throw new Error('nope'); };\n");
   writeFileSync(join(work, "signed-in.ts"), "export default async (page) => {\n  await page.waitForFunction(() => !!window.loaded);\n  const state = await page.evaluate(() => window.loaded);\n  if (state !== 'yes') throw new Error('page did not load: ' + state);\n};\n");
   // Opens the shop in a second window, closes the Task window, then never finishes on its own.
@@ -787,6 +788,26 @@ describe.skipIf(!hasChrome)("capture.ts against a local site", () => {
     const add = JSON.parse(readFileSync(join(r.dir, "addNote.shape.json"), "utf8"));
     expect(add.aborted).toBe(1);
   }, 120_000);
+
+  test("#317: a --write Capture whose --script fails after the write names it and how to draft it; kept over an earlier Capture, it says the write went through", async () => {
+    writesReceived = [];
+    const skill = join(work, "failed-write-skill");
+    const first = await capture(skill, ["--script", join(work, "broken-write.ts"), "--write"]);
+    expect(first.code).toBe(1);
+    assertNoValues(first.everything);
+    expect(writesReceived).toEqual(["POST /api/notes"]);
+    expect(first.out.error.wrote).toBe("POST /api/notes");
+    expect(first.out.error.message).toContain("The write POST /api/notes went through before the script failed, so a new --write Capture would send it again: draft it from this Capture first");
+    expect(first.out.error.message).toContain(join(first.dir, "POST-api-notes.shape.json"));
+    expect(first.out.error.message).not.toContain("the next Capture of the Task replaces them");
+
+    const over = join(work, "failed-write-earlier-skill");
+    earlierCapture(over, "profile-show");
+    const second = await capture(over, ["--script", join(work, "broken-write.ts"), "--write"]);
+    expect(second.code).toBe(1);
+    expect(second.out.error.wrote).toBe("POST /api/notes");
+    expect(second.out.error.message).toContain("The write POST /api/notes went through all the same, and nothing of this Capture was written");
+  }, 180_000);
 
   test("read Task on a site that signs in: token and post-login steps go through, other writes do not", async () => {
     writesReceived = [];
