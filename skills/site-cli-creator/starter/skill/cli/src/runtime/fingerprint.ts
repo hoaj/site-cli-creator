@@ -1,7 +1,7 @@
 // Identity of a failure across all users, so the Feedback skill can deduplicate reports.
 // Drift:  plugin:skill:operation:breakType:path:code   (array indices written [], record and
 //         map keys written {} because they are the site's data, e.g. an email or a phone number;
-//         REST params in the operation written {param}, so the only colons are separators:
+//         REST params in the operation written {param}, `:name+` written {name} too, so the only colons are separators:
 //         shop:shop:GET /api/invoices/{id}:http::404)
 //         output Drift (a command's result no longer matches its `output` schema) puts the command's
 //         name where the operation goes, a path from the output schema and the Zod issue code:
@@ -24,7 +24,7 @@ export function driftFingerprint(site: Names, operation: string, breakType: Brea
 
 /** `GET /api/invoices/:id` → `GET /api/invoices/{id}`; GraphQL names pass through. */
 export function operationSegment(operation: string): string {
-  return operation.replace(/:([A-Za-z_$][\w$]*)/g, "{$1}");
+  return operation.replace(/:([A-Za-z_$][\w$]*)\+?/g, "{$1}");
 }
 
 /** The schema at one key, and whether the key is a declared field name (true) or the site's data (false). */

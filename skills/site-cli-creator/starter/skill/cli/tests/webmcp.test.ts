@@ -208,6 +208,14 @@ describe("a WebMCP Operation's call", () => {
     expect(writes.invoked).toHaveLength(3);
   });
 
+  test("a page that answered 429 through every retry is network with blocked rate-limit (#294)", async () => {
+    const down = (code: string) => Object.assign(new Error("x"), { code });
+    const tools = fakeTools([down("browser-page-429"), down("browser-page-429"), down("browser-page-429")]);
+    const e = await failure(toolClient(tools).c.call(findNotes, { word: "planted" }));
+    expect([e.kind, e.details.blocked, e.fingerprint]).toEqual(["network", "rate-limit", undefined]);
+    expect(tools.invoked).toHaveLength(3);
+  });
+
   test("check: a page that answered 5xx is tried again, then network, never webmcp Drift", async () => {
     const tools = fakeTools();
     let n = 0;

@@ -167,15 +167,9 @@ describe("regen.ts", () => {
     const r = regen(skill);
     expect(r.code).toBe(0);
     expect(r.out.needsChrome).toBe(true);
-    expect(r.out.operations).toEqual([
-      { name: "addNote", effect: "write" },
-      { name: "getAccount", effect: "read" },
-      { name: "listInvoices", effect: "read" },
-    ]);
-    expect(r.out.commands).toEqual([
-      { name: "note add", write: true },
-      { name: "subscription show", write: false },
-    ]);
+    expect(r.out.operations).toBe(3);
+    expect(r.out.commands).toBe(2);
+    expect(r.out.changed).toEqual(["cli/src/registry.ts", "SKILL.md"]);
     const registry = readFileSync(join(skill, "cli/src/registry.ts"), "utf8");
     expect(registry).toContain("export const operations = [addNote, getAccount, listInvoices];");
     expect(registry).toContain("export const commands = [noteAddCommand, subscriptionShowCommand];");
@@ -210,7 +204,7 @@ describe("regen.ts", () => {
     expect(r.out.hints[0]).toContain("note add");
     expect(r.out.hints[0]).not.toContain("subscription show");
     expect(r.out.hints[0]).not.toContain("predates");
-    expect(r.stderr).toContain("hint: no output schema on: note add");
+    expect(r.stderr).not.toContain("hint:");
     const added = join(skill, "cli/src/commands/note-add.ts");
     writeFileSync(added, readFileSync(added, "utf8").replace("run:", 'output: "{ok: boolean}", run:'));
     const again = regen(skill);
@@ -265,7 +259,7 @@ describe("regen.ts", () => {
       'GET /api/search/stores is never checked: the needs entry for limit does not fit variables (expected number). Change each constant to fit the variable\'s schema (a REST query variable drafted as z.string() takes { value: "1" }, not { value: 1 }).',
       'GET /api/search/suppliers is never checked: no needs entry for limit. Give each a `needs` entry: { from: "session", key }, { from: "<operation>", pick }, or a constant { value: <json> } that fits the variable\'s schema.',
     ]);
-    expect(r.stderr).toContain("GET /api/search/suppliers is never checked");
+    expect(r.stderr).not.toContain("GET /api/search/suppliers is never checked");
   });
 
   test("an HTML list with no container (in) is a warning: a changed layout would read as an empty list (#102)", () => {
@@ -290,7 +284,7 @@ describe("regen.ts", () => {
     write(join(commands, "deal-mapper.ts"), "export default { toDeal: (d: unknown) => d };\n");
     const r = regen(skill);
     expect(r.code, r.stderr).toBe(0);
-    expect(r.out.commands).toEqual([{ name: "subscription show", write: false }]);
+    expect(r.out.commands).toBe(1);
     const registry = readFileSync(join(skill, "cli/src/registry.ts"), "utf8");
     expect(registry).toContain("export const commands = [subscriptionShowCommand];");
     expect(registry).not.toMatch(/deal/);
@@ -308,11 +302,7 @@ describe("regen.ts", () => {
     write(join(commands, "bills.ts"), `export default { name: "bill list", summary: "Bills.", uses: [], flags: [], run: async () => ({}) };\n`);
     const r = regen(skill);
     expect(r.code, r.stderr).toBe(0);
-    expect(r.out.commands).toEqual([
-      { name: "bill list", write: false },
-      { name: "status", write: false },
-      { name: "subscription show", write: false },
-    ]);
+    expect(r.out.commands).toBe(3);
     const registry = readFileSync(join(skill, "cli/src/registry.ts"), "utf8");
     expect(registry).toContain("export const commands = [billsCommand, statusCommand, subscriptionShowCommand];");
     expect(r.out.warnings).toEqual(['commands/bills.ts holds the command "bill list": name the file bill-list.ts (it is registered as it is).']);
@@ -357,10 +347,10 @@ describe("regen.ts", () => {
     writeFileSync(mdPath, `${SKILL_MD}\n## When NOT to use\n\n- Anyone else's account.\n<!-- never:start -->\n- stale\n<!-- never:end -->\n`);
     const r = regen(skill);
     expect(r.code, r.stderr).toBe(0);
-    expect(r.out.never).toEqual(["POST /api/order/place*", "GraphQL DeleteAccount"]);
+    expect(r.out.never).toBe(2);
     const md = readFileSync(mdPath, "utf8");
     expect(md).toContain(
-      "<!-- never:start -->\n- Placing an order: the user always pays. The CLI never sends `POST /api/order/place*`; the user does it on the site.\n- Deleting the account. The CLI never sends `GraphQL DeleteAccount`; the user does it on the site.\n<!-- never:end -->",
+      "<!-- never:start -->\n- Placing an order: the user always pays. The CLI never sends `POST /api/order/place*`.\n- Deleting the account. The CLI never sends `GraphQL DeleteAccount`.\n<!-- never:end -->",
     );
     expect(md).not.toContain("stale");
 
@@ -371,6 +361,44 @@ describe("regen.ts", () => {
       "SKILL.md has no <!-- never:start --> and <!-- never:end --> markers, so site.never is not listed under ## When NOT to use: add the two lines at the end of that section and run regen again.",
     ]);
     expect(readFileSync(mdPath, "utf8")).toContain("| `shop subscription show`");
+  });
+
+  test("rules with the same why share one bullet naming every request, with no fixed ending; the JSON counts and names the changed files (#261)", () => {
+    const skill = fakeSkill("never-grouped", "none", { getAccount: "read" });
+    writeFileSync(
+      join(skill, "cli/src/site.ts"),
+      `export default {
+  skill: "shop",
+  auth: "none",
+  needsChrome: false,
+  never: [
+    { method: "POST", path: "/*", why: "Writing to the site in any way: the skill only reads" },
+    { method: "PUT", path: "/*", why: "Writing to the site in any way: the skill only reads." },
+    { method: "DELETE", path: "/*", why: "Writing to the site in any way:\\n  the skill only reads" },
+    { graphql: "DeleteAccount", why: "Deleting the account" },
+  ],
+};
+`,
+    );
+    const mdPath = join(skill, "SKILL.md");
+    writeFileSync(mdPath, `${SKILL_MD}\n## When NOT to use\n\n<!-- never:start -->\n<!-- never:end -->\n`);
+    const r = regen(skill);
+    expect(r.code, r.stderr).toBe(0);
+    const md = readFileSync(mdPath, "utf8");
+    expect(md).toContain(
+      "<!-- never:start -->\n- Writing to the site in any way: the skill only reads. The CLI never sends `POST /*`, `PUT /*` or `DELETE /*`.\n- Deleting the account. The CLI never sends `GraphQL DeleteAccount`.\n<!-- never:end -->",
+    );
+    expect(md).not.toContain("the user does it on the site");
+    expect(r.out.changed).toEqual(["cli/src/registry.ts", "SKILL.md"]);
+    expect(r.out.operations).toBe(1);
+    expect(r.out.commands).toBe(1);
+    expect(r.out.never).toBe(4);
+    expect(r.out.registry).toBeUndefined();
+    expect(r.out.skillMd).toBeUndefined();
+    expect(r.stderr).not.toContain("hint:");
+    expect(r.stderr).not.toContain("registry.ts:");
+    expect(regen(skill).out.changed).toEqual([]);
+    expect(runTool(toolPath("regen"), ["--help"]).out.notes.join(" ")).toContain("nothing at the plugin level");
   });
 
   test("a malformed never list is refused like any site.ts problem (#101)", () => {
@@ -425,12 +453,10 @@ describe.skipIf(!realStarterReady)("against the real Starter code and the fixtur
       const r = regen(skill);
       expect(r.code, r.stderr).toBe(0);
       expect(r.out.needsChrome).toBe(true); // addNote is a write
-      const names = r.out.commands.map((c: { name: string }) => c.name);
-      expect(names).toEqual(["invoice list", "invoice show", "note add", "notice list", "subscription show"]);
-      expect(r.out.commands.find((c: { name: string }) => c.name === "note add").write).toBe(true);
+      expect(r.out.commands).toBe(5);
       const md = readFileSync(join(skill, "SKILL.md"), "utf8");
       expect(md).toMatch(/\| `shop note add` \| `--text <text>`[^|]*\| \*\*Write\.\*\*/);
-      expect(md).toContain("`shop invoice list`");
+      for (const name of ["invoice list", "invoice show", "note add", "notice list", "subscription show"]) expect(md).toContain(`\`shop ${name}\``);
       expect(readFileSync(site, "utf8")).toContain("needsChrome: true");
 
       // site.never (#101): regen lists it under When NOT to use, and the plugin's own never-sent test
@@ -440,7 +466,7 @@ describe.skipIf(!realStarterReady)("against the real Starter code and the fixtur
       expect(listed.code, listed.stderr).toBe(0);
       expect(listed.out.warnings).toBeUndefined();
       const notFor = readFileSync(join(skill, "SKILL.md"), "utf8").split("## When NOT to use")[1]!;
-      expect(notFor).toContain("<!-- never:start -->\n- Deleting the account. The CLI never sends `DELETE /api/account*`; the user does it on the site.\n<!-- never:end -->");
+      expect(notFor).toContain("<!-- never:start -->\n- Deleting the account. The CLI never sends `DELETE /api/account*`.\n<!-- never:end -->");
       const neverSent = () =>
         Bun.spawnSync([process.execPath, "test", "tests/never-sent.test.ts"], { cwd: join(skill, "cli"), env: { ...process.env, SITE_CLI_TEST: "1" }, stdout: "pipe", stderr: "pipe" });
       const clean = neverSent();

@@ -1,10 +1,27 @@
-// Whether bot protection refused a request (SPEC §10), read from the answer alone.
+// Whether bot protection, a sign-in wall or a rate limit refused a request (SPEC §10), read from the answer alone.
 
 /**
  * The `blocked` value of a signed-out site's sign-in wall (site.signInWall, recognised in call.ts): no bot protection,
  * and it passes with time rather than with a request that looks more like the browser.
  */
 export const SIGN_IN_WALL = "sign-in-wall";
+
+/**
+ * The `blocked` value of a 429 that outlasted its Retry-After wait or the retries (call.ts, SPEC §10): the site limits how
+ * often it is asked. No bot protection and no bug in the plugin: it passes with time.
+ */
+export const RATE_LIMIT = "rate-limit";
+/** The longest Retry-After the CLI waits for, once; a longer one fails at once (SPEC §10). */
+export const RETRY_AFTER_CAP_MS = 60_000;
+/** A 429's Retry-After in ms: delta-seconds, or an HTTP date (`… GMT`, never below 0); undefined when absent or unreadable. */
+export function retryAfterMs(value: string | null | undefined, now: number): number | undefined {
+  const v = value?.trim();
+  if (!v) return undefined;
+  if (/^\d+$/.test(v)) return Number(v) * 1000;
+  if (!/GMT$/i.test(v)) return undefined;
+  const at = Date.parse(v);
+  return Number.isNaN(at) ? undefined : Math.max(0, at - now);
+}
 
 /**
  * Markers in an answer that is not JSON (readBody gave text) that only a bot protection's challenge
@@ -48,11 +65,14 @@ const BLOCK_HOSTS: [RegExp, string][] = [
 
 /**
  * The bot protection that refused a request, or undefined (SPEC §10): Cloudflare's `cf-mitigated`
- * header (set on a challenge only); a block page's markers in an answer that is not JSON, at any
- * status; a JSON refusal's markers; a captcha wall as a refusal on a page with no sign-in form.
+ * header (set on a challenge only); AWS WAF's `x-amzn-waf-action` header of `challenge` or `captcha`;
+ * a block page's markers in an answer that is not JSON, at any status; a JSON refusal's markers; a captcha wall as a refusal on a page with no sign-in form.
  */
 export function blockSignal(status: number, headers: Headers, body: unknown): string | undefined {
   if (headers.has("cf-mitigated")) return "cloudflare";
+  // AWS WAF sets it on its challenge (often 202 with an empty body) and captcha answers only, at any status.
+  const waf = headers.get("x-amzn-waf-action")?.trim().toLowerCase();
+  if (waf === "challenge" || waf === "captcha") return "aws-waf";
   if (body !== null && typeof body === "object") {
     if (status < 400) return undefined;
     const text = JSON.stringify(body).slice(0, BLOCK_SCAN_CHARS);

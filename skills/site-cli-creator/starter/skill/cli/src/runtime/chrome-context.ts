@@ -175,9 +175,9 @@ export type PageSeen = { request: PageRequest } | { blocked: string } | { none: 
 /** A request as site.never matches it; true when it is forbidden (and the caller aborts it). */
 export type Refuse = (req: { method: string; url: string; body?: string }) => boolean;
 
-/** A Playwright request as site.never matches it (Refuse, signInRefuses). */
+/** A Playwright request as site.never matches it (Refuse, signInRefuses): its URL as sent, without the #fragment Playwright reports (transport.ts tags each fetch with one). */
 export function neverRequest(r: Request): { method: string; url: string; body?: string } {
-  return { method: r.method(), url: r.url(), body: r.postData() ?? undefined };
+  return { method: r.method(), url: r.url().split("#")[0]!, body: r.postData() ?? undefined };
 }
 
 /** A context route that aborts each request whose first URL `refuse` forbids and continues the rest. */
