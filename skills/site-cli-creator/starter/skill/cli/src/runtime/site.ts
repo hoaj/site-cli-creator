@@ -131,6 +131,8 @@ export type SiteConfig = {
   version: string;
   generatedWith: string;
   origin: string;
+  /** The site the user knows, as add-skill's --site (else --origin) wrote it: what the MCP server's instructions, the Server sign-in and Setup pages and the sign-in messages name, when the origin is a service on another host. An http(s) URL; no request goes to it. Absent (a skill made before generator 0.45.0): the origin. */
+  site?: string;
   graphqlPath?: string;
   auth: Auth;
   needsChrome: boolean;
@@ -228,6 +230,9 @@ export function effectiveOrigin(site: Site, env: Env = process.env): string {
   return o.replace(/\/+$/, "");
 }
 
+/** The site texts name (site.site, else the origin). */
+export const siteUrl = (site: Site): string => site.site ?? site.origin;
+
 /** A URL under site.origin, moved to the effective origin. */
 export function rebase(url: string, site: Site, env: Env = process.env): string {
   const from = site.origin.replace(/\/+$/, "");
@@ -241,6 +246,7 @@ export function siteProblems(site: Site): string[] {
   const out: string[] = [];
   if (site.auth !== "login" && site.auth !== "none") out.push(`auth must be "login" or "none"`);
   if (!/^https?:\/\//.test(site.origin)) out.push("origin must be an http(s) URL");
+  if (site.site !== undefined && !(typeof site.site === "string" && /^https?:\/\/[^\s/]/.test(site.site) && URL.canParse(site.site))) out.push("site must be an http(s) URL");
   if (site.auth === "login" && !site.login) out.push(`auth "login" needs a login block`);
   if (site.transport !== undefined && site.transport !== "fetch" && site.transport !== "browser") out.push(`transport must be "fetch" or "browser"`);
   else if (site.browserWindow && site.transport !== "browser") out.push(`browserWindow needs transport "browser"`);
