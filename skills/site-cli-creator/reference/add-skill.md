@@ -2,7 +2,7 @@
 
 Adds `skills/<skill>/` for one site with one login or none. Run it for a new site, or for the same site under a second kind of login (each login is its own CLI skill).
 
-Done when the skill's Tasks pass `check --writes`, and (outside `new`) the PR, with a minor bump, is reviewed and merged ([merge.md](merge.md)).
+Done when the skill's Tasks pass `check --writes`, and (outside `new`) the PR, with a minor bump, is reviewed and merged ([merge.md](merge.md)), or, when the cards came from a spec with no person to accept them, is green and reviewed with its cards in its body ([add-task.md](add-task.md#4-card)).
 
 ## 1. Ask
 
@@ -17,6 +17,8 @@ Done when the skill's Tasks pass `check --writes`, and (outside `new`) the PR, w
 | proxy | whether the CLI needs a proxy: `no` or `yes` (below); no flag, no file | `no` |
 
 For `login`, confirm the maintainer's own account can perform every Task.
+
+**With no person to ask** (an unattended run, [add-task.md](add-task.md#4-card)): **never** and **daily check** are the maintainer's to decide, so the run's instructions give them with the spec (never may be "nothing"); when either is missing, stop here and report instead of guessing. **Proxy** not given is `no`: nothing in the plugin depends on it.
 
 Compare the plugin's `generated.json` `generatedWith` with this generator's version (`.claude-plugin/plugin.json` two levels above `<gen>`). When it is older, offer `upgrade` first, as its own PR ([upgrade.md](upgrade.md)): a skill added now gets this generator's Starter code while the plugin's other parts keep theirs. When it is newer, update the generator first. `add-skill.ts` says the same in `warnings`.
 
