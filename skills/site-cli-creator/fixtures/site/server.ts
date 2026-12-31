@@ -12,6 +12,9 @@
 // instead of refused (the invoice list 200 with none, one invoice 404, GraphQL 200 with data null
 // and a NOT_FOUND error); GET /api/me still answers 401 without a session.
 //
+// GET /notices/<id>: one notice's page; an id that names no notice is redirected (302) to /notices, as a listing
+// site does (#273).
+//
 // Opt-in patterns of real sites, off by default (#249, #250, #251, #247):
 // --persisted apq|safelist: the account page's frontend sends every GraphQL operation (its queries and addNote) with
 //   no query text: operationName, variables and extensions.persistedQuery { version: 1, sha256Hash } (the SHA-256 of
@@ -50,6 +53,7 @@ import {
   nextGroupPage,
   nextPlacePage,
   NOTE_FORM,
+  noticePage,
   noticesPage,
   OAUTH_CLIENT_ID,
   persistedQueries,
@@ -372,6 +376,16 @@ export function startFixtureSite(opts: {
     return html(200, noticesPage(NOTICES, url.searchParams.get("area"), drift === "html-layout" ? "moved" : "list"));
   };
 
+  /** GET /notices/<id>, one notice's page, behind the same gates as the list; an id that names none goes to the list (#273). */
+  const notice = (req: Request, id: string): Response => {
+    if (drift === "auth") return html(401, "<!doctype html><title>Log ind</title><p>Log ind for at se siden.");
+    if (drift === "server-error") return html(500, "<!doctype html><title>Fejl</title><p>Noget gik galt.");
+    if (drift === "rate-limit") return html(429, "<!doctype html><title>For mange</title><p>Prøv igen om lidt.");
+    if (auth === "login" && !sessionOf(req)) return redirect(302, `${loginUrl}/login`);
+    const found = NOTICES.find((n) => n.id === id);
+    return found ? html(200, noticePage(found)) : redirect(302, "/notices");
+  };
+
   /**
    * auth none: the hosted search API the events page asks, on the second host name (#103). It answers only with the key
    * the page's script builds, and allows the site's pages to call it (CORS).
@@ -490,6 +504,8 @@ export function startFixtureSite(opts: {
     if (route === "POST /graphql") return graphql(req, entry);
     if (req.method === "GET" && /^\/api\/invoices(\/[^/]+)?$/.test(url.pathname)) return invoices(req, url);
     if (route === "GET /notices") return notices(req, url);
+    const one = req.method === "GET" ? /^\/notices\/([^/]+)$/.exec(url.pathname) : null;
+    if (one) return notice(req, decodeURIComponent(one[1]!));
     if (auth === "none" && route === "GET /events") return html(200, eventsPage(loginUrl));
     // The public calendar (#112): in both auth modes, with no session and no outage switches.
     if (route === "GET /calendar") return html(200, calendarPage(CALENDAR_EVENTS, drift === "js-var-renamed" ? "events" : "calendarEvents"));

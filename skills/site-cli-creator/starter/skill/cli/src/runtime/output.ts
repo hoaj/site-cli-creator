@@ -122,6 +122,14 @@ export function checkOutput(site: Names, command: Pick<Command, "name" | "output
   });
 }
 
+/** The key the runtime adds to the output when callEach stopped part way (#293), in an MCP tool's `outputSchema`. */
+export const PARTIAL_JSON_SCHEMA = {
+  type: "object",
+  description: "Present only when the site's sign-in wall or rate limit stopped the command part way: the result is incomplete",
+  properties: { reason: { type: "string", enum: ["sign-in-wall", "rate-limit"] } },
+  required: ["reason"],
+};
+
 /**
  * The command's output as the JSON Schema of an MCP tool's `outputSchema`, or undefined when there
  * is none, its root is no object (MCP needs `type: "object"`; the result then prints as before), or
@@ -142,7 +150,9 @@ export function outputJsonSchema(command: Pick<Command, "name" | "output">): Rec
   try {
     if (command.output.safeParse(undefined).success) return undefined;
     const { $schema: _, ...json } = z.toJSONSchema(command.output, { io: "input" }) as Record<string, unknown>;
-    return json.type === "object" ? json : undefined;
+    if (json.type !== "object") return undefined;
+    const properties = (json.properties ?? {}) as Record<string, unknown>;
+    return "partial" in properties ? json : { ...json, properties: { ...properties, partial: PARTIAL_JSON_SCHEMA } };
   } catch {
     return undefined;
   }

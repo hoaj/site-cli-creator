@@ -340,6 +340,25 @@ describe("regen.ts", () => {
     expect(readFileSync(join(skill, "SKILL.md"), "utf8")).toBe(md);
   });
 
+  test("a notFound whose redirectTo is / or a sign-in page is refused, and nothing is written (#273, review)", () => {
+    const skill = fakeSkill("notfound-refused", "login", { getAccount: "read" });
+    writeFileSync(join(skill, "cli/src/site.ts"), `export default {\n  skill: "shop",\n  auth: "login",\n  needsChrome: true,\n  login: { paths: ["/login"] },\n};\n`);
+    for (const [file, redirectTo] of [["getLot", "/login"], ["getNotice", "/"]]) {
+      write(
+        join(skill, `cli/src/operations/${file}.ts`),
+        `import { z } from "zod";\nexport default { name: "GET /${file}/:id", effect: "read", rest: { method: "GET", path: "/${file}/:id" }, notFound: { redirectTo: ${JSON.stringify(redirectTo)} }, variables: z.object({ id: z.string() }), response: z.unknown() };\n`,
+      );
+    }
+    const md = readFileSync(join(skill, "SKILL.md"), "utf8");
+    const r = regen(skill);
+    expect(r.code).toBe(1);
+    expect(r.out.error.message).toContain("operations/getLot.ts: GET /getLot/:id: notFound.redirectTo is one of login.paths");
+    expect(r.out.error.message).toContain("operations/getNotice.ts: GET /getNotice/:id: notFound.redirectTo is the site's front page");
+    expect(r.out.error.message).toContain("Nothing was written.");
+    expect(existsSync(join(skill, "cli/src/registry.ts"))).toBe(false);
+    expect(readFileSync(join(skill, "SKILL.md"), "utf8")).toBe(md);
+  });
+
   test("#271: two operations/ files that export the same name are refused, and nothing is written", () => {
     const skill = fakeSkill("same-name", "none", { getAccount: "read" });
     for (const file of ["getWebshop", "getWebshopFragment"]) {

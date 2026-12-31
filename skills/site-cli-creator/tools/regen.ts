@@ -32,7 +32,7 @@ import {
 import { listsWithoutContainer, noContainerWarning } from "../starter/skill/cli/src/runtime/html";
 import { neverCheckable, neverCheckedWarning } from "../starter/skill/cli/src/runtime/needs";
 import { neverList, neverListProblems, neverProblems } from "../starter/skill/cli/src/runtime/never";
-import type { Operation } from "../starter/skill/cli/src/runtime/operation";
+import { notFoundProblem, type Operation } from "../starter/skill/cli/src/runtime/operation";
 import type { Site } from "../starter/skill/cli/src/runtime/site";
 import { parseJson } from "./lib/shape";
 
@@ -122,6 +122,7 @@ await runTool(async () => {
   if (neverBad.length) fail(`site.ts: ${neverBad.join("; ")}`);
   const operations: { name: string; effect: string }[] = [];
   const forbidden: string[] = [];
+  const notFoundBad: string[] = [];
   /** The files that export each name. */
   const byName = new Map<string, string[]>();
   /** A WebMCP Operation's tool is called from Chrome (#247). */
@@ -133,6 +134,8 @@ await runTool(async () => {
     byName.set(String(op.name), [...(byName.get(String(op.name)) ?? []), file]);
     if (op.webmcp) webmcp = true;
     for (const problem of neverProblems(site as unknown as Site, [op as unknown as Operation])) forbidden.push(`operations/${file}: ${problem}`);
+    const notFound = notFoundProblem(op as unknown as Operation, site as unknown as Site);
+    if (notFound) notFoundBad.push(`operations/${file}: ${notFound}`);
     // The same rule and text as the Starter's `check` (runtime/needs.ts).
     const never = op.effect === "read" ? neverCheckable(op) : undefined;
     if (never) warnings.push(neverCheckedWarning(String(op.name), never));
@@ -152,6 +155,7 @@ await runTool(async () => {
       `site.ts's never list forbids these Operations: ${forbidden.join("; ")}. Delete each such Operation and the commands that use it (the CLI never sends these requests), then run regen again. Nothing was written.`,
     );
   }
+  if (notFoundBad.length) fail(`these Operations declare a notFound the CLI cannot use: ${notFoundBad.join("; ")}. Fix each notFound (contracts.md, Contracts), then run regen again. Nothing was written.`);
   const changed: string[] = [];
   const put = (file: string, label: string, content: string) => {
     if (existsSync(file) && readFileSync(file, "utf8") === content) return;

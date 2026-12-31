@@ -3,11 +3,29 @@ import type { z } from "zod";
 import { Failure } from "./envelope";
 import type { Operation } from "./operation";
 
-/** Performs one Operation: validates variables, sends, classifies, returns the parsed response. */
-export type Call = <O extends Operation>(op: O, vars: z.input<O["variables"]>) => Promise<z.output<O["response"]>>;
+/** What `call` returns for an Operation: its parsed response, or null too when its Contract declares `notFound`. */
+export type CallResult<O extends Operation> = O extends { notFound: object } ? z.output<O["response"]> | null : z.output<O["response"]>;
+
+/**
+ * Performs one Operation: validates variables, sends, classifies, returns the parsed response.
+ * null: the site answered as the Operation's `notFound` says it does for an item that does not exist.
+ */
+export type Call = <O extends Operation>(op: O, vars: z.input<O["variables"]>) => Promise<CallResult<O>>;
+
+/** The most items one callEach takes; a command's `--limit` gets `.max(CALL_EACH_MAX)`. */
+export const CALL_EACH_MAX = 50;
+/** How many of callEach's requests are in flight at once, after the first. */
+export const CALL_EACH_CONCURRENCY = 3;
+
+export type Each<O extends Operation> = { vars: z.input<O["variables"]>; result: z.output<O["response"]> };
+/** Why callEach stopped part way with a partial result (#293). */
+export type PartialReason = "sign-in-wall" | "rate-limit";
+export type CallEach = <O extends Operation>(op: O, varsList: z.input<O["variables"]>[]) => Promise<Each<O>[]>;
 
 export type CommandCtx = {
   call: Call;
+  /** One read Operation per item, at most CALL_EACH_CONCURRENCY at once; notFound items are skipped; results in input order. */
+  callEach: CallEach;
   /** Chain-root ids saved at login (or by bootstrap). */
   session: { readonly ids: Record<string, string> };
   /** The --account value, or the only account when the login has exactly one. */
@@ -38,7 +56,8 @@ export const defineCommand = <A extends z.ZodObject>(command: Command<A>): Comma
 
 /**
  * Ends the command with exit 2 (input): the user's flags are wrong, not the site. Use it when a
- * value the user gave does not exist, e.g. an id that is not in the list Operation's result, so a
+ * value the user gave does not exist, e.g. an id that is not in the list Operation's result, or a
+ * lookup whose `notFound` answer `call` returned as null, so a
  * typo never reaches the site and never looks like Drift. The message is shown to the agent:
  * name the flag and the command that lists valid values, never echo site data.
  */

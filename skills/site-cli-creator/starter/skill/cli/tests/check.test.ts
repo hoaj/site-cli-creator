@@ -6,10 +6,10 @@ import { join } from "node:path";
 import { z } from "zod";
 import { run } from "../src/main";
 import { chainOrder, capturedVariables, check, chromeWriteChecker, compareWrite, isDeclaredRead, isReadOnlyRequest, matchesOperation, parseCaptured, triggerStep, triggerVerdict, withChain, type WriteChecker } from "../src/runtime/check";
-import { Failure } from "../src/runtime/envelope";
+import { ContractError, Failure } from "../src/runtime/envelope";
 import { defineOperation, pickFrom } from "../src/runtime/operation";
 import { saveSession } from "../src/runtime/session";
-import { client, fakeFetch, getCustomer, getOrder, happySite, json, listProducts, loginSite, makeApp, makeDeps, makeSite, renameOrder, tempHome } from "./helpers";
+import { client, failure, fakeFetch, getCustomer, getOrder, happySite, json, listProducts, loginSite, makeApp, makeDeps, makeSite, renameOrder, tempHome } from "./helpers";
 
 let home: ReturnType<typeof tempHome>;
 beforeEach(() => {
@@ -513,5 +513,55 @@ describe("check --writes opens Chrome as transport \"browser\" does (#143)", () 
     expect(await flags(loginSite(window))).not.toContain("--headless");
     expect(await flags(makeSite(window), { SITE_CLI_TEST: "1" })).toContain("--headless");
     expect(await flags(makeSite({ transport: "browser" }))).toContain("--headless");
+  });
+});
+
+describe("notFound under check (#273)", () => {
+  const listItems = defineOperation({
+    name: "GET /api/items",
+    effect: "read",
+    rest: { method: "GET", path: "/api/items" },
+    variables: z.object({}),
+    response: z.object({ items: z.array(z.object({ id: z.string() })) }),
+  });
+  const getItem = defineOperation({
+    name: "GET /api/items/:id",
+    effect: "read",
+    rest: { method: "GET", path: "/api/items/:id" },
+    notFound: { status: [404] },
+    variables: z.object({ id: z.string() }),
+    response: z.object({ id: z.string() }),
+    needs: { id: pickFrom(listItems, (r) => r.items[0]?.id) },
+  });
+  const site = (answer: () => Response) => fakeFetch((r) => (new URL(r.url).pathname === "/api/items" ? json({ items: [{ id: "I1" }] }) : answer()));
+
+  test("a declared status is still Drift on check's own needs id", async () => {
+    const gone = () => json({}, 404);
+    const e = await failure(check(client(makeSite(), makeDeps(site(gone).fetch, home.dir).deps), [listItems, getItem], {}));
+    expect(e.kind).toBe("drift");
+    expect(e.details.drifts![0]!.fingerprint).toBe("acme:shop:GET /api/items/{id}:http::404");
+    expect(await client(makeSite(), makeDeps(site(gone).fetch, home.dir).deps).call(getItem, { id: "I1" })).toBeNull();
+  });
+
+  test("a redirect to notFound.redirectTo is Drift too, code the 3xx", async () => {
+    const moved = defineOperation({ ...getItem, notFound: { redirectTo: "/items" } });
+    const { fetch, calls } = site(() => new Response(null, { status: 302, headers: { location: "/items" } }));
+    const e = await failure(check(client(makeSite(), makeDeps(fetch, home.dir).deps), [listItems, moved], {}));
+    expect(e.details.drifts![0]!.fingerprint).toBe("acme:shop:GET /api/items/{id}:http::302");
+    expect(calls.map((c) => new URL(c.url).pathname)).toEqual(["/api/items", "/api/items/I1"]);
+  });
+
+  test("check refuses a registry holding an unusable notFound before anything is sent", async () => {
+    const write = defineOperation({ ...renameOrder, notFound: { status: [404] } });
+    const { fetch, calls } = site(() => json({}));
+    await expect(check(client(makeSite(), makeDeps(fetch, home.dir).deps), [listItems, write], {})).rejects.toThrow(ContractError);
+    expect(calls).toHaveLength(0);
+  });
+
+  test("check refuses a notFound.redirectTo of the front page before anything is sent (review)", async () => {
+    const front = defineOperation({ ...getItem, notFound: { redirectTo: "/" } });
+    const { fetch, calls } = site(() => json({}));
+    await expect(check(client(makeSite(), makeDeps(fetch, home.dir).deps), [listItems, front], {})).rejects.toThrow("front page");
+    expect(calls).toHaveLength(0);
   });
 });

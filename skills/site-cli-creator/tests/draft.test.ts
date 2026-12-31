@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildRequest } from "../starter/skill/cli/src/runtime/call";
@@ -14,7 +14,6 @@ import { CaptureRecorder, type RequestInfo } from "../tools/lib/recorder";
 
 const TOOL = join(SKILL_ROOT, "tools", "draft-contract.ts");
 const RUNTIME = join(SKILL_ROOT, "starter", "skill", "cli", "src", "runtime");
-const RUNTIME_OPERATION = join(RUNTIME, "operation.ts");
 const ORIGIN = "https://www.shop.example";
 const json = (v: unknown) => Buffer.from(JSON.stringify(v));
 
@@ -80,11 +79,8 @@ function scaffoldCli(): string {
   mkdirSync(join(cli, "src", "operations"), { recursive: true });
   mkdirSync(join(cli, "src", "runtime"), { recursive: true });
   symlinkSync(join(GENERATOR_ROOT, "node_modules"), join(cli, "node_modules"));
-  const operationTs = join(cli, "src", "runtime", "operation.ts");
-  if (existsSync(RUNTIME_OPERATION)) copyFileSync(RUNTIME_OPERATION, operationTs);
-  else writeFileSync(operationTs, "export const defineOperation = <T>(op: T): T => op;\n");
-  // operation.ts names html.ts's types, html.ts throws envelope.ts's ContractError, and envelope.ts names bot-wall.ts's wall.
-  for (const file of ["html.ts", "envelope.ts", "bot-wall.ts"]) if (existsSync(join(RUNTIME, file))) copyFileSync(join(RUNTIME, file), join(cli, "src", "runtime", file));
+  // The whole runtime: operation.ts imports site.ts, which reaches most of it.
+  cpSync(RUNTIME, join(cli, "src", "runtime"), { recursive: true });
   return cli;
 }
 

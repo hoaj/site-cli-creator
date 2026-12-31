@@ -867,7 +867,8 @@ describe.skipIf(!realStarterReady)("against the real Starter code", () => {
     const passes = (cwd: string, only: string[], extra?: Record<string, string>) => {
       const tested = sh([process.execPath, "test", "--parallel=3", ...only], cwd, extra);
       // The summary lines only: under CI, bun also prints every passing test's name ("a non-JSON 200 fails …").
-      expect(tested.out, cwd).toMatch(/^ 0 fail$/m);
+      const failed = tested.out.split("\n").filter((line) => /^\(fail\)|^error:|^Expected|^Received|^\s+at /.test(line)).join("\n");
+      expect(tested.out, `${cwd}\n${failed}`).toMatch(/^ 0 fail$/m);
       expect(tested.out, cwd).not.toMatch(/^ [1-9]\d* fail$/m);
       expect(tested.code, `${cwd}\n${tested.out}`).toBe(0);
       return tested.out;

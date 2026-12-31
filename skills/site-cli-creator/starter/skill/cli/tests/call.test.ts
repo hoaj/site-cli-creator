@@ -14,7 +14,7 @@ import { defineOperation } from "../src/runtime/operation";
 import { bootstrapStamp, loadSession, saveSession } from "../src/runtime/session";
 import { SIGN_IN_WALL } from "../src/runtime/site";
 import { defaultDeps } from "../src/runtime/task";
-import { callTool, client, errorOf, failure, fakeFetch, getCustomer, getOrder, html, json, listProducts, loginSite, makeApp, makeDeps, makeSite, ORIGIN, renameOrder, tempHome, textOf } from "./helpers";
+import { callTool, client, errorOf, failure, fakeFetch, getCustomer, getOrder, html, json, listProducts, loginSite, makeApp, makeDeps, makeSite, ORIGIN, renameOrder, tempHome, textOf, type Recorded } from "./helpers";
 
 let home: ReturnType<typeof tempHome>;
 beforeEach(() => (home = tempHome()));
@@ -2212,5 +2212,220 @@ describe("bot block: network with `blocked`, never Drift, no sign-in spent on it
     const { e, loginCalls } = await blocked(() => html(challenge, 403), s);
     expect([e.kind, e.details.blocked]).toEqual(["network", "cloudflare"]);
     expect(loginCalls).toEqual([]);
+  });
+});
+
+describe("notFound (#273)", () => {
+  const getListing = defineOperation({
+    name: "GET /api/listings/:id",
+    effect: "read",
+    rest: { method: "GET", path: "/api/listings/:id" },
+    notFound: { status: [404, 410] },
+    variables: z.object({ id: z.string() }),
+    response: z.object({ id: z.string() }),
+  });
+  const getLot = defineOperation({
+    name: "GET /lot/:id",
+    effect: "read",
+    rest: { method: "GET", path: "/lot/:id" },
+    html: { fields: { title: "h1" } },
+    notFound: { redirectTo: "/lots" },
+    variables: z.object({ id: z.string() }),
+    response: z.object({ title: z.string().min(1) }),
+  });
+  const run1 = (answer: () => Response) => {
+    const { fetch, calls } = fakeFetch(answer);
+    return { c: client(makeSite(), makeDeps(fetch, home.dir).deps), calls };
+  };
+  const to = (location: string) => new Response(null, { status: 302, headers: { location } });
+
+  test("a status the Contract declares notFound returns null instead of Drift; another status is still Drift", async () => {
+    for (const status of [404, 410]) {
+      const { c, calls } = run1(() => json({}, status));
+      expect(await c.call(getListing, { id: "X-1" })).toBeNull();
+      expect(calls).toHaveLength(1);
+    }
+    const e = await failure(run1(() => json({}, 405)).c.call(getListing, { id: "X-1" }));
+    expect([e.kind, e.fingerprint]).toEqual(["drift", "acme:shop:GET /api/listings/{id}:http::405"]);
+    const other = await failure(run1(() => json({}, 404)).c.call(getOrder, { orderId: "1" }));
+    expect([other.kind, other.fingerprint?.endsWith(":http::404")]).toEqual(["drift", true]);
+  });
+
+  test("a same-origin redirect to notFound.redirectTo returns null without loading that page", async () => {
+    for (const location of ["/lots?q=1", `${ORIGIN}/lots`]) {
+      const { c, calls } = run1(() => to(location));
+      expect(await c.call(getLot, { id: "X-1" })).toBeNull();
+      expect(calls).toHaveLength(1);
+    }
+    const { fetch, calls } = fakeFetch((r) => (r.url.endsWith("/lots/other") ? html("<p>other</p>") : to("/lots/other")));
+    const followed = await failure(client(makeSite(), makeDeps(fetch, home.dir).deps).call(getLot, { id: "X-1" }));
+    expect(followed.kind).toBe("drift");
+    expect(followed.fingerprint).toMatch(/:(html|zod):/);
+    expect(calls).toHaveLength(2);
+    const offsite = await failure(run1(() => to("https://other.test/lots")).c.call(getLot, { id: "X-1" }));
+    expect(offsite.fingerprint).toBe("acme:shop:GET /lot/{id}:http::302");
+  });
+
+  test("a notFound on a write, a GraphQL or WebMCP Operation, naming nothing, with a 401/403/407/429 or non-4xx status, or a redirectTo that is no path, is a ContractError before anything is sent", async () => {
+    const webmcp = { page: "/", tool: "t", inputSchema: {} };
+    const bad = [
+      defineOperation({ ...renameOrder, notFound: { status: [404] } }),
+      defineOperation({ ...getCustomer, notFound: { status: [404] } }),
+      defineOperation({ ...getListing, webmcp }),
+      defineOperation({ ...getListing, notFound: {} }),
+      defineOperation({ ...getListing, notFound: { status: [] } }),
+      ...[401, 403, 407, 429, 302, 500].map((status) => defineOperation({ ...getListing, notFound: { status: [status] } })),
+      ...["lots", "//x", "/lots?x=1", "https://x.test/lots"].map((redirectTo) => defineOperation({ ...getListing, notFound: { redirectTo } })),
+    ];
+    for (const op of bad) {
+      const { c, calls } = run1(() => json({}));
+      await expect(c.call(op, { id: "X-1", orderId: "1", name: "n", customerId: "C-1" } as never)).rejects.toThrow(ContractError);
+      expect(calls).toHaveLength(0);
+    }
+  });
+
+  test("the type of call says null only for a notFound Operation", () => {
+    const _types = async (c: Client) => {
+      const r = await c.call(getListing, { id: "x" });
+      // @ts-expect-error a notFound Operation may answer null
+      r.id;
+      const o = await c.call(getOrder, { orderId: "1" });
+      o.id;
+    };
+    expect(typeof _types).toBe("function");
+  });
+
+  test("a notFound.redirectTo that is /, a login.paths page or a signInWall page is a ContractError before anything is sent (review)", async () => {
+    const withLogin = loginSite({ login: { ...loginSite().login!, paths: ["/login"] } });
+    const walled = makeSite({ signInWall: { paths: ["/signin"] } });
+    for (const [site, redirectTo, words] of [
+      [makeSite(), "/", "front page"],
+      [withLogin, "/login", "login.paths"],
+      [withLogin, "/login/", "login.paths"],
+      [walled, "/signin", "signInWall.paths"],
+    ] as const) {
+      const { fetch, calls } = fakeFetch(() => json({}));
+      const { deps, loginCalls } = makeDeps(fetch, home.dir);
+      await expect(client(site, deps).call(defineOperation({ ...getListing, notFound: { redirectTo } }), { id: "X-1" })).rejects.toThrow(words);
+      expect(calls).toHaveLength(0);
+      expect(loginCalls).toEqual([]);
+    }
+  });
+
+  test("on a login skill, a redirect to notFound.redirectTo before the run has shown the sign-in current renews it and sends the request once more (review)", async () => {
+    let renews = 0;
+    const site = (sessionProbe?: string) =>
+      loginSite({ login: { ...loginSite().login!, ...(sessionProbe && { sessionProbe }), refresh: { renew: async (ctx) => (renews++, { headers: { ...ctx.headers, authorization: "Bearer new" } }) } } });
+    const go = async (answer: (r: Recorded) => Response, sessionProbe?: string) => {
+      renews = 0;
+      saveSession(home.dir, { headers: { authorization: "Bearer old" }, ids: { customerId: "C-1" }, refresh: { token: "r1" } });
+      const { fetch, calls } = fakeFetch(answer);
+      const { deps, loginCalls } = makeDeps(fetch, home.dir);
+      const out = await client(site(sessionProbe), deps).call(getLot, { id: "X-1" });
+      return { out, lots: calls.filter((c) => new URL(c.url).pathname.startsWith("/lot/")).length, loginCalls };
+    };
+    // An expired session the site sends to the list: renewed, then the lot.
+    const expired = await go((r) => (r.headers.authorization === "Bearer new" ? html("<h1>A lot</h1>") : to("/lots")));
+    expect([expired.out, renews, expired.lots]).toEqual([{ title: "A lot" }, 1, 2]);
+    // The same redirect after the renewal: notFound.
+    const gone = await go(() => to("/lots"));
+    expect([gone.out, renews, gone.lots]).toEqual([null, 1, 2]);
+    // A session login.sessionProbe showed current: notFound at once, no renewal.
+    const proven = await go((r) => (new URL(r.url).pathname === "/api/me" ? json({}) : to("/lots")), "/api/me");
+    expect([proven.out, renews, proven.lots]).toEqual([null, 0, 1]);
+    expect([...expired.loginCalls, ...gone.loginCalls, ...proven.loginCalls]).toEqual([]);
+  });
+
+  test("on a login skill, a redirect to notFound.redirectTo after an Operation the site answered with 2xx returns null without renewing (review)", async () => {
+    let renews = 0;
+    const site = loginSite({ login: { ...loginSite().login!, refresh: { renew: async (ctx) => (renews++, { headers: ctx.headers }) } } });
+    saveSession(home.dir, { headers: { authorization: "Bearer old" }, ids: { customerId: "C-1" }, refresh: { token: "r1" } });
+    const { fetch, calls } = fakeFetch((r) => (new URL(r.url).pathname.startsWith("/lot/") ? to("/lots") : json({ id: "X-1" })));
+    const { deps, loginCalls } = makeDeps(fetch, home.dir);
+    const c = client(site, deps);
+    expect(await c.call(getListing, { id: "X-1" })).toEqual({ id: "X-1" });
+    expect(await c.call(getLot, { id: "X-2" })).toBeNull();
+    expect([renews, calls.length]).toEqual([0, 2]);
+    expect(loginCalls).toEqual([]);
+  });
+});
+
+describe("a hook's request answered 429 (#314)", () => {
+  type Renew = NonNullable<NonNullable<ReturnType<typeof loginSite>["login"]>["refresh"]>["renew"];
+  const refreshSite = (renew: Renew) => loginSite({ login: { ...loginSite().login!, refresh: { renew } } });
+  const savedWithRefresh = () => saveSession(home.dir, { headers: { authorization: "Bearer old", cookie: "sid=1" }, ids: { customerId: "C-1" }, refresh: { token: "r1" } });
+  /** The token endpoint and /api/ answer 429; otherwise only "Bearer chrome" is signed in. */
+  const limitedSite = () =>
+    fakeFetch((r) =>
+      r.url.includes("/oauth/token") || r.url.includes("/api/")
+        ? json({}, 429, { "retry-after": "30" })
+        : r.headers.authorization === "Bearer chrome"
+          ? json({ data: { getCustomer: { id: "C-1", name: "n" } } })
+          : json({}, 401),
+    );
+  const renewKeeps = async (renew: Renew) => {
+    savedWithRefresh();
+    const { fetch } = limitedSite();
+    const { deps, loginCalls, notes } = makeDeps(fetch, home.dir, [{ authorization: "Bearer chrome" }]);
+    const out: any = await client(refreshSite(renew), deps).call(getCustomer, { customerId: "C-1" });
+    expect(out.data.getCustomer.id).toBe("C-1");
+    expect(loadSession(home.dir)!.refresh).toEqual({ token: "r1" });
+    expect(notes.join("\n")).toContain("rate limited");
+    expect(loginCalls).toEqual([true]);
+  };
+
+  test("renew's ctx.fetch answered 429 keeps the refresh token and says rate limited", async () => {
+    await renewKeeps(async (ctx) => {
+      const res = await ctx.fetch(`${ctx.origin}/oauth/token`, { method: "POST" });
+      if (!res.ok) throw new Error(`token endpoint answered ${res.status}`);
+      return { headers: { ...ctx.headers, authorization: "Bearer new" } };
+    });
+  });
+
+  test("a renew that catches the 429 from ctx.fetch and returns null keeps the token too", async () => {
+    await renewKeeps(async (ctx) => {
+      try {
+        const res = await ctx.fetch(`${ctx.origin}/oauth/token`, { method: "POST" });
+        return res.ok ? { headers: ctx.headers } : null;
+      } catch {
+        return null;
+      }
+    });
+  });
+
+  test("a renew that catches the 429 from ctx.call and returns null keeps the token too", async () => {
+    await renewKeeps(async (ctx) => {
+      try {
+        await ctx.call(getOrder, { orderId: "1" });
+      } catch {
+        return null;
+      }
+      return null;
+    });
+  });
+
+  test("a renew that catches the 429 from ctx.fetch and throws an error of its own keeps the token too (review)", async () => {
+    await renewKeeps(async (ctx) => {
+      try {
+        await ctx.fetch(`${ctx.origin}/oauth/token`, { method: "POST" });
+      } catch {
+        throw new Error("the token endpoint failed");
+      }
+      return { headers: { ...ctx.headers, authorization: "Bearer new" } };
+    });
+  });
+
+  test("bootstrap's ctx.fetch answered 429 is network with blocked rate-limit, never a bug in the hook", async () => {
+    const site = makeSite({
+      bootstrap: async (ctx) => {
+        const r = await ctx.fetch(`${ctx.origin}/`);
+        if (!r.ok) throw new Error(`front page answered ${r.status}`);
+        return { headers: {} };
+      },
+    });
+    const { fetch } = fakeFetch(() => json({}, 429));
+    const e = await failure(client(site, makeDeps(fetch, home.dir).deps).call(getOrder, { orderId: "1" }));
+    expect([e.kind, e.details.blocked]).toEqual(["network", RATE_LIMIT]);
+    expect(e.message).toContain("is limiting requests (HTTP 429)");
   });
 });

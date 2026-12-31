@@ -302,7 +302,7 @@ describe("MCP", () => {
     const tools = await listed(mcpServer(app(itemShow(SHOW), itemList, itemRename(undefined))));
     const s = tools.item_show.outputSchema;
     expect(s.type).toBe("object");
-    expect(Object.keys(s.properties)).toEqual(["id", "total", "label", "rows"]);
+    expect(Object.keys(s.properties)).toEqual(["id", "total", "label", "rows", "partial"]);
     expect(s.properties.id.minLength).toBe(1);
     expect(JSON.stringify(s)).not.toContain("additionalProperties");
     expect("outputSchema" in tools.item_list).toBe(false);

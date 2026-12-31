@@ -20,12 +20,12 @@ The fixture's `__ORIGIN__` and other `__TOKENS__` are filled in when it is copie
 
 ## Runtime facts
 
-- Imports, from a file in `operations/` or `commands/`: `defineOperation` (and `pickFrom`, for [`needs`](#needs-the-chain)) from `../runtime/operation`, another Operation from its file in `operations/` (`import listInvoices from "./listInvoices"`), shared code from its file in `cli/src/lib/` (`import { eventFields } from "../lib/events"`, [below](#commands)), `defineCommand` and `inputFailure` from `../runtime/command`, `z` from `zod`. `site.ts` imports `defineSite` from `./runtime/site`.
-- `call(op, vars)` validates `vars` with `op.variables`, sends the request with the session's headers, classifies the outcome and returns the **parsed `response`** (the Zod output, typed). A GraphQL response keeps its `data` wrapper.
+- Imports, from a file in `operations/` or `commands/`: `defineOperation` (and `pickFrom`, for [`needs`](#needs-the-chain)) from `../runtime/operation`, another Operation from its file in `operations/` (`import listInvoices from "./listInvoices"`), shared code from its file in `cli/src/lib/` (`import { eventFields } from "../lib/events"`, [below](#commands)), `defineCommand`, `inputFailure` and `CALL_EACH_MAX` from `../runtime/command`, `z` from `zod`. `site.ts` imports `defineSite` from `./runtime/site`.
+- `call(op, vars)` validates `vars` with `op.variables`, sends the request with the session's headers, classifies the outcome and returns the **parsed `response`** (the Zod output, typed). A GraphQL response keeps its `data` wrapper. A read whose Contract declares `notFound` returns `null` for that answer ([Commands](#commands)).
 - A command with no flags has `args: z.object({})`. `--account` and `--confirm` are global: never declare them.
 - `inputFailure(message)` ends the command with exit 2 (input). Use it when a value the user gave does not exist; never throw your own errors for that (anything else thrown is a bug, exit 1).
 - `trigger(page)` starts on `about:blank` in a fresh page: navigate first (`await page.goto("/")`, or `await page.goto("/", { waitUntil: "commit" })` on a page whose `load` event never fires, where the plain one times out). Relative URLs resolve against the site's origin.
-- In `site.ts` hooks, `ctx.fetch` is plain `fetch`: it adds no headers and keeps no cookie jar. Pass `ctx.headers` (the captured `authorization` and `cookie`) yourself.
+- In `site.ts` hooks, `ctx.fetch` is plain `fetch`: it adds no headers and keeps no cookie jar. Pass `ctx.headers` (the captured `authorization` and `cookie`) yourself. A bot wall's answer or a 429 never reaches the hook: `ctx.fetch` throws it as a block (exit 5 with `blocked`), with no wait or retry.
 - With `transport: "browser"`, `ctx.fetch` is the Chrome tab the Operations use, so a hook needs no workaround for a bot wall. It follows redirects as `fetch` does, but it takes text or `URLSearchParams` bodies only, and a call to another host must pass that host's CORS rules. `ctx.decodeJwt(token)` takes the token with or without `Bearer `.
 - **Read a cookie the site sets with `ctx.cookies()`**, never from `Set-Cookie`. It holds the cookies `ctx.fetch`'s answers set, and with `transport: "browser"` everything Chrome holds for the origin. That matters there: the tab loads the front page before the hook runs, so a site that sets a cookie only when the browser lacks it sends no `Set-Cookie` to the hook.
 - There is no cookie jar anywhere: what a call needs (a cookie, a CSRF header) is what `bootstrap` returns in `headers`, or what `login` captured.
@@ -46,6 +46,7 @@ One file per Operation: `cli/src/operations/<file>.ts`, `export default defineOp
 | `webmcp` | instead of `graphql` or `rest`: a tool the site's page registers, `{ page, tool, inputSchema, outputSchema?, from? }` ([WebMCP Operations](#webmcp-operations)) |
 | `variables` | every input the call takes, as Zod; a failure is exit 2 (input) and nothing is sent |
 | `response` | only the fields the command reads (below) |
+| `notFound` | reads with `rest` only: `{ status?: [404, 410], redirectTo?: "/listings" }`, how the site answers an id that names nothing (its own status, or a redirect to a fixed path on the origin). `call` then returns `null` instead of Drift; `check` still reports it as Drift. `redirectTo` is never `/`, a `login.paths` page or a `signInWall` page (regen and the CLI refuse it). On a login skill a redirect there before the run has shown the sign-in current (a sign-in or renewal, `login.sessionProbe` 2xx, or an earlier Operation the site answered) renews it (else signs in again) and sends the request once more; only the same redirect then is `null`. Declare only what you saw it answer a made-up id with ([add-task.md](add-task.md#5-generate)) |
 | `needs` | where each variable comes from (below) |
 | `trigger` | writes only (below) |
 
@@ -279,11 +280,12 @@ One file per Task: `cli/src/commands/<noun>-<verb>.ts`, `export default defineCo
 - `args` is a `z.object`: camelCase keys, kebab-case flags (`invoiceId` is `--invoice-id`), booleans are presence flags. Add `.describe("…")` to each flag; `help` prints it.
 - `uses` lists every Operation `run` calls.
 - `output` is a Zod schema of what `run` returns, written from the confirmed card, with the card's nullability: `.nullable()` where the card says `|null`, and `.min(1)` (a string or an array) or `.positive()` (a number) where it says a value cannot be empty. The runtime checks the result against it before printing, on the CLI and over MCP, and a mismatch is `output` Drift. It is what catches a field that disappeared and now prints `null`, `0` or `[]` through a fallback in `run`. The result still prints as `run` returned it, so `output` may leave out keys the command prints. Take nothing that changes the value (`transform`, `pipe`, `z.preprocess`, `z.coerce`, `default`, `catch`, `.trim()`, `.toLowerCase()`) and no date or custom type: the schema describes what is printed, so conversions and fallbacks belong in `run()`. A command with such a schema fails with a message saying so, and `check` refuses it before any Operation runs. Name the shape, never a value (no `z.literal` of a site's data).
-- `run(args, { call, session, account, note })` returns exactly the card's `output`: rename and reshape freely, and the CLI prints it as JSON. `session.ids` holds the chain-root ids, `account` the selected account, `note()` writes progress to stderr.
+- `run(args, { call, callEach, session, account, note })` returns exactly the card's `output`: rename and reshape freely, and the CLI prints it as JSON. `session.ids` holds the chain-root ids, `account` the selected account, `note()` writes progress to stderr, `callEach` reads one Operation per item ([A detail call per result](#a-detail-call-per-result)).
 - Call writes with `call` like reads. Without `--confirm`, `call` stops at the first write and the CLI prints the dry run, so build the write's full variables before calling it.
-- **A value the user supplies that names something on the site** (an id, a number): check it against the list Operation before calling the lookup, and end with `inputFailure` when it is not there. A 404 on a known REST path is Drift (exit 3, "stop and file it"); a typo must be exit 2 instead.
+- **A value the user supplies that names something on the site** (an id, a number) must end with `inputFailure` (exit 2) when it names nothing, never with Drift (exit 3, "stop and file it"). Two ways:
+  - **The site tells:** it answers a made-up id with its own status (404, 410) or a redirect to a fixed page on the origin (never `/` or a sign-in page) (a listing site sends a listing that does not exist to its list). Declare that as the lookup's `notFound` and end with `inputFailure` when `call` returns `null` (second example below). `check` still reports that answer as Drift on its own `needs` id, so an endpoint the site removed (which also answers 404) is still caught by the daily check, though the command then says the item does not exist.
+  - **A list holds every id** (an account's own invoices): check the value against the list Operation before the lookup, as `invoice show` below does, so a 404 stays Drift in the command too. Prefer this where such a list exists.
 - **Filter flags:** an API can ignore one filter when another is given (an area beside a zip code) and still answer 200 with the same shape, so neither the Contract nor `check` sees it. Test each pair the command allows ([add-task.md](add-task.md#5-generate)), and refuse a pair the API ignores with `inputFailure`, said in the flags' `.describe()`.
-- **A command that calls an Operation once per result** (a detail page per search hit) can meet the site's rate limit: a 429 that outlasts one wait for its `Retry-After` (60 s at most) or the retries ends the run with exit 5 and `blocked: "rate-limit"`. Keep such calls few: give the command a `--limit` flag with a small default (the site's own page size or less) rather than reading every result.
 
 ```ts
 import { z } from "zod";
@@ -302,6 +304,67 @@ export default defineCommand({
     if (!invoices.some((i) => i.id === id)) inputFailure("No invoice with that --id: run `invoice list` to see the ids.");
     const invoice = await call(getInvoice, { id });
     return { id: invoice.id, due: invoice.dueDate, amountDKK: invoice.amountDKK };
+  },
+});
+```
+
+A lookup whose `notFound` says an id names nothing:
+
+```ts
+// cli/src/operations/getListing.ts
+import { z } from "zod";
+import { defineOperation, pickFrom } from "../runtime/operation";
+import searchListings from "./searchListings";
+
+export default defineOperation({
+  name: "GET /listing/:id",
+  effect: "read",
+  rest: { method: "GET", path: "/listing/:id" },
+  html: { fields: { title: "h1.title", price: ".price" } },
+  notFound: { redirectTo: "/listings" },
+  variables: z.object({ id: z.string().min(1) }),
+  response: z.object({ title: z.string().min(1), price: z.string().nullable() }),
+  needs: { id: pickFrom(searchListings, (r) => r.results[0]?.id) },
+});
+
+// cli/src/commands/listing-show.ts, its `run`:
+//   run: async ({ id }, { call }) => {
+//     const listing = await call(getListing, { id });
+//     if (!listing) inputFailure("No listing with that --id: run `listing search` to find one.");
+//     return { id, title: listing.title, price: listing.price };
+//   },
+```
+
+### A detail call per result
+
+- A command that reads a detail Operation once per search result (a field the list lacks) calls `callEach(op, varsList)`, never its own loop or `Promise.all` over `call`.
+- It sends at most 3 at once (the first one alone) and returns `[{ vars, result }]` in the order of `varsList`.
+- At most `CALL_EACH_MAX` (50) items: give the command a `--limit` with a small default (the site's page size or less) and `.max(CALL_EACH_MAX)`, and pass only that many; more is a bug.
+- Reads sent as requests only (REST, GraphQL, HTML): no write, no WebMCP Operation.
+- An item gone between the search and its detail call (sold, deleted) is skipped when the detail Operation declares how the site says so (`notFound`); without it, that answer is Drift and ends the command.
+- A 429 pauses every call once for its `Retry-After` (60 s at most); a 429 after that wait ends the run with exit 5 and `blocked: "rate-limit"`.
+- When a sign-in wall or that rate limit stops it after at least one item, it returns what it got, and the CLI adds `partial: { reason: "sign-in-wall" | "rate-limit" }` to the command's output (after the `output` check, so `output` need not name it) and says so on stderr. So a command that uses `callEach` returns an object, never a list, with no `partial` key of its own. Anything else (a bot block, Drift, a lost session, nothing gathered) fails the command as `call` would. A command never catches a failure to go on (it has no import for one): this is the only way to return less than all.
+
+```ts
+// cli/src/commands/listing-search.ts
+import { z } from "zod";
+import { CALL_EACH_MAX, defineCommand } from "../runtime/command";
+import getListing from "../operations/getListing";
+import searchListings from "../operations/searchListings";
+
+export default defineCommand({
+  name: "listing search",
+  summary: "Listings that match a text, each with its price",
+  args: z.object({
+    query: z.string().min(1).describe("text to search for"),
+    limit: z.number().int().min(1).max(CALL_EACH_MAX).default(10).describe("how many listings to read"),
+  }),
+  uses: [searchListings, getListing],
+  output: z.object({ listings: z.array(z.object({ id: z.string().min(1), title: z.string().min(1), price: z.string().nullable() })) }),
+  run: async ({ query, limit }, { call, callEach }) => {
+    const { results } = await call(searchListings, { query });
+    const details = await callEach(getListing, results.slice(0, limit).map((r) => ({ id: r.id })));
+    return { listings: details.map(({ vars, result }) => ({ id: vars.id, title: result.title, price: result.price })) };
   },
 });
 ```
@@ -345,7 +408,7 @@ export const toDeal = (d: { id: string; name: string }) => ({ id: d.id, name: d.
   - **`keep`:** picks what renewing needs from that request's body and its answer (each parsed: JSON, a form as an object). Usually that is the refresh token and the client id the frontend sent. Parse with Zod, so a changed shape keeps nothing instead of the wrong thing.
   - **`renew`:** sends the same call, with the content-type the Capture's request used, using `ctx.fetch` and `ctx.refresh`, as the frontend would when its token runs out. The grant is `grant_type: "refresh_token"`, the OAuth standard; the Capture shows only that the field is a string. It returns every header to send from now on (`{ ...ctx.headers, authorization: ... }`) and the new refresh record when the answer carries a new refresh token (most sites rotate it).
     - **`null`** only when the site refuses the refresh token (usually 400 or 401): the CLI drops it and signs in with Chrome.
-    - **Throw** on anything else (a 5xx, a 429, an answer that does not parse). The CLI then signs in with Chrome. It drops the refresh token, since the site may have rotated it, unless the request never left (connection refused, DNS): such a request is tried again and the token kept. Pass `ctx.fetch` the init you need; the CLI adds the signal that cancels a renew after 30 s.
+    - **Throw** on anything else (a 5xx, an answer that does not parse). The CLI then signs in with Chrome. It drops the refresh token, since the site may have rotated it, unless the request never left (connection refused, DNS): such a request is tried again and the token kept. Pass `ctx.fetch` the init you need; the CLI adds the signal that cancels a renew after 30 s. A 429 or a bot wall never reaches renew's code: `ctx.fetch` and `ctx.call` throw it as a block, and the CLI keeps the refresh token and signs in with Chrome, also when renew catches that block and then returns `null` or throws.
   - **The frontend's copy:** the site's own pages may hold the same refresh token. On the CLI's own profile, `check --writes` aborts a page's refresh grant to `from` (`grant_type: "refresh_token"`, or a field named like a refresh token) whatever `readOnlyRequests` lists, and ends as `session` when its trigger then sent no write; seeded from the Capture's profile (`login --from-profile`) it passes as before. A sign-in whose page sends a refresh grant never keeps the old record, whatever the answer, and keeps a new one only when every such grant was answered within 5 s.
   - **Check it** once the first Contract exists: `login --from-profile`, then `session.json` must list the record's keys (`bun -e 'console.log(Object.keys(JSON.parse(await Bun.file("<stateDir>/session.json").text()).refresh ?? {}))'`). Set the `authorization` header in `session.json` to a made-up token, then `SITE_CLI_NONINTERACTIVE=1 bun src/main.ts check` must exit 0, and its stderr must say "renewing the sign-in" and nothing about signing in again from a Chrome profile. That line is the proof: a broken `renew` falls back to a silent headless sign-in, which also exits 0.
 
@@ -364,7 +427,7 @@ export const toDeal = (d: { id: string; name: string }) => ({ id: d.id, name: d.
         body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: ctx.refresh.refreshToken ?? "", client_id: ctx.refresh.clientId ?? "" }).toString(),
       });
       if (res.status === 400 || res.status === 401) return null; // the refresh token is spent or revoked
-      if (!res.ok) throw new Error(`token endpoint answered HTTP ${res.status}`); // Chrome next; the record is kept
+      if (!res.ok) throw new Error(`token endpoint answered HTTP ${res.status}`); // Chrome next; the record is dropped (the site may have rotated it)
       // refresh_token is optional: a site that does not rotate leaves it out, and the old one stays.
       const t = z.object({ access_token: z.string(), refresh_token: z.string().optional() }).parse(await res.json());
       return {
