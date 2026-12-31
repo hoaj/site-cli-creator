@@ -1016,13 +1016,14 @@ describe("draft-contract.ts", () => {
       expectNotFolded(name, "text/html", `${open}${shared}${close}<main><h1 class="name">N</h1></main>`, `${open}${shared}${close}<main><p class="price">P</p></main>`);
   }, 30_000);
 
-  test("answers that tell no keys are not folded: a body neither JSON nor HTML, an array seen only empty or of scalars, a top-level scalar or id-keyed record (#312)", () => {
+  test("answers that tell no keys are not folded: a body neither JSON nor HTML, an array seen only empty or of scalars, a top-level scalar, empty object or id-keyed record (#312)", () => {
     expectNotFolded("apart-text", "text/plain", "a", "b");
     expectNotFolded("apart-empty-arrays", "application/json", [], []);
     expectNotFolded("apart-scalar-arrays", "application/json", [1], [2]);
     expectNotFolded("apart-numbers", "application/json", "1", "2");
     expectNotFolded("apart-nulls", "application/json", "null", "null");
     expectNotFolded("apart-booleans", "application/json", "true", "false");
+    expectNotFolded("apart-empty-objects", "application/json", {}, {});
     expectNotFolded("apart-records", "application/json", { "100001": { name: "a" }, "100002": { name: "b" } }, { "200001": { price: 1 }, "200002": { price: 2 } });
   }, 30_000);
 

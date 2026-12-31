@@ -99,8 +99,8 @@ export type AnswerSignature = { kind: string; below: Record<string, string | und
 /**
  * What a 2xx answer looks like, for telling one call at several depths from another page (#312): a JSON object's keys
  * and those one level down, a JSON array's item keys, or the drafted HTML list item. Undefined, so never folded,
- * without a 2xx JSON or HTML body, for any top-level JSON other than an object or an array of objects (a scalar, a
- * record keyed by ids, a union), for an array whose items tell no keys (seen only empty, or scalars), or for HTML
+ * without a 2xx JSON or HTML body, for any top-level JSON other than an object with keys or an array of objects (a
+ * scalar, an empty object, a record keyed by ids, a union), for an array whose items tell no keys (seen only empty, or scalars), or for HTML
  * without a repeated list outside the site's chrome and overlays.
  */
 export function answerSignature(op: OperationShape): AnswerSignature | undefined {
@@ -117,6 +117,7 @@ export function answerSignature(op: OperationShape): AnswerSignature | undefined
   }
   if (shape.type !== "object") return undefined;
   const keys = Object.keys(shape.fields).sort();
+  if (!keys.length) return undefined;
   return { kind: `json:object:${JSON.stringify(keys)}`, below: Object.fromEntries(keys.map((k) => [k, keysOf(shape.fields[k]!)])) };
 }
 
