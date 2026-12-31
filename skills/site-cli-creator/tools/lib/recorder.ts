@@ -31,6 +31,10 @@ const VERSION = /^v?\d+(?:\.\d+)+(?:[-+][0-9A-Za-z.-]+)?$/i;
 
 const RECORDED_RESOURCE_TYPES = new Set(["fetch", "xhr", "document", "eventsource"]);
 const READ_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+/** A read whose path is a map asset or a static file a map library or page fetches (#307): a tile or glyph range (.pbf, .mvt), a sprite (sprite*.json; its .png is an image), a font or an image. Never the Task's data. */
+const ASSET_PATH = /\.(?:pbf|mvt|woff2?|ttf|otf|eot|png|jpe?g|gif|webp|avif|svg|ico|bmp)$|\/sprite[^/]*\.json$/i;
+/** An answer that is a map tile, a font or an image (#307). `application/x-protobuf` alone is not: a site's own protobuf API answers with it. */
+const ASSET_TYPE = /^(?:image\/|font\/|application\/(?:x-)?font-|application\/vnd\.mapbox-vector-tile$)/;
 
 export type RequestInfo = {
   method: string;
@@ -335,6 +339,7 @@ export class CaptureRecorder {
     if (!this.inScope(req.url) || blockedBy(req.url, this.block)) return null;
     const method = req.method.toUpperCase();
     if (!RECORDED_RESOURCE_TYPES.has(req.resourceType) && READ_METHODS.has(method)) return null;
+    if (READ_METHODS.has(method) && ASSET_PATH.test(new URL(req.url).pathname)) return null;
     const url = new URL(req.url);
     const host = url.hostname;
     const path = redactPath(url.pathname);
@@ -811,6 +816,7 @@ export class CaptureRecorder {
   operations(): OperationShape[] {
     const merged = new Map<string, { first: number; shape: OperationShape; url: string }>();
     for (const [key, { first, shape, url }] of this.ops) {
+      if (shape.effect === "read" && shape.responses.length > 0 && shape.responses.every((r) => ASSET_TYPE.test(r.contentType ?? ""))) continue;
       let k = key;
       let s = shape;
       if (shape.pages) s = { ...s, pages: [...new Set(shape.pages.map((p) => this.redactValues(p, true)))] };
