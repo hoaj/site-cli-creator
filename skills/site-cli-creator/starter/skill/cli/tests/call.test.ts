@@ -2335,6 +2335,19 @@ describe("notFound (#273)", () => {
     expect([proven.out, renews, proven.lots]).toEqual([null, 0, 1]);
     expect([...expired.loginCalls, ...gone.loginCalls, ...proven.loginCalls]).toEqual([]);
   });
+
+  test("on a login skill, a redirect to notFound.redirectTo after an Operation the site answered with 2xx returns null without renewing (review)", async () => {
+    let renews = 0;
+    const site = loginSite({ login: { ...loginSite().login!, refresh: { renew: async (ctx) => (renews++, { headers: ctx.headers }) } } });
+    saveSession(home.dir, { headers: { authorization: "Bearer old" }, ids: { customerId: "C-1" }, refresh: { token: "r1" } });
+    const { fetch, calls } = fakeFetch((r) => (new URL(r.url).pathname.startsWith("/lot/") ? to("/lots") : json({ id: "X-1" })));
+    const { deps, loginCalls } = makeDeps(fetch, home.dir);
+    const c = client(site, deps);
+    expect(await c.call(getListing, { id: "X-1" })).toEqual({ id: "X-1" });
+    expect(await c.call(getLot, { id: "X-2" })).toBeNull();
+    expect([renews, calls.length]).toEqual([0, 2]);
+    expect(loginCalls).toEqual([]);
+  });
 });
 
 describe("a hook's request answered 429 (#314)", () => {

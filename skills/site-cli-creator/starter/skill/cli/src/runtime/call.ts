@@ -16,7 +16,7 @@
 // | none: 401/403 (a persisted-query row below aside)      | rerun bootstrap, retry; still → drift auth |
 // | none, a read: a redirect to a signInWall path, or a 2xx HTML answer showing signInWall.selector | network, blocked "sign-in-wall", not retried |
 // | a GraphQL write that ran (root data) with UNAUTHENTICATED | drift auth, not sent again, no renew (no login step) |
-// | a read's answer its Contract declares notFound (a listed status, or a redirect hop to notFound.redirectTo on the origin) | null; under check (notFoundIsDrift): drift http (code = the status, or the 3xx); login: a redirect to it before the run has shown the Session current (fresh, renewed, sessionProbe 2xx) first reauthenticates and sends once more |
+// | a read's answer its Contract declares notFound (a listed status, or a redirect hop to notFound.redirectTo on the origin) | null; under check (notFoundIsDrift): drift http (code = the status, or the 3xx); login: a redirect to it before the run has shown the Session current (fresh, renewed, sessionProbe 2xx, an earlier Operation answered) first reauthenticates and sends once more |
 // | 404/405                                                | drift http (code = status)           |
 // | GraphQL validation error                               | drift graphql                        |
 // | GraphQL: a persisted query's hash unknown (with persistedQuery) | drift graphql PERSISTED_QUERY_NOT_FOUND |
@@ -792,9 +792,12 @@ export class Client {
     throw new ContractError(`ctx.pageRequest: ${href} sent no request matching ${String(match)} within ${PAGE_REQUEST_TIMEOUT_MS / 1000} s`);
   }
 
-  /** This run has shown the Session current: it signed in, renewed or bootstrapped, or login.sessionProbe answered 2xx (#273 review). */
+  /**
+   * This run has shown the Session current: it signed in, renewed or bootstrapped, login.sessionProbe answered 2xx, or the
+   * site answered an earlier Operation of the run with it (`answered`; #154, #273 review).
+   */
   private sessionProven(): boolean {
-    return this.fresh || this.renewed || this.probeSignedIn;
+    return this.fresh || this.renewed || this.probeSignedIn || this.log.answered;
   }
 
   /**
@@ -1041,7 +1044,7 @@ export class Client {
     // Session current: it signed in, renewed or bootstrapped, login.sessionProbe answered 2xx, or the site answered an earlier
     // Operation with it. A server that takes an expired token as no sign-in (a guest) still runs a guest-capable mutation and
     // refuses only the field that needs the user, so before that the Session is treated as one that may have expired (#154 review).
-    const stale = why === "signed-out" || !(this.fresh || this.renewed || this.probeSignedIn || this.log.answered);
+    const stale = why === "signed-out" || !this.sessionProven();
     // The write is not sent again, but the sign-in is still renewed where reauthenticate() would, so the next run is signed
     // in: login.refresh (plain fetch), else the headless sign-in from the profile, never headed Chrome (#150); on auth "none"
     // the bootstrap is rerun. Nothing proves the renewal took, so `next` keeps the login step for a run that ends this way
