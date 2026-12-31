@@ -1,13 +1,14 @@
 // add-skill --from (SPEC §2 add-skill): a CLI skill built in another plugin, moved into this one on this generator's Starter code.
 import { cpSync, existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
-import { readJson } from "./manifests";
+import { MANIFESTS, readJson } from "./manifests";
 import { fail } from "./output";
 import { generatorVersion } from "./paths";
 import { readGenerated, readManifest, SEMVER } from "./plugin-files";
+import { DRIFT_CHECK_FILE, sessionEnv } from "./render";
 import { repoFromManifest, requireDir } from "./scaffold";
 import { isBinary } from "./template";
-import { compareVersions, readSkill } from "./upgrade";
+import { compareVersions, readSkill, siteLine } from "./upgrade";
 
 export type MovedSkill = {
   dir: string;
@@ -81,17 +82,36 @@ export function readMovedSkill(from: string, targetPluginDir: string, skill: str
   if (skill !== oldSkill) fail(`--skill must be the moved skill's name, "${oldSkill}", with --from: rename it by hand afterwards if needed`);
   const manifest = readManifest(pluginDir);
   const repo = repoFromManifest(manifest.repository);
-  const { origin, auth } = readSkill(pluginDir, oldSkill);
+  const { origin, auth, site: named } = readSkill(pluginDir, oldSkill);
   const siteSource = readText(sitePath);
   for (const field of PLUGIN_FIELDS) if (!fieldLine(field).test(siteSource)) fail(`${sitePath} has no ${field} line`);
   if (!/^\s*dailyCheck: (?:true|false),$/m.test(siteSource)) {
     fail(`${sitePath} has no dailyCheck line (a generator before 0.18.0): add \`dailyCheck: true,\` below its auth line and run again`);
   }
-  const skillMd = join(from, "SKILL.md");
-  const site = (existsSync(skillMd) ? /is a CLI for (.+?); below,/.exec(readText(skillMd))?.[1] : undefined) ?? origin;
+  const site = named ?? origin;
   const generated = readGenerated(pluginDir);
   const starterVersion = generated?.skills[oldSkill] ?? generated?.generatedWith;
   return { dir: from, pluginDir, plugin: manifest.plugin, repo, skill: oldSkill, origin, auth, site, starterVersion, siteSource };
+}
+
+/** What still lists the moved skill in the old plugin, for that plugin's own PR (reference/add-skill.md); read only. */
+function oldPluginLeftovers(moved: MovedSkill, targetRepo: string): string {
+  const entry = `./skills/${moved.skill}`;
+  const manifests = Object.values(MANIFESTS).filter((rel) => {
+    const path = join(moved.pluginDir, rel);
+    const skills = existsSync(path) ? readJson<{ skills?: unknown }>(path).skills : undefined;
+    return Array.isArray(skills) && skills.includes(entry);
+  });
+  // git rm keeps the gitignored cli/node_modules, and the old plugin's bump then fails on the folder left.
+  const parts = [`delete skills/${moved.skill}/ from disk too (rm -rf skills/${moved.skill}: git rm leaves its gitignored cli/node_modules, and bun run bump then fails)`];
+  if (manifests.length) parts.push(`remove "${entry}" from ${manifests.join(", ")}`);
+  if (readGenerated(moved.pluginDir)?.skills[moved.skill] !== undefined) parts.push(`remove skills.${moved.skill} from generated.json`);
+  const workflow = join(moved.pluginDir, DRIFT_CHECK_FILE);
+  const text = existsSync(workflow) ? readFileSync(workflow, "utf8") : "";
+  const wired = sessionEnv(moved.plugin, moved.skill).map((l) => l.split(":")[0] as string).filter((n) => new RegExp(`^ *${n}:`, "m").test(text));
+  if (wired.length) parts.push(`remove the ${wired.join(" and ")} lines from ${DRIFT_CHECK_FILE} and delete those secrets (gh secret delete <name> --repo ${moved.repo})`);
+  parts.push(`add a README line that points to ${targetRepo}`);
+  return `the skill is still in the old plugin, ${moved.pluginDir} (${moved.repo}): in that plugin's own PR, ${parts.join("; ")}; then bun run bump major there, which the maintainer must agree to, since its users lose the skill's commands (reference/add-skill.md)`;
 }
 
 /** Carries the moved skill's own parts over the Starter code in `skillDir`. Returns what is left to the maintainer. */
@@ -107,6 +127,10 @@ export function carrySkill(moved: MovedSkill, skillDir: string, target: { plugin
   const values = { ...target, skill: moved.skill };
   let siteSource = moved.siteSource;
   for (const field of PLUGIN_FIELDS) siteSource = siteSource.replace(fieldLine(field), (_line, before: string) => `${before}"${values[field]}"`);
+  // A skill made before 0.45.0 has no site line.
+  if (siteLine(siteSource) === undefined && /^https?:\/\//.test(moved.site)) {
+    siteSource = siteSource.replace(/^([ \t]*)origin:.*$/m, (line, indent: string) => `${line}\n${indent}site: "${moved.site}",`);
+  }
   writeFileSync(join(skillDir, "cli/src/site.ts"), siteSource);
   const warnings = carrySkillMd(join(moved.dir, "SKILL.md"), join(skillDir, "SKILL.md"));
 
@@ -115,7 +139,8 @@ export function carrySkill(moved: MovedSkill, skillDir: string, target: { plugin
   for (const rel of [...copied, "cli/src/site.ts", "SKILL.md"]) {
     const raw = readFileSync(join(skillDir, rel));
     if (isBinary(raw)) continue;
-    const found = literals.filter((l) => raw.toString("utf8").includes(l));
+    // As a whole name: acme/shop is not named by acme/shop-2, nor shop-feedback by myshop-feedback.
+    const found = literals.filter((l) => new RegExp(`(?<![\\w-])${RegExp.escape(l)}(?![\\w-])`).test(raw.toString("utf8")));
     if (found.length) warnings.push(`skills/${moved.skill}/${rel} still names the old plugin (${found.join(", ")}): change it to this plugin's (${target.repo}, ${target.plugin}-feedback) or remove it`);
   }
 
@@ -136,6 +161,7 @@ export function carrySkill(moved: MovedSkill, skillDir: string, target: { plugin
   if (sv !== undefined && SEMVER.test(sv) && compareVersions(sv, v) > 0) {
     warnings.push(`the moved skill's Starter code is at ${sv}, newer than this generator (${v}): it now runs ${v}'s, and its site code may need what ${v} lacks. Update the generator first, remove skills/${moved.skill} and run add-skill again`);
   }
+  warnings.push(oldPluginLeftovers(moved, target.repo));
   return warnings;
 }
 

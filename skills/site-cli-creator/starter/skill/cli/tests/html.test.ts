@@ -483,7 +483,7 @@ describe("jsVar: the JSON literal an inline script assigns to a variable (#112)"
   });
 
   test("a value whose expression goes on at the next line is not read, never cut short (#256)", () => {
-    for (const next of ["+ extra", "- extra", "* 2", "/ 2", "% 2", ".toFixed()", "?.toFixed()", "? a : b", ": 0", "[0]", "(1)", ", m = 2", "= 2", "< 2", "> 2", "& 1", "| 1", "^ 1", "!= 1", "`x`", "in seen", "instanceof Number", "// sum\n  + extra", "/* sum */ + extra"]) {
+    for (const next of ["+ extra", "- extra", "* 2", "/ 2", "% 2", ".toFixed()", "?.toFixed()", "? a : b", ": 0", "[0]", "(1)", "= 2", "< 2", "> 2", "& 1", "| 1", "^ 1", "!= 1", "`x`", "in seen", "instanceof Number", "// sum\n  + extra", "/* sum */ + extra"]) {
       expect(read(wrap(`var total = 5\n  ${next};`), v("total")), next).toEqual(value(null));
       expect(read(wrap(`var d = JSON.parse("[1]")\r\n  ${next};`), v("d")), next).toEqual(value(null));
     }
@@ -494,6 +494,115 @@ describe("jsVar: the JSON literal an inline script assigns to a variable (#112)"
     for (const next of ["var b = 6", "index = 1", "instances.push(a)", "}", "!function () {}()", "// + extra", "// + extra\nvar b = 6", "/* + extra */\nvar b = 6", "/* a */ init(); /* b */", ""]) {
       expect(read(wrap(`var a = 5\n${next}`), v("a")), next).toEqual(value(5));
       expect(read(wrap(`var d = JSON.parse("[1]")\n${next}`), v("d")), next).toEqual(value([1]));
+    }
+  });
+
+  test("a literal the expression goes on after, on its line or the next, is not read, never cut short (#313)", () => {
+    for (const after of [".concat(more)", "[0]", ".x", " + 1", " || {}", "\n  .concat(more)", "\n  [0]", "\n  (f)", "\n  + 1", "\n  // why\n  .x"]) {
+      expect(read(wrap(`var l = [1]${after};`), v("l")), after).toEqual(value(null));
+      expect(read(wrap(`window.o = {"a":1}${after};`), v("o")), after).toEqual(value(null));
+    }
+    // A literal that is no JSON and that the statement goes on after is a computed value too: null, not invalid_json.
+    expect(read(wrap("var o = {a: 1}.a;"), v("o"))).toEqual(value(null));
+    // A literal that is not read hides no later assignment of the name.
+    expect(read(wrap("var l = [1].concat(more); window.l = [2]"), v("l"))).toEqual(value([2]));
+  });
+
+  test("a next line that starts with `,`, `++` or `--` ends the value: a leading-comma declaration list, an increment (#313)", () => {
+    for (const next of [", b = 2", "  , b = [2]", ",b=2", "++x", "--x;", "\t++i"]) {
+      expect(read(wrap(`var a = 5\n${next}`), v("a")), next).toEqual(value(5));
+      expect(read(wrap(`var d = JSON.parse("[1]")\n${next}`), v("d")), next).toEqual(value([1]));
+      expect(read(wrap(`var l = [1]\n${next}`), v("l")), next).toEqual(value([1]));
+      expect(read(wrap(`window.o = {"a":1}\n${next}`), v("o")), next).toEqual(value({ a: 1 }));
+    }
+    // A sign that is no increment still goes on with the expression.
+    for (const next of ["+x", "-x", "+ +x", "- -x"]) {
+      expect(read(wrap(`var a = 5\n${next}`), v("a")), next).toEqual(value(null));
+      expect(read(wrap(`var l = [1]\n${next}`), v("l")), next).toEqual(value(null));
+    }
+  });
+
+  test("a comment on the value's line does not hide where the statement ends (#313)", () => {
+    for (const [script, want] of [
+      ["var a = 5 // note", 5],
+      ["var a = 5 /* note */;", 5],
+      ["var a = [1] // note\nvar b = 2", [1]],
+      ['var a = JSON.parse("[1]") /* x */ // y', [1]],
+      // A closing bracket ends the value.
+      ['(window.a = {"k":1})', { k: 1 }],
+      ["f(window.a = 5)", 5],
+      ["x[window.a = [1]]", [1]],
+      ['f(window.a = JSON.parse("[1]"))', [1]],
+      // A block comment with a line break in it is a line break.
+      ["var a = [1] /* multi\nline */;", [1]],
+      ["var a = 5 /* multi\nline */\nvar b = 2", 5],
+      ['var a = JSON.parse("[1]") /* multi\r\nline */ var b = 2', [1]],
+      ['var a = {"k":1} /* multi\nline */', { k: 1 }],
+      ["var a = 5 /* multi\nline */ ++b", 5],
+    ] as const) {
+      expect(read(wrap(script), v("a")), script).toEqual(value(want));
+    }
+    for (const script of ["var a = 5 /* note */ + 1", "var a = [1] // note\n  .concat(more)", "var a = 5 /2", "var a = [1] /* multi\nline */ .concat(more)", "var a = 5 /* multi\nline */\n  + 1", "var a = 5 /* multi\nline */ /* x */ // y\n  + 1"]) {
+      expect(read(wrap(script), v("a")), script).toEqual(value(null));
+    }
+  });
+
+  test("JavaScript's white space after a value is space, and U+2028 and U+2029 are line breaks (#313, review)", () => {
+    for (const ws of ["\u00a0", "\f", "\v", "\ufeff", "\u3000"]) {
+      const at = JSON.stringify(ws);
+      expect(read(wrap(`var a = [1]${ws};`), v("a")), at).toEqual(value([1]));
+      expect(read(wrap(`window.a = {"k":1}${ws}`), v("a")), at).toEqual(value({ k: 1 }));
+      expect(read(wrap(`var a = 5${ws};`), v("a")), at).toEqual(value(5));
+      expect(read(wrap(`var a = JSON.parse("[1]")${ws};`), v("a")), at).toEqual(value([1]));
+      expect(read(wrap(`var a = [1]${ws}.concat(more)`), v("a")), at).toEqual(value(null));
+    }
+    for (const lt of ["\u2028", "\u2029"]) {
+      for (const [after, ends] of [
+        [`${lt}foo()`, true],
+        [` // note${lt}foo()`, true],
+        [` /* multi${lt}line */ foo()`, true],
+        [`${lt}  .concat(more)`, false],
+        [` // note${lt}  .concat(more)`, false],
+        [`${lt}// note${lt}  .concat(more)`, false],
+      ] as const) {
+        const at = JSON.stringify(after);
+        expect(read(wrap(`var a = [1]${after}`), v("a")), at).toEqual(value(ends ? [1] : null));
+        expect(read(wrap(`var a = 5${after}`), v("a")), at).toEqual(value(ends ? 5 : null));
+      }
+    }
+  });
+
+  test("an HTML-like `<!--` comment after a value is a comment, on its line or the next (#313, review)", () => {
+    for (const [script, want] of [
+      ['var a = {"k":1}\n<!-- note', { k: 1 }],
+      ['var a = {"k":1} <!-- note', { k: 1 }],
+      ['var a = [1] <!-- note\nvar b = 2', [1]],
+      ["var a = 5\n<!-- note", 5],
+      ['var a = JSON.parse("[1]")\n  <!-- note', [1]],
+      // The comment hides nothing: the expression still goes on at the line after it.
+      ['var a = {"k":1}\n<!-- note\n  .k', null],
+      ['var a = {"k":1} <!-- note\n  .k', null],
+      // A `<` that opens no comment still goes on with the expression.
+      ["var a = 5\n< 2", null],
+      ["var a = [1]\n<!- 2", null],
+    ] as const) {
+      expect(read(wrap(script), v("a")), script).toEqual(value(want));
+    }
+  });
+
+  test("a `-->` comment at a line's start is a comment: the line after it still goes on with the value (#313, review)", () => {
+    for (const [script, want] of [
+      ["var a = 5\n-->c\n- 1", null],
+      ['var a = JSON.parse("[1]")\n-->c\n.concat(more)', null],
+      ["var a = [1]\n-->c\n.concat(more)", null],
+      ["var a = 5\n  /* x */ --> c\n* 2", null],
+      // A comment with a line break in it starts a line too.
+      ["var a = 5/*c\nd*/-->c\n? 1 : 2", null],
+      // The comment alone, or a `--` that opens none, ends the value.
+      ["var a = 5\n-->c", 5],
+      ["var a = 5\n--x", 5],
+    ] as const) {
+      expect(read(wrap(script), v("a")), script).toEqual(value(want));
     }
   });
 
