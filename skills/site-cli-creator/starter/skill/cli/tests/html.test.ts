@@ -547,6 +547,49 @@ describe("jsVar: the JSON literal an inline script assigns to a variable (#112)"
     }
   });
 
+  test("JavaScript's white space after a value is space, and U+2028 and U+2029 are line breaks (#313, review)", () => {
+    for (const ws of ["\u00a0", "\f", "\v", "\ufeff", "\u3000"]) {
+      const at = JSON.stringify(ws);
+      expect(read(wrap(`var a = [1]${ws};`), v("a")), at).toEqual(value([1]));
+      expect(read(wrap(`window.a = {"k":1}${ws}`), v("a")), at).toEqual(value({ k: 1 }));
+      expect(read(wrap(`var a = 5${ws};`), v("a")), at).toEqual(value(5));
+      expect(read(wrap(`var a = JSON.parse("[1]")${ws};`), v("a")), at).toEqual(value([1]));
+      expect(read(wrap(`var a = [1]${ws}.concat(more)`), v("a")), at).toEqual(value(null));
+    }
+    for (const lt of ["\u2028", "\u2029"]) {
+      for (const [after, ends] of [
+        [`${lt}foo()`, true],
+        [` // note${lt}foo()`, true],
+        [` /* multi${lt}line */ foo()`, true],
+        [`${lt}  .concat(more)`, false],
+        [` // note${lt}  .concat(more)`, false],
+        [`${lt}// note${lt}  .concat(more)`, false],
+      ] as const) {
+        const at = JSON.stringify(after);
+        expect(read(wrap(`var a = [1]${after}`), v("a")), at).toEqual(value(ends ? [1] : null));
+        expect(read(wrap(`var a = 5${after}`), v("a")), at).toEqual(value(ends ? 5 : null));
+      }
+    }
+  });
+
+  test("an HTML-like `<!--` comment after a value is a comment, on its line or the next (#313, review)", () => {
+    for (const [script, want] of [
+      ['var a = {"k":1}\n<!-- note', { k: 1 }],
+      ['var a = {"k":1} <!-- note', { k: 1 }],
+      ['var a = [1] <!-- note\nvar b = 2', [1]],
+      ["var a = 5\n<!-- note", 5],
+      ['var a = JSON.parse("[1]")\n  <!-- note', [1]],
+      // The comment hides nothing: the expression still goes on at the line after it.
+      ['var a = {"k":1}\n<!-- note\n  .k', null],
+      ['var a = {"k":1} <!-- note\n  .k', null],
+      // A `<` that opens no comment still goes on with the expression.
+      ["var a = 5\n< 2", null],
+      ["var a = [1]\n<!- 2", null],
+    ] as const) {
+      expect(read(wrap(script), v("a")), script).toEqual(value(want));
+    }
+  });
+
   test("a literal or JSON.parse payload wins over a single value of the same name, in any script (#256)", () => {
     expect(read(wrap("var state = null;", 'window.state = {"a":1}'), v("state"))).toEqual(value({ a: 1 }));
     expect(read(wrap("var data = 0; window.data = [1]"), v("data"))).toEqual(value([1]));
