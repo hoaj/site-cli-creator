@@ -16,7 +16,7 @@
 // | none: 401/403 (a persisted-query row below aside)      | rerun bootstrap, retry; still → drift auth |
 // | none, a read: a redirect to a signInWall path, or a 2xx HTML answer showing signInWall.selector | network, blocked "sign-in-wall", not retried |
 // | a GraphQL write that ran (root data) with UNAUTHENTICATED | drift auth, not sent again, no renew (no login step) |
-// | a read's answer its Contract declares notFound (a listed status, or a redirect hop to notFound.redirectTo on the origin) | null; under check (notFoundIsDrift): drift http (code = the status, or the 3xx); login: a redirect to it before the run has shown the Session current (fresh, renewed, sessionProbe 2xx, an earlier Operation answered with the Session) first reauthenticates and sends once more |
+// | a read's answer its Contract declares notFound (a listed status, or a redirect hop to notFound.redirectTo on the origin or the Operation's rest.host) | null; under check (notFoundIsDrift): drift http (code = the status, or the 3xx); login: a redirect to it before the run has shown the Session current (fresh, renewed, sessionProbe 2xx, an earlier Operation answered with the Session) first reauthenticates and sends once more |
 // | 404/405                                                | drift http (code = status)           |
 // | GraphQL validation error                               | drift graphql                        |
 // | GraphQL: a persisted query's hash unknown (with persistedQuery) | drift graphql PERSISTED_QUERY_NOT_FOUND |
@@ -1381,7 +1381,9 @@ export class Client {
       if (read && isSignInWall(this.site, next.href, this.origin)) return redirect({ kind: "blocked", by: SIGN_IN_WALL });
       const signIn = signInPage(next.href); // `next` is resolved, so a relative Location counts too
       if (signIn === "host" || (signIn === "path" && !read)) return redirect({ kind: "signed-out", by: signIn });
-      if (notFoundPath !== undefined && next.origin === new URL(this.origin).origin && next.pathname === notFoundPath) return redirect({ kind: "not-found" });
+      // On the origin, or on the Operation's own host (rest.host, #263 review).
+      const notFoundHere = next.origin === new URL(this.origin).origin || next.origin === new URL(req.url).origin;
+      if (notFoundPath !== undefined && notFoundHere && next.pathname === notFoundPath) return redirect({ kind: "not-found" });
       if (next.origin !== new URL(url).origin) {
         // site.redirectHosts: a read may follow the site to one of its own other hosts, without the headers fetch drops.
         if (!read || !isRedirectHost(this.site, next)) return redirect({ kind: "offsite" });

@@ -2330,6 +2330,15 @@ describe("notFound (#273)", () => {
     expect(offsite.fingerprint).toBe("acme:shop:GET /lot/{id}:http::302");
   });
 
+  test("an Operation with rest.host redirected to notFound.redirectTo on its own host returns null without loading that page (#263, review)", async () => {
+    const onApi = defineOperation({ ...getLot, rest: { ...getLot.rest!, host: "api.shop.example.test" } });
+    for (const location of ["/lots", "https://api.shop.example.test/lots?q=1"]) {
+      const { c, calls } = run1(() => to(location));
+      expect(await c.call(onApi, { id: "X-1" })).toBeNull();
+      expect(calls).toHaveLength(1);
+    }
+  });
+
   test("a notFound on a write, a GraphQL or WebMCP Operation, naming nothing, with a 401/403/407/429 or non-4xx status, or a redirectTo that is no path, is a ContractError before anything is sent", async () => {
     const webmcp = { page: "/", tool: "t", inputSchema: {} };
     const bad = [

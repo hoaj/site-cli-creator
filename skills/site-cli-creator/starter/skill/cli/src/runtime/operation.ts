@@ -101,7 +101,7 @@ export type Operation<V extends z.ZodType = z.ZodType, R extends z.ZodType = z.Z
   needs?: Record<string, Need>;
   /**
    * How the site says the item asked for does not exist (#273). Reads only, REST or HTML. `status`: 4xx statuses other than
-   * 401, 403, 407 and 429. `redirectTo`: a path on the origin that a redirect hop leads to, its query aside; that page is not
+   * 401, 403, 407 and 429. `redirectTo`: a path on the origin (or rest.host) that a redirect hop leads to, its query aside; that page is not
    * loaded. `call` returns null for that answer; `check` reports it as Drift, since its ids come from `needs`.
    * `redirectTo` is never `/`, a login.paths page or a signInWall page. On a login skill a redirect there is notFound only
    * once the run has shown the Session current; before that the sign-in is renewed (else signed in again) and the request
