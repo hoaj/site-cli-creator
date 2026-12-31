@@ -766,6 +766,30 @@ describe.skipIf(!realStarterReady)("against the real Starter code", () => {
     expect(readFileSync(join(moved, "SKILL.md"), "utf8")).toContain("is a CLI for https://shop.example;");
   }, 60_000);
 
+  test("--from names what still lists the skill in the old plugin, writing nothing there (#310)", () => {
+    const { src, move } = movable("move-old");
+    const old = dirname(dirname(src));
+    const rels = [".claude-plugin/plugin.json", ".cursor-plugin/plugin.json", ".codex-plugin/plugin.json", ".github/plugin/plugin.json", "generated.json", ".github/workflows/drift-check.yml"];
+    const texts = () => rels.map((rel) => readFileSync(join(old, rel), "utf8"));
+    const before = texts();
+    const found = move().filter((w) => w.startsWith("the skill is still in the old plugin"));
+    expect(found.length).toBe(1);
+    for (const part of [
+      "delete skills/shop/",
+      'remove "./skills/shop" from .claude-plugin/plugin.json, .cursor-plugin/plugin.json, .github/plugin/plugin.json',
+      "remove skills.shop from generated.json",
+      "ACCOUNT_OLDSHOP_SHOP and SESSION_OLDSHOP_SHOP",
+      "gh secret delete <name> --repo acme/oldshop-plugin",
+      "acme/shop-plugin",
+      "bun run bump major",
+    ]) {
+      expect(found[0]).toContain(part);
+    }
+    expect(found[0]).not.toContain(".codex-plugin");
+    expect(texts()).toEqual(before);
+    expect(existsSync(src)).toBe(true);
+  }, 60_000);
+
   test("the generated skill's runtime tests pass once the placeholders are filled", () => {
     const cli = join(work, "real", "skills", "shop", "cli");
     symlinkSync(join(SKILL_ROOT, "..", "..", "node_modules"), join(cli, "node_modules"));

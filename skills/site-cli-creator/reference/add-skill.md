@@ -62,7 +62,14 @@ It keeps the skill's name and gives it this generator's Starter code, with the m
 
 - **A new sign-in.** The state dir follows the plugin (`~/.site-cli-creator/clis/<plugin>-<skill>/`), so the old session is not found.
 - **The CI session.** The daily drift check reads `SESSION_<PLUGIN>_<SKILL>` and `ACCOUNT_<PLUGIN>_<SKILL>` with this plugin's name: store it again under that name (the README's "Daily drift check").
-- **The old plugin.** Remove the skill there, or retire that plugin, in its own PR, so nobody installs it twice.
+- **The old plugin.** Remove the skill there in that plugin's own PR, so nobody installs it twice; `add-skill.ts`'s `warnings` name what still lists it there (it writes nothing in the old plugin). In that PR:
+  1. delete `skills/<skill>/`;
+  2. remove `"./skills/<skill>"` from each manifest that lists skills (`.claude-plugin`, `.cursor-plugin`, `.github/plugin`; `.codex-plugin` lists the folder) and `skills.<skill>` from `generated.json`;
+  3. in a plugin in its own repo, remove the `SESSION_<PLUGIN>_<SKILL>` and `ACCOUNT_<PLUGIN>_<SKILL>` lines (the old plugin's name) from `.github/workflows/drift-check.yml` and delete those secrets with `gh secret delete <name> --repo <old repo>`;
+  4. add a line to its README naming the plugin the skill moved to;
+  5. the skill's commands go away for that plugin's users, a major bump: ask the maintainer, then `bun run bump major` and `bun run test`.
+
+  To retire the whole plugin instead, take it off the marketplaces that list it and say so in its README.
 
 ## 3. Capture the first Task and confirm `auth`
 

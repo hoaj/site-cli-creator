@@ -1,10 +1,11 @@
 // add-skill --from (SPEC §2 add-skill): a CLI skill built in another plugin, moved into this one on this generator's Starter code.
 import { cpSync, existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
-import { readJson } from "./manifests";
+import { MANIFESTS, readJson } from "./manifests";
 import { fail } from "./output";
 import { generatorVersion } from "./paths";
 import { readGenerated, readManifest, SEMVER } from "./plugin-files";
+import { DRIFT_CHECK_FILE, sessionEnv } from "./render";
 import { repoFromManifest, requireDir } from "./scaffold";
 import { isBinary } from "./template";
 import { compareVersions, readSkill } from "./upgrade";
@@ -93,6 +94,25 @@ export function readMovedSkill(from: string, targetPluginDir: string, skill: str
   return { dir: from, pluginDir, plugin: manifest.plugin, repo, skill: oldSkill, origin, auth, site, starterVersion, siteSource };
 }
 
+/** What still lists the moved skill in the old plugin, for that plugin's own PR (reference/add-skill.md); read only. */
+function oldPluginLeftovers(moved: MovedSkill, targetRepo: string): string {
+  const entry = `./skills/${moved.skill}`;
+  const manifests = Object.values(MANIFESTS).filter((rel) => {
+    const path = join(moved.pluginDir, rel);
+    const skills = existsSync(path) ? readJson<{ skills?: unknown }>(path).skills : undefined;
+    return Array.isArray(skills) && skills.includes(entry);
+  });
+  const parts = [`delete skills/${moved.skill}/`];
+  if (manifests.length) parts.push(`remove "${entry}" from ${manifests.join(", ")}`);
+  if (readGenerated(moved.pluginDir)?.skills[moved.skill] !== undefined) parts.push(`remove skills.${moved.skill} from generated.json`);
+  const workflow = join(moved.pluginDir, DRIFT_CHECK_FILE);
+  const text = existsSync(workflow) ? readFileSync(workflow, "utf8") : "";
+  const wired = sessionEnv(moved.plugin, moved.skill).map((l) => l.split(":")[0] as string).filter((n) => new RegExp(`^ *${n}:`, "m").test(text));
+  if (wired.length) parts.push(`remove the ${wired.join(" and ")} lines from ${DRIFT_CHECK_FILE} and delete those secrets (gh secret delete <name> --repo ${moved.repo})`);
+  parts.push(`add a README line that points to ${targetRepo}`);
+  return `the skill is still in the old plugin, ${moved.pluginDir} (${moved.repo}): in that plugin's own PR, ${parts.join("; ")}; then bun run bump major there, which the maintainer must agree to, since its users lose the skill's commands (reference/add-skill.md)`;
+}
+
 /** Carries the moved skill's own parts over the Starter code in `skillDir`. Returns what is left to the maintainer. */
 export function carrySkill(moved: MovedSkill, skillDir: string, target: { plugin: string; repo: string; version: string; generatedWith: string }): string[] {
   const copied: string[] = [];
@@ -139,6 +159,7 @@ export function carrySkill(moved: MovedSkill, skillDir: string, target: { plugin
   if (sv !== undefined && SEMVER.test(sv) && compareVersions(sv, v) > 0) {
     warnings.push(`the moved skill's Starter code is at ${sv}, newer than this generator (${v}): it now runs ${v}'s, and its site code may need what ${v} lacks. Update the generator first, remove skills/${moved.skill} and run add-skill again`);
   }
+  warnings.push(oldPluginLeftovers(moved, target.repo));
   return warnings;
 }
 
