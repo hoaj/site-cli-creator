@@ -134,9 +134,9 @@ function listedObjects(shape: Shape | undefined): ObjectShape[] {
   return [];
 }
 
-/** Whether a list's objects hold `key` again, themselves or in a list below them at any depth (`a[].a`, `a[].b[].a`; #316). Only lists are followed, never a plain object. */
-function recursIn(key: string, objects: ObjectShape[]): boolean {
-  return objects.some((o) => Object.keys(o.fields).includes(key) || Object.values(o.fields).some((v) => recursIn(key, listedObjects(v))));
+/** Whether a list's objects hold `key` again: a direct child of any type (`a[].a`, #288), or deeper, in a list below them, a field of that name that is itself a list of objects (`a[].b[].a`; #316). Only lists are followed, never a plain object. */
+function recursIn(key: string, objects: ObjectShape[], direct = true): boolean {
+  return objects.some((o) => (direct ? Object.keys(o.fields).includes(key) : listedObjects(o.fields[key]).length > 0) || Object.values(o.fields).some((v) => recursIn(key, listedObjects(v), false)));
 }
 
 /** Field names that hold a list whose objects hold the same field again, themselves or in a list below them (`filterOptions[].filterOptions`, `categories[].groups[].categories`): a tree of unknown depth (#288, #316). */

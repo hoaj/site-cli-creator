@@ -340,6 +340,16 @@ describe("draftOperation", () => {
     expect(cutting).toContain("the Capture saw one level of");
   });
 
+  test("a field named like an outer list deeper down, but no list of objects there, drafts no z.lazy comment (#316, review)", () => {
+    const [counts] = capture([{ req: { url: `${ORIGIN}/api/items` }, body: { items: [{ variants: [{ sku: "x", items: 3 }] }] } }]) as [OperationShape];
+    expect(draftOperation(counts).source).not.toContain("z.lazy");
+    const [nested] = capture([{ req: { url: `${ORIGIN}/api/items` }, body: { items: [{ variants: [{ sku: "x", items: { total: 1 } }] }] } }]) as [OperationShape];
+    expect(draftOperation(nested).source).not.toContain("z.lazy");
+    // The direct child keeps #288's rule: the same name one level down is a tree even when the Capture saw it only empty.
+    const [leaves] = capture([{ req: { url: `${ORIGIN}/api/filters` }, body: { filters: [{ name: "a", filterOptions: [{ name: "b", filterOptions: [] }] }] } }]) as [OperationShape];
+    expect(draftOperation(leaves).source).toContain("  // filterOptions: a list whose objects hold the same field again");
+  });
+
   // A server-rendered page (#102): no </li>, inline JSON, a link and a date per item, a data id.
   const EVENTS = `<!doctype html><html><head><script type="application/ld+json">{"name":"n","startDate":"2026-01-01"}</script></head><body>
 <main class="content"><ul><li class="event" data-id="e1"><h2 class="title">Koncert</h2><a href="/e/1">mere</a><time datetime="2026-12-01">1. dec</time>
