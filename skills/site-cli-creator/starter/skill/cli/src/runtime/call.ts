@@ -4,7 +4,7 @@
 // | variables fail Zod                                     | input, nothing sent                  |
 // | site.never forbids the request (any hop, any hook)     | bug (NeverSent), nothing sent        |
 // | transport error, 5xx (after retries)                   | network                              |
-// | 429: one wait for a Retry-After of 60 s or less, else the retries (a longer one: none); still 429 | network, blocked "rate-limit" |
+// | 429: one wait for a Retry-After of 60 s or less, else the retries (a longer one: none); still 429; ctx.callEach: one shared wait for all its calls (#296) | network, blocked "rate-limit" |
 // | GraphQL data null + server error code (after retries)  | network (INTERNAL*, SERVICE_UNAVAILABLE) |
 // | a write: a transport error, 5xx or server error code (not a connection that never opened) | network, writeNotResent, not sent again |
 // | login: 401/403, or a read's redirect to a login host   | renew (login.refresh), else sign in again; retry; still → drift auth |
@@ -33,7 +33,7 @@
 // the table holds as it is. A WebMCP Operation calls its page's tool instead (callTool, runtime/webmcp.ts): its page's
 // sign-in, 401/403, bot-wall, sign-in-wall, 5xx/429 and site.never answers are classified as a request's are.
 import { existsSync } from "node:fs";
-import type { Call } from "./command";
+import { CALL_EACH_CONCURRENCY, CALL_EACH_MAX, type Call } from "./command";
 import { ContractError, DryRun, Failure, NeverConflict, ProfileUnavailable, notResentNext, rateLimitFailure, signInStep, signInWallFailure, type Account, type DiffEntry, type Surface } from "./envelope";
 import { blockHost, blockSignal, retryAfterMs, RETRY_AFTER_CAP_MS, RATE_LIMIT } from "./bot-wall";
 import { PAGE_REQUEST_TIMEOUT_MS, type PageSeen } from "./chrome-context";
@@ -297,12 +297,18 @@ function requestUrl(input: Parameters<Fetch>[0], origin: string): string {
   return new URL(url, origin).href;
 }
 
+/** A 429 handed back to callEach, which waits once for all its calls; thrown only where `send` is asked to. */
+class RateLimited {
+  constructor(readonly waitMs: number | undefined) {}
+}
+
 export class Client {
   readonly site: Site;
   readonly deps: Deps & { plainFetch: Fetch };
   readonly confirm: boolean;
   /** True once this run signed in or bootstrapped, and from the start with reauth false: a further 401/403 is Drift. */
   fresh = false;
+  private reauthing?: Promise<boolean>;
   /** check sets it: its ids come from `needs` and name items that exist, so a notFound answer is Drift (#273). */
   notFoundIsDrift = false;
   /** True once this run asked login.sessionProbe whether the saved session is still signed in. */
@@ -802,11 +808,16 @@ export class Client {
     return new Failure("network", `${name}: the site refused the request as automated traffic${how} (bot protection: ${blocked}).`, { blocked });
   }
 
+  /** Concurrent auth failures (callEach) share one renewal or sign-in. */
+  private reauthenticate(): Promise<boolean> {
+    return (this.reauthing ??= this.reauthenticateOnce().finally(() => (this.reauthing = undefined)));
+  }
+
   /**
    * After a 401/403: renew with the refresh token, else sign in again (login), or rerun bootstrap
    * (none). False when there is nothing left to try, so the refusal is Drift.
    */
-  private async reauthenticate(): Promise<boolean> {
+  private async reauthenticateOnce(): Promise<boolean> {
     if (this.fresh) return false;
     if (this.reauth === "renew") return this.renew();
     if (this.site.auth === "login") {
@@ -820,9 +831,8 @@ export class Client {
     return true;
   }
 
-  call: Call = (async (op: Operation, vars: unknown) => {
-    const problem = notFoundProblem(op);
-    if (problem) throw new ContractError(problem);
+  /** The variables as `op.variables` parses them; input, with nothing sent, when they fail it or would leave the Contract's path. */
+  private validVariables(op: Operation, vars: unknown): unknown {
     const v = op.variables.safeParse(vars);
     if (!v.success) {
       const issues = v.error.issues.map((i) => `${fieldPath(i.path, op.variables) || "(variables)"}: ${i.message}`).join("; ");
@@ -830,16 +840,27 @@ export class Client {
     }
     // A path variable that would leave the Contract's path is input, before the dry run (#265).
     if (op.rest) restPath(op, v.data);
+    return v.data;
+  }
+
+  call: Call = ((op: Operation, vars: unknown) => this.perform(op, vars, false)) as Call;
+
+  private async perform(op: Operation, vars: unknown, handBack429: boolean): Promise<unknown> {
+    const problem = notFoundProblem(op);
+    if (problem) throw new ContractError(problem);
+    const data = this.validVariables(op, vars);
     // Before the dry run too: a request the CLI never sends is no dry run to confirm.
-    const built = this.prebuild(op, v.data);
+    const built = this.prebuild(op, data);
     const never = forbiddenOperation(this.site, op) ?? built?.rule;
     if (never) this.refuse(new NeverSent(never, op.name));
-    if (op.effect === "write" && !this.confirm) throw new DryRun(op.name, v.data);
+    if (op.effect === "write" && !this.confirm) throw new DryRun(op.name, data);
     await this.ensureSession();
     await this.probeSession();
-    if (op.webmcp) return this.callTool(op, v.data);
+    if (op.webmcp) return this.callTool(op, data);
+    let sentWith: Session | null = null;
     const attempt = async (): Promise<Answer> => {
-      const answer = await this.send(op, v.data, built?.req);
+      sentWith = this.session;
+      const answer = await this.send(op, data, built?.req, handBack429);
       const why = unsafeToResend(op, answer);
       // Whichever answer it is: the first, or the resend's after a renew.
       return why ? this.refuseResend(op, answer, why) : answer;
@@ -847,7 +868,8 @@ export class Client {
     let res = await attempt();
     // Renew, then sign in (or rerun bootstrap): each at most once a run, so this ends. A bot wall
     // is no sign-out: no sign-in gets past it, so none is spent on it.
-    while (res.end?.kind !== "blocked" && this.isAuthFailure(op, res) && (await this.reauthenticate())) res = await attempt();
+    // A refusal of a session that another call has replaced since (callEach) is only sent again with the new one.
+    while (res.end?.kind !== "blocked" && this.isAuthFailure(op, res) && (sentWith !== this.session || (await this.reauthenticate()))) res = await attempt();
     if (res.end?.kind === "blocked") throw this.blockedFailure(op, res.end.by);
     if (this.isAuthFailure(op, res)) throw this.authFailure(op, res);
     // The site took the Session (after any renewal or sign-in), whatever classify makes of the answer. Not a hook's
@@ -859,7 +881,69 @@ export class Client {
       this.log.writeSent = true;
     }
     return this.classify(op, res);
-  }) as Call;
+  }
+
+  /**
+   * ctx.callEach (#296): one read Operation per item. Every item's variables are checked before anything is sent. The first
+   * item goes alone, so a sign-in, renewal or bootstrap happens once; then at most CALL_EACH_CONCURRENCY at once. A 429
+   * pauses all of them once. Items whose answer is `notFound` are left out; the rest keep the order of `varsList`.
+   */
+  async callEach(op: Operation, varsList: unknown[]): Promise<{ items: { vars: unknown; result: unknown }[] }> {
+    if (op.effect !== "read" || op.webmcp) throw new ContractError(`callEach(${op.name}): callEach takes a read Operation sent as a request (REST, GraphQL or HTML), not a write or a WebMCP tool`);
+    const n = varsList.length;
+    if (n > CALL_EACH_MAX) throw new ContractError(`callEach(${op.name}): ${n} items, more than CALL_EACH_MAX (${CALL_EACH_MAX}): pass at most the command's --limit, and give --limit .max(CALL_EACH_MAX)`);
+    const problem = notFoundProblem(op);
+    if (problem) throw new ContractError(problem);
+    for (const vars of varsList) this.validVariables(op, vars);
+    if (n === 0) return { items: [] };
+
+    const got = new Map<number, unknown>();
+    let next = 0;
+    let skipped = 0;
+    let stopped: { error: unknown } | undefined;
+    let waits = 0;
+    let pause: Promise<void> = Promise.resolve();
+    const one = async (i: number) => {
+      for (;;) {
+        await pause;
+        const epoch = waits;
+        try {
+          const result = await this.perform(op, varsList[i], true);
+          if (result === null && op.notFound) skipped++;
+          else got.set(i, result);
+          return;
+        } catch (e) {
+          if (!(e instanceof RateLimited)) throw e;
+          if (stopped) throw rateLimitFailure(this.origin, e.waitMs);
+          const wait = e.waitMs ?? this.deps.retryDelays.at(-1) ?? 0;
+          if (epoch < waits) continue; // sent before the shared wait started: it goes again after it
+          if (waits > 0 || wait > RETRY_AFTER_CAP_MS) throw rateLimitFailure(this.origin, e.waitMs);
+          waits++;
+          const seconds = Math.ceil(wait / 1000);
+          this.deps.note(e.waitMs === undefined ? `${op.name}: HTTP 429; pausing every call for ${seconds} s` : `${op.name}: HTTP 429, the site asked to wait ${seconds} s; pausing every call`);
+          pause = this.deps.sleep(wait);
+        }
+      }
+    };
+    const take = async () => {
+      const i = next++;
+      try {
+        await one(i);
+      } catch (error) {
+        stopped ??= { error };
+      }
+    };
+    const worker = async () => {
+      while (!stopped && next < n) await take();
+    };
+    await take();
+    if (!stopped) await Promise.all(Array.from({ length: Math.min(CALL_EACH_CONCURRENCY, n - 1) }, worker));
+
+    const items = [...got.keys()].sort((a, b) => a - b).map((i) => ({ vars: varsList[i], result: got.get(i) }));
+    if (skipped) this.deps.note(`${op.name}: ${skipped} of ${n} items no longer exist (notFound) and are left out`);
+    if (stopped) throw stopped.error;
+    return { items };
+  }
 
   /** Ends a write that may have taken effect (unsafeToResend): it is never sent again, and the user checks on the site first. */
   private async refuseResend(op: Operation, res: Answer, why: "ran" | "signed-out"): Promise<never> {
@@ -1095,7 +1179,7 @@ export class Client {
     return op.graphql !== undefined && unauthenticated(res.body);
   }
 
-  private async send(op: Operation, vars: unknown, prebuilt?: Request): Promise<Answer> {
+  private async send(op: Operation, vars: unknown, prebuilt?: Request, handBack429 = false): Promise<Answer> {
     const session = this.session ?? (await this.ensureSession());
     const req = prebuilt ? withSessionHeaders(op, prebuilt, session.headers) : buildRequest(op, vars, { origin: this.origin, graphqlPath: this.site.graphqlPath, headers: session.headers });
     const delays = this.deps.retryDelays;
@@ -1118,6 +1202,7 @@ export class Client {
       if (transport === undefined && res!.status === 429) {
         // A rate limit (SPEC §10): the site's own Retry-After, waited for once when it is short, else the retries; then blocked "rate-limit".
         const wait = retryAfterMs(res!.retryAfter, Date.now());
+        if (handBack429) throw new RateLimited(wait);
         if (!this.retry429) throw rateLimitFailure(this.origin, wait);
         if (wait !== undefined && wait <= RETRY_AFTER_CAP_MS && !waited) {
           waited = true;

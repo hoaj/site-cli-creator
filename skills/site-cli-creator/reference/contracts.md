@@ -20,7 +20,7 @@ The fixture's `__ORIGIN__` and other `__TOKENS__` are filled in when it is copie
 
 ## Runtime facts
 
-- Imports, from a file in `operations/` or `commands/`: `defineOperation` (and `pickFrom`, for [`needs`](#needs-the-chain)) from `../runtime/operation`, another Operation from its file in `operations/` (`import listInvoices from "./listInvoices"`), shared code from its file in `cli/src/lib/` (`import { eventFields } from "../lib/events"`, [below](#commands)), `defineCommand` and `inputFailure` from `../runtime/command`, `z` from `zod`. `site.ts` imports `defineSite` from `./runtime/site`.
+- Imports, from a file in `operations/` or `commands/`: `defineOperation` (and `pickFrom`, for [`needs`](#needs-the-chain)) from `../runtime/operation`, another Operation from its file in `operations/` (`import listInvoices from "./listInvoices"`), shared code from its file in `cli/src/lib/` (`import { eventFields } from "../lib/events"`, [below](#commands)), `defineCommand`, `inputFailure` and `CALL_EACH_MAX` from `../runtime/command`, `z` from `zod`. `site.ts` imports `defineSite` from `./runtime/site`.
 - `call(op, vars)` validates `vars` with `op.variables`, sends the request with the session's headers, classifies the outcome and returns the **parsed `response`** (the Zod output, typed). A GraphQL response keeps its `data` wrapper. A read whose Contract declares `notFound` returns `null` for that answer ([Commands](#commands)).
 - A command with no flags has `args: z.object({})`. `--account` and `--confirm` are global: never declare them.
 - `inputFailure(message)` ends the command with exit 2 (input). Use it when a value the user gave does not exist; never throw your own errors for that (anything else thrown is a bug, exit 1).
@@ -278,13 +278,12 @@ One file per Task: `cli/src/commands/<noun>-<verb>.ts`, `export default defineCo
 - `args` is a `z.object`: camelCase keys, kebab-case flags (`invoiceId` is `--invoice-id`), booleans are presence flags. Add `.describe("…")` to each flag; `help` prints it.
 - `uses` lists every Operation `run` calls.
 - `output` is a Zod schema of what `run` returns, written from the confirmed card, with the card's nullability: `.nullable()` where the card says `|null`, and `.min(1)` (a string or an array) or `.positive()` (a number) where it says a value cannot be empty. The runtime checks the result against it before printing, on the CLI and over MCP, and a mismatch is `output` Drift. It is what catches a field that disappeared and now prints `null`, `0` or `[]` through a fallback in `run`. The result still prints as `run` returned it, so `output` may leave out keys the command prints. Take nothing that changes the value (`transform`, `pipe`, `z.preprocess`, `z.coerce`, `default`, `catch`, `.trim()`, `.toLowerCase()`) and no date or custom type: the schema describes what is printed, so conversions and fallbacks belong in `run()`. A command with such a schema fails with a message saying so, and `check` refuses it before any Operation runs. Name the shape, never a value (no `z.literal` of a site's data).
-- `run(args, { call, session, account, note })` returns exactly the card's `output`: rename and reshape freely, and the CLI prints it as JSON. `session.ids` holds the chain-root ids, `account` the selected account, `note()` writes progress to stderr.
+- `run(args, { call, callEach, session, account, note })` returns exactly the card's `output`: rename and reshape freely, and the CLI prints it as JSON. `session.ids` holds the chain-root ids, `account` the selected account, `note()` writes progress to stderr, `callEach` reads one Operation per item ([A detail call per result](#a-detail-call-per-result)).
 - Call writes with `call` like reads. Without `--confirm`, `call` stops at the first write and the CLI prints the dry run, so build the write's full variables before calling it.
 - **A value the user supplies that names something on the site** (an id, a number) must end with `inputFailure` (exit 2) when it names nothing, never with Drift (exit 3, "stop and file it"). Two ways:
   - **The site tells:** it answers a made-up id with its own status (404, 410) or a redirect to a fixed page on the origin (a listing site sends a listing that does not exist to its list). Declare that as the lookup's `notFound` and end with `inputFailure` when `call` returns `null` (second example below). `check` still reports that answer as Drift on its own `needs` id, so an endpoint the site removed (which also answers 404) is still caught by the daily check, though the command then says the item does not exist.
   - **A list holds every id** (an account's own invoices): check the value against the list Operation before the lookup, as `invoice show` below does, so a 404 stays Drift in the command too. Prefer this where such a list exists.
 - **Filter flags:** an API can ignore one filter when another is given (an area beside a zip code) and still answer 200 with the same shape, so neither the Contract nor `check` sees it. Test each pair the command allows ([add-task.md](add-task.md#5-generate)), and refuse a pair the API ignores with `inputFailure`, said in the flags' `.describe()`.
-- **A command that calls an Operation once per result** (a detail page per search hit) can meet the site's rate limit: a 429 that outlasts one wait for its `Retry-After` (60 s at most) or the retries ends the run with exit 5 and `blocked: "rate-limit"`. Keep such calls few: give the command a `--limit` flag with a small default (the site's own page size or less) rather than reading every result.
 
 ```ts
 import { z } from "zod";
@@ -332,6 +331,39 @@ export default defineOperation({
 //     if (!listing) inputFailure("No listing with that --id: run `listing search` to find one.");
 //     return { id, title: listing.title, price: listing.price };
 //   },
+```
+
+### A detail call per result
+
+- A command that reads a detail Operation once per search result (a field the list lacks) calls `callEach(op, varsList)`, never its own loop or `Promise.all` over `call`.
+- It sends at most 3 at once (the first one alone) and returns `[{ vars, result }]` in the order of `varsList`.
+- At most `CALL_EACH_MAX` (50) items: give the command a `--limit` with a small default (the site's page size or less) and `.max(CALL_EACH_MAX)`, and pass only that many; more is a bug.
+- Reads sent as requests only (REST, GraphQL, HTML): no write, no WebMCP Operation.
+- An item gone between the search and its detail call (sold, deleted) is skipped when the detail Operation declares how the site says so (`notFound`); without it, that answer is Drift and ends the command.
+- A 429 pauses every call once for its `Retry-After` (60 s at most); a 429 after that wait ends the run with exit 5 and `blocked: "rate-limit"`.
+
+```ts
+// cli/src/commands/listing-search.ts
+import { z } from "zod";
+import { CALL_EACH_MAX, defineCommand } from "../runtime/command";
+import getListing from "../operations/getListing";
+import searchListings from "../operations/searchListings";
+
+export default defineCommand({
+  name: "listing search",
+  summary: "Listings that match a text, each with its price",
+  args: z.object({
+    query: z.string().min(1).describe("text to search for"),
+    limit: z.number().int().min(1).max(CALL_EACH_MAX).default(10).describe("how many listings to read"),
+  }),
+  uses: [searchListings, getListing],
+  output: z.object({ listings: z.array(z.object({ id: z.string().min(1), title: z.string().min(1), price: z.string().nullable() })) }),
+  run: async ({ query, limit }, { call, callEach }) => {
+    const { results } = await call(searchListings, { query });
+    const details = await callEach(getListing, results.slice(0, limit).map((r) => ({ id: r.id })));
+    return { listings: details.map(({ vars, result }) => ({ id: vars.id, title: result.title, price: result.price })) };
+  },
+});
 ```
 
 **Shared code between commands or Operations** (an output mapper, a URL builder, an HTML `fields` map or a response schema two Operations share) goes in `cli/src/lib/<name>.ts`, never in `operations/` (`regen.ts` refuses a file there that is no Operation) or `commands/`: `regen.ts` registers only `commands/` files whose default export is a command, and warns about any other file there, and about a command file not named `<noun>-<verb>.ts` after its command (`warnings` in its JSON).

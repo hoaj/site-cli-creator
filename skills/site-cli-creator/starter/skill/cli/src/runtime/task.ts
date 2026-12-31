@@ -3,7 +3,7 @@
 import { withBrowserHeaders, defaultSources } from "./browser-headers";
 import type { Client, Deps } from "./call";
 import type { WriteChecker } from "./check";
-import type { Command } from "./command";
+import type { CallEach, Command } from "./command";
 import type { Exec } from "./doctor";
 import { ContractError, DryRun, EXIT, Failure, errorEnvelope, note, type FailureDetails, type Surface } from "./envelope";
 import { bugFrame, bugKey, errorName, redactStack } from "./fingerprint";
@@ -129,6 +129,7 @@ export async function runTask(client: Client, command: Command, args: unknown, a
     // a bug renewing the sign-in there), marked writeNotResent below.
     const result = await client.withRefusals(() => command.run(args as never, {
       call: client.call,
+      callEach: (async (op, varsList) => (await client.callEach(op, varsList)).items) as CallEach,
       session: { get ids() { return client.peek()?.ids ?? {}; } },
       account: chosen,
       note: deps.note,

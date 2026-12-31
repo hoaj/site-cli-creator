@@ -12,8 +12,18 @@ export type CallResult<O extends Operation> = O extends { notFound: object } ? z
  */
 export type Call = <O extends Operation>(op: O, vars: z.input<O["variables"]>) => Promise<CallResult<O>>;
 
+/** The most items one callEach takes; a command's `--limit` gets `.max(CALL_EACH_MAX)`. */
+export const CALL_EACH_MAX = 50;
+/** How many of callEach's requests are in flight at once, after the first. */
+export const CALL_EACH_CONCURRENCY = 3;
+
+export type Each<O extends Operation> = { vars: z.input<O["variables"]>; result: z.output<O["response"]> };
+export type CallEach = <O extends Operation>(op: O, varsList: z.input<O["variables"]>[]) => Promise<Each<O>[]>;
+
 export type CommandCtx = {
   call: Call;
+  /** One read Operation per item, at most CALL_EACH_CONCURRENCY at once; notFound items are skipped; results in input order. */
+  callEach: CallEach;
   /** Chain-root ids saved at login (or by bootstrap). */
   session: { readonly ids: Record<string, string> };
   /** The --account value, or the only account when the login has exactly one. */
