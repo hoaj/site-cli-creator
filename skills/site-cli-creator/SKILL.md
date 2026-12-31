@@ -79,6 +79,7 @@ bun <gen>/tools/new.ts --dir <path> | --into <repo root> --plugin <name> --repo 
 bun <gen>/tools/add-skill.ts --dir <plugin> --skill <name> (--origin <url> [--site <url>] --auth login|none | --from <plugin>/skills/<skill>) --daily-check on|off
 bun <gen>/tools/capture.ts --skill-dir <skill> --task <slug> | --explore --url <start> [--write] [--write-op <op>] [--allow-read <op>] [--block <part>] [--script <file.ts>] [--profile <dir>] [--headless] [--origin <url>] [--login-host <host>]
 bun <gen>/tools/split-capture.ts --skill-dir <skill> --task <slug> --op <operation> [--op <operation>]... [--start-path <path>]
+bun <gen>/tools/rename-segment.ts --skill-dir <skill> --task <slug> --from <path> --to <path>
 bun <gen>/tools/draft-contract.ts <skill>/captures/<task>/<operation>.shape.json [--name <op>] [--out <file.ts>]
 bun <gen>/tools/regen.ts --skill-dir <skill>
 bun <gen>/tools/upgrade.ts --dir <plugin> [--starters <folder>]
@@ -87,6 +88,7 @@ bun <gen>/tools/upgrade.ts --dir <plugin> [--starters <folder>]
 - `new.ts --skip-checks` skips the maintainer requirement checks; only tests and CI use it.
 - `capture.ts` records calls to the origin in `site.ts`; `--origin <url>` records another origin for one Capture (an API on another domain is a CLI skill of its own: [reference/contracts.md](reference/contracts.md#api-on-another-host)) and `--login-host <host>` (repeatable; a host name, no port) a login host not yet in `site.ts`. When nothing was recorded it fails and leaves an earlier Capture of that Task untouched. Its flags for writes, reads sent as POST and unattended Captures (`--script`: a module whose default export gets the Playwright page) are in [reference/add-task.md](reference/add-task.md) step 2.
 - `capture.ts --explore` records a read-only walk through the site into `captures/explore/`, grouped by page; `split-capture.ts` copies one chosen Task's Operations from it into `captures/<slug>/` ([reference/explore.md](reference/explore.md)).
+- `rename-segment.ts` renames a path segment everywhere in one Task's Capture, for the review of paths in [reference/add-task.md](reference/add-task.md) step 2.
 - A Capture's `webmcpTools` lists the tools the site's pages register for agents (WebMCP). Check first whether one covers the Task and choose per Task ([reference/add-task.md](reference/add-task.md#webmcp-tools)); a chosen tool is a WebMCP Operation ([reference/contracts.md](reference/contracts.md#webmcp-operations)).
 - Operations the Capture marks `html: true` answered HTML (a page load, a fragment, HTML inside JSON). When no JSON call carries a Task's data, they are HTML Operations: [reference/contracts.md](reference/contracts.md#html-operations).
 - Operations the Capture marks `loginFlow: true` are sign-in steps (token request, post-login). They go into `site.ts` (`login.tokenRequest`, `postLogin`, `readOnlyRequests`), never into `operations/`.

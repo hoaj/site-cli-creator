@@ -101,7 +101,7 @@ describe("skills", () => {
 
   test("tool commands in the generator SKILL.md match the architecture", () => {
     const md = read(skills.generator);
-    for (const t of ["new.ts --dir", "add-skill.ts --dir", "capture.ts --skill-dir", "draft-contract.ts", "regen.ts --skill-dir", "upgrade.ts --dir"]) expect(md).toContain(t);
+    for (const t of ["new.ts --dir", "add-skill.ts --dir", "capture.ts --skill-dir", "draft-contract.ts", "regen.ts --skill-dir", "upgrade.ts --dir", "rename-segment.ts --skill-dir"]) expect(md).toContain(t);
   });
 
   test.each(["login", "none"] as const)("starter skill SKILL.md follows SPEC §8 (auth %s)", (auth) => {

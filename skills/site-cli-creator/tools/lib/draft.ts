@@ -40,7 +40,7 @@ export function operationFileName(name: string, effect?: Effect): string {
     const method = rest[1]!;
     const segments = rest[2]!.split("/").filter(Boolean);
     const byId = segments.at(-1)?.startsWith(":") ?? false;
-    const nouns = segments.filter((s) => !s.startsWith(":") && !NOISE_SEGMENT.test(s));
+    const nouns = segments.filter((s) => !s.startsWith(":") && !NOISE_SEGMENT.test(s) && /[A-Za-z0-9]/.test(s));
     // A segment in capitals may be one value of a set (#289): name the file after the resource before it.
     const named = nouns.filter((s) => !CAPITALS.test(s));
     // Only variable segments: the last :name+ names what the path holds (`GET /:path+/` → `getPath`).

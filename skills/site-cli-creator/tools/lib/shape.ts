@@ -46,9 +46,15 @@ function looksRandom(segment: string): boolean {
   return parts.length >= 5 && average <= 2;
 }
 
+/** A segment of ASCII punctuation only (Algolia's `*`): no letter, digit or space, so no data (#270). */
+export function isPunctuation(segment: string): boolean {
+  return /^[!-\/:-@\[-`{-~]+$/.test(segment);
+}
+
 /** A URL path segment that carries data rather than naming a resource. */
 export function isIdLike(segment: string): boolean {
   if (segment === "") return false;
+  if (isPunctuation(segment)) return false;
   if (isDottedName(segment)) return true;
   if (/^\d+$/.test(segment) || UUID.test(segment) || segment.includes("@")) return true;
   if (/^[0-9a-f]{12,}$/i.test(segment)) return true;

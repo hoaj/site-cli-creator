@@ -787,6 +787,10 @@ describe("draftOperation", () => {
     ]) {
       expect(operationFileName(name!), name).toBe(file!);
     }
+    // A segment of punctuation only names nothing (#270).
+    expect(operationFileName("POST /1/indexes/*/queries")).toBe("createQuery");
+    expect(operationFileName("GET /api/search/*")).toBe("getSearch");
+    expect(namePathParams("/1/indexes/*/queries")).toEqual({ path: "/1/indexes/*/queries", params: [] });
     expect(operationFileName("POST /api/search", "read")).toBe("getSearch");
     expect(operationFileName("POST /api/listings", "read")).toBe("listListings");
     expect(operationFileName("POST /api/search")).toBe("createSearch");

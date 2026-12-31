@@ -138,8 +138,14 @@ describe("redactPath", () => {
     ["/as/QxAbKfPzRt/resume/as/authorization.ping", "/as/:id/resume/as/:id"],
     ["/flow/k3q9zx7mw2/next", "/flow/:id/next"],
     ["/", "/"],
+    ["/1/indexes/*/queries", "/:id/indexes/*/queries"],
   ])("%s → %s", (input, expected) => {
     expect(redactPath(input)).toBe(expected);
+  });
+
+  test("a segment of punctuation only is no value, free text still is (#270)", () => {
+    for (const seg of ["*", "-", "~", "+", "...", "*.*", "!", "@"]) expect({ seg, idLike: isIdLike(seg) }).toEqual({ seg, idLike: false });
+    for (const seg of [" ", "a b", "x+y", "ø"]) expect({ seg, idLike: isIdLike(seg) }).toEqual({ seg, idLike: true });
   });
 
   test("names stay names", () => {
@@ -508,6 +514,14 @@ describe("Capture safety", () => {
       const ops = r.operations();
       expect(ops.map((s) => s.operation)).toEqual(["GET /1/indexes/events/settings", "POST /1/indexes/events/query"]);
       expect(ops.map((s) => (s.kind === "rest" ? s.path : ""))).toEqual(["/1/indexes/events/settings", "/1/indexes/events/query"]);
+    });
+
+    test("Algolia's index wildcard * stays a literal and names its shape file (#270)", () => {
+      const r = new CaptureRecorder({ origin: api });
+      r.record(r.plan(req({ url: `${api}/1/indexes/*/queries` }))!, answered);
+      const ops = r.operations();
+      expect(ops.map((s) => s.operation)).toEqual(["GET /1/indexes/*/queries"]);
+      expect(shapeFileNames(ops, new URL(api).hostname)).toEqual(["GET-1-indexes-queries.shape.json"]);
     });
 
     test("but not when the calls to a host differ in it, a call lacks it, nothing follows it, it is 0 or it is longer", () => {
