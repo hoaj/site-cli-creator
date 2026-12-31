@@ -588,6 +588,7 @@ for (const auth of ["none", "login"] as const) {
         const r = await withDrift(drift, () => cli([...argv]));
         expect(r.code, r.stderr).toBe(5);
         expect(r.out.error.kind).toBe("network");
+        expect(r.out.error.blocked).toBe(drift === "rate-limit" ? "rate-limit" : undefined);
         expect(r.out.error.fingerprint).toBeUndefined();
         expect(leaks(r.stdout)).toEqual([]);
       }, 120_000);

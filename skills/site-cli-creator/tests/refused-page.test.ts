@@ -1,6 +1,6 @@
 // When a Capture says the site refused its Chrome (tools/lib/refused-page.ts), without a browser.
 import { describe, expect, test } from "bun:test";
-import { deniedCalls, LoadLog, pageAnswer, refusedPage, type PageAnswer, type Refusal } from "../tools/lib/refused-page";
+import { abortedElsewhere, deniedCalls, LoadLog, pageAnswer, refusedPage, type PageAnswer, type Refusal } from "../tools/lib/refused-page";
 
 const BLOCK_PAGE = "<html><head><title>Attention Required! | Cloudflare</title></head><body></body></html>";
 /** A SPA's empty shell: nothing to read until its script loads the data. */
@@ -21,6 +21,7 @@ describe("pageAnswer", () => {
     expect(pageAnswer(403, [], BLOCK_PAGE)).toEqual({ status: 403, blocked: "cloudflare" });
     expect(pageAnswer(403, [{ name: "cf-mitigated", value: "challenge" }], undefined)).toEqual({ status: 403, blocked: "cloudflare" });
     expect(pageAnswer(403, [], JSON.stringify({ url: "https://geo.captcha-delivery.com/x" }))).toEqual({ status: 403, blocked: "datadome" });
+    expect(pageAnswer(202, [{ name: "x-amzn-waf-action", value: "challenge" }], undefined)).toEqual({ status: 202, blocked: "aws-waf" });
   });
 
   test("a page whose HTML holds nothing to read (a SPA's empty shell) is marked noData; one with text or JSON, or a 304 with an empty body, is not (#160)", () => {
@@ -67,6 +68,10 @@ describe("LoadLog.refusal", () => {
     expect(await refusal([{ status: 200, blocked: "cloudflare" }])).toEqual({ status: 200, blocked: "cloudflare" });
     for (const status of [200, 304, 401, 404, 500]) expect(await refusal([{ status }])).toBeUndefined();
     expect(await refusal([])).toBeUndefined();
+  });
+
+  test("an AWS WAF challenge (202 with its header) is a refused page load (#287)", async () => {
+    expect(await refusal([{ status: 202, blocked: "aws-waf" }])).toEqual({ status: 202, blocked: "aws-waf" });
   });
 
   test("a fetch that answered 2xx or 304 is data (earlierData); any other answer is not", async () => {
@@ -295,5 +300,22 @@ describe("refusedPage", () => {
     expect(kept).not.toContain("this Capture was written");
     expect(kept).toContain("If the Task's data was meant to come from that last page, the site refused this Chrome there:");
     expect(kept).toEndWith("If the Task's data really came from an earlier page, end the --script (or the clicks) before the refused page and capture again.");
+  });
+});
+
+describe("abortedElsewhere (#287)", () => {
+  test("an aborted write to a bot challenge's answer host names the vendor and --allow-read; any other host keeps the plain line", () => {
+    expect(abortedElsewhere("POST", "a1b2c3.token.awswaf.com")).toBe(
+      "aborted write outside the recorded hosts: POST a1b2c3.token.awswaf.com (not recorded): the answer to a bot challenge (aws-waf); if the page stays on the challenge, capture again with --allow-read a1b2c3.token.awswaf.com",
+    );
+    // AWS WAF's SDK integration posts to sdk.awswaf.com hosts.
+    expect(abortedElsewhere("POST", "abc123.edge.sdk.awswaf.com")).toBe(
+      "aborted write outside the recorded hosts: POST abc123.edge.sdk.awswaf.com (not recorded): the answer to a bot challenge (aws-waf); if the page stays on the challenge, capture again with --allow-read abc123.edge.sdk.awswaf.com",
+    );
+    const cf = abortedElsewhere("POST", "challenges.cloudflare.com");
+    expect(cf).toContain("(cloudflare)");
+    expect(cf).toContain("--allow-read challenges.cloudflare.com");
+    for (const host of ["collect.analytics.example", "x.token.awswaf.com.example"])
+      expect(abortedElsewhere("POST", host)).toBe(`aborted write outside the recorded hosts: POST ${host} (not recorded)`);
   });
 });
