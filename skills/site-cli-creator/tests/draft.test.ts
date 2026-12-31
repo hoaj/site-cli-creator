@@ -1033,7 +1033,7 @@ describe("draft-contract.ts", () => {
     expect(r.out.depths).toEqual(["GET /api/tree/:id", "GET /api/tree/:id/:id"]);
     expect(r.out.source).toContain("so not folded in: GET /api/tree/:id/:id/:id (");
     // The third depth folds with the empty one, into a Contract of the same name.
-    expect(r.out.source).toContain("Some of those fold too");
+    expect(r.out.source).toContain("Some of those fold too (GET /api/tree/:id/:id/:id), into a separate Contract with this same name");
   }, 30_000);
 
   test("two groups of depths that each fold are told to name :path+ apart (#312)", () => {
@@ -1041,15 +1041,18 @@ describe("draft-contract.ts", () => {
     mkdirSync(dir, { recursive: true });
     const list = { items: [{ name: "x" }], total: 1 };
     const item = { id: "x", price: 1 };
-    const files = [list, list, list, undefined, item, item].map((body, i) => {
+    // The seventh depth answers like no other, so it folds into nothing.
+    const files = [list, list, list, undefined, item, item, { name: "x" }].map((body, i) => {
       const file = join(dir, `${i + 1}.shape.json`);
       if (body) writeFileSync(file, JSON.stringify(capture([{ req: { url: `${ORIGIN}/api/tree${"/1001".repeat(i + 1)}` }, body }])[0]));
       return file;
     });
-    for (const file of [files[0]!, files[4]!]) {
+    const at = (depth: number) => `GET /api/tree${"/:id".repeat(depth)}`;
+    for (const [file, others] of [[files[0]!, [5, 6]], [files[4]!, [1, 2, 3]]] as const) {
       const r = run(file);
       expect(r.out.operation).toBe("GET /api/tree/:path+");
-      expect(r.out.source).toContain("Some of those fold too, into a separate Contract with this same name: give each Contract's :path+ its own name, in name and rest.path.");
+      expect(r.out.source).toContain(`${at(7)} (`);
+      expect(r.out.source).toContain(`// Some of those fold too (${others.map(at).join(", ")}), into a separate Contract with this same name: give each Contract's :path+ its own name, in name and rest.path.\n`);
     }
   }, 30_000);
 
