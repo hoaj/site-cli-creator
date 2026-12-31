@@ -115,14 +115,16 @@ export type RefreshConfig = {
 
 /**
  * A request the CLI must never send (SPEC §6). `path` is a glob over the URL path (`*` is any run of
- * characters, `/` included; case-insensitive) with an optional `method` (else every method);
+ * characters, `/` included; a whole segment `:name` is exactly one segment; case-insensitive) with an optional
+ * `method` (else every method), an optional `host` (a bare host name, case-insensitive; else every host the CLI and
+ * its Chrome windows reach) and an optional `except` (paths, in the same glob, the rule lets through);
  * `graphql` is a GraphQL operation name, matched wherever a request carries it, and against every
  * mutation's root fields (case-insensitive: `PlaceOrder` also covers `mutation X { placeOrder }`). `why` says what the
  * request does and why the CLI never sends it ("Placing an order: the user always pays").
  */
 export type NeverRule =
-  | { method?: Method; path: string; graphql?: undefined; why: string }
-  | { graphql: string; method?: undefined; path?: undefined; why: string };
+  | { method?: Method; host?: string; path: string; except?: string[]; graphql?: undefined; why: string }
+  | { graphql: string; method?: undefined; host?: undefined; path?: undefined; except?: undefined; why: string };
 
 export type SiteConfig = {
   plugin: string;
