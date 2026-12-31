@@ -10,7 +10,7 @@
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { parseFlags } from "./lib/args";
-import { contractName, draftOperation, operationFileName } from "./lib/draft";
+import { contractName, draftedEffect, draftOperation, operationFileName } from "./lib/draft";
 import { EXPLORE, mergeOperation, type OperationShape } from "./lib/operation-shape";
 import { fail, runTool } from "./lib/output";
 import { parseJson } from "./lib/shape";
@@ -91,15 +91,15 @@ await runTool(async () => {
   const path = resolve(positionals[0] as string);
   let shape = readShape(path);
   if (scriptFailed(dirname(path))) fail("this Capture's --script failed (its index.json says scriptFailed): capture the Task again first");
+  const elsewhere = sameOperationElsewhere(path, shape);
+  for (const other of elsewhere.shapes) shape = mergeOperation(shape, other);
   if (values.name !== undefined && shape.kind === "rest") {
     const name = contractName(shape);
     fail(
       `--name is for GraphQL only: a REST Operation's name is "${name}" (the Fingerprint, check --op and needs.from use it). ` +
-        `Choose the file with --out instead, e.g. --out <skill>/cli/src/operations/${operationFileName(name)}.ts`,
+        `Choose the file with --out instead, e.g. --out <skill>/cli/src/operations/${operationFileName(name, draftedEffect(shape))}.ts`,
     );
   }
-  const elsewhere = sameOperationElsewhere(path, shape);
-  for (const other of elsewhere.shapes) shape = mergeOperation(shape, other);
   const capture = path.match(/(?:^|[\\/])(captures[\\/].+)$/)?.[1]?.replace(/\\/g, "/");
   const from = capture && elsewhere.files.length ? [capture, ...elsewhere.files].join(" + ") : capture;
   const { name, source } = draftOperation(shape, { name: values.name, from });
@@ -110,5 +110,5 @@ await runTool(async () => {
     writeFileSync(out, source);
     return { operation: name, file: out, written: out, ...merged };
   }
-  return { operation: name, file: `src/operations/${operationFileName(name)}.ts`, ...merged, source };
+  return { operation: name, file: `src/operations/${operationFileName(name, draftedEffect(shape))}.ts`, ...merged, source };
 });

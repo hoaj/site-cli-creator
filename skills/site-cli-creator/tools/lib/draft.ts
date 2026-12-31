@@ -1,13 +1,16 @@
+import { stripNoise } from "../../starter/skill/cli/src/runtime/graphql";
 import { mergeBodies, type BodyShape } from "./body-shape";
 import { besideHtml, draftHtml, fromSource } from "./draft-html";
 import { sizeOf } from "./html-outline";
-import type { OperationShape } from "./operation-shape";
+import type { Effect, OperationShape } from "./operation-shape";
 import { mergeShapes, type Shape } from "./shape";
 import { camelCase, IDENT, propertyKey, zodSource } from "./zod-source";
 
 const REST_NAME = /^(GET|HEAD|POST|PUT|PATCH|DELETE)\s+(\/\S*)$/;
 /** Path segments that never name the resource: `/api/v2/…`. */
 const NOISE_SEGMENT = /^(?:api|rest|v\d+|public|internal|external|gw|bff)$/i;
+/** A path segment or word in capitals (`SEARCH_KEY`, `ITEMS`): two or more capital letters, with only digits, `_` or `-` beside them. */
+const CAPITALS = /^(?=(?:[^A-Z]*[A-Z]){2})[A-Z0-9_-]+$/;
 
 function capitalise(word: string): string {
   return word ? word[0]!.toUpperCase() + word.slice(1) : word;
@@ -26,8 +29,11 @@ function singular(noun: string): string {
  * `GET /api/invoices` → `listInvoices`, `GET /api/invoices/:id` → `getInvoice`,
  * `POST /api/notes` → `createNote`, `PATCH /api/notes/:id` → `updateNote`. The Contract's
  * `name` stays `METHOD /path`; only the file is named this way.
+ * With `effect` read (draftedEffect: a POST --allow-read let through), a read's verb: `POST /api/search` → `getSearch`.
+ * A segment in capitals is skipped when another comes before it (`GET /api/search/SEARCH_KEY` → `getSearch`), and a
+ * word in capitals is lower-cased (`GET /api/ITEMS` → `listItems`).
  */
-export function operationFileName(name: string): string {
+export function operationFileName(name: string, effect?: Effect): string {
   if (IDENT.test(name)) return name;
   const rest = REST_NAME.exec(name);
   if (rest) {
@@ -35,10 +41,16 @@ export function operationFileName(name: string): string {
     const segments = rest[2]!.split("/").filter(Boolean);
     const byId = segments.at(-1)?.startsWith(":") ?? false;
     const nouns = segments.filter((s) => !s.startsWith(":") && !NOISE_SEGMENT.test(s));
-    const noun = (nouns.at(-1) ?? "root").split(/[^A-Za-z0-9]+/).filter(Boolean).map((w, i) => (i === 0 ? w : capitalise(w))).join("");
+    // A segment in capitals may be one value of a set (#289): name the file after the resource before it.
+    const named = nouns.filter((s) => !CAPITALS.test(s));
+    const noun = ((named.length ? named : nouns).at(-1) ?? "root")
+      .split(/[^A-Za-z0-9]+/).filter(Boolean)
+      .map((w) => (CAPITALS.test(w) ? w.toLowerCase() : w))
+      .map((w, i) => (i === 0 ? w : capitalise(w))).join("");
     const plural = /[^s]s$/i.test(noun) || /ies$/i.test(noun);
+    const reads = method === "GET" || method === "HEAD" || effect === "read";
     const verb =
-      method === "GET" || method === "HEAD"
+      reads
         ? byId || !plural
           ? "get"
           : "list"
@@ -115,6 +127,26 @@ function objectsIn(shape: Shape | undefined): ObjectShape[] {
   return [];
 }
 
+/** The objects a list holds, also when the list is nullable (a union with null). */
+function listedObjects(shape: Shape | undefined): ObjectShape[] {
+  if (shape?.type === "array") return objectsIn(shape.items);
+  if (shape?.type === "union") return shape.anyOf.flatMap(listedObjects);
+  return [];
+}
+
+/** Field names that hold a list whose objects hold the same field again (`filterOptions[].filterOptions`): a tree of unknown depth (#288). */
+function recursiveFields(shape: Shape | undefined, found: string[] = []): string[] {
+  if (shape?.type === "array") return recursiveFields(shape.items, found);
+  if (shape?.type === "record") return recursiveFields(shape.values, found);
+  if (shape?.type === "union") { for (const s of shape.anyOf) recursiveFields(s, found); return found; }
+  if (shape?.type !== "object") return found;
+  for (const [key, value] of Object.entries(shape.fields)) {
+    if (!found.includes(key) && listedObjects(value).some((o) => Object.keys(o.fields).includes(key))) found.push(key);
+    recursiveFields(value, found);
+  }
+  return found;
+}
+
 /** Seen only as null or as an empty list: it may still be an object field whose subfields no answer showed. */
 function onlyEmpty(shape: Shape | undefined): boolean {
   if (shape === undefined || shape.type === "null") return true;
@@ -151,12 +183,30 @@ function rebuiltQuery(op: OperationShape, name: string): string | undefined {
   return [`${op.graphql?.operationType ?? "query"} ${GRAPHQL_NAME.test(name) ? `${name} ` : ""}{`, ...fields, "}"].join("\n");
 }
 
+const BUILT_IN_SCALARS = new Set(["Int", "Float", "String", "Boolean", "ID"]);
+
+/** Each variable definition of a query document whose named type is no built-in scalar, as `$name: Type` (#278). */
+function customTypedVariables(query: string): string[] {
+  const found: string[] = [];
+  for (const m of stripNoise(query).matchAll(/\$([_A-Za-z][_0-9A-Za-z]*)\s*:\s*[[\s]*([_A-Za-z][_0-9A-Za-z]*)/g)) {
+    const entry = `$${m[1]}: ${m[2]}`;
+    if (!BUILT_IN_SCALARS.has(m[2]!) && !found.includes(entry)) found.push(entry);
+  }
+  return found;
+}
+
 function graphqlLines(op: OperationShape, name: string): string[] {
   const lines: string[] = [];
   const rebuilt = op.graphql?.query ? undefined : rebuiltQuery(op, name);
   if (op.graphql?.query) {
     lines.push("  // The frontend's query text: trim it to the fields the command reads.");
     lines.push(`  graphql: ${templateLiteral(op.graphql.query)},`);
+    const custom = customTypedVariables(op.graphql.query);
+    if (custom.length) {
+      lines.push(`  // ${custom.join(", ")}: no built-in scalar, so an enum, an input type or a custom scalar. The Capture`);
+      lines.push("  // kept only the type of what the page sent: take the values or fields a flag needs from the frontend's");
+      lines.push("  // JavaScript (reference/contracts.md, GraphQL enums and input types).");
+    }
   } else if (rebuilt) {
     const vars = objectFields(op.request.variables).map((v) => `$${v}`);
     lines.push("  // The Capture saw a persisted query (hash only): this query was rebuilt from the response shape's field");
@@ -257,17 +307,43 @@ function noteLines(op: OperationShape): string[] {
     lines.push("  // it. Prefer the page's own __NEXT_DATA__ (an HTML Operation), or take buildId from it through needs; see");
     lines.push("  // reference/add-task.md, Next.js sites.");
   }
+  if (op.kind === "rest") {
+    const capitals = [...new Set(op.path.split("/").filter((s) => CAPITALS.test(s) && !NOISE_SEGMENT.test(s)))];
+    if (capitals.length) {
+      lines.push(`  // ${capitals.join(", ")} in the path looks like one value of a set (a search key, a type), and a Capture sees only one.`);
+      lines.push("  // If the Task needs the others, make it a :variable with a needs constant (reference/add-task.md, 5. Generate).");
+    }
+  }
   if (op.navigation) {
     lines.push("  // A page load (a document request), not an API call: an HTML Operation only when the page itself carries");
     lines.push("  // the data (a site with no JSON calls). Drop it when a JSON call carries the same data.");
   }
+  const body = successBody(op);
+  const trees = op.kind === "rest" && !op.html && body?.kind === "json" ? recursiveFields(body.shape) : [];
+  if (trees.length) {
+    lines.push(`  // ${trees.join(", ")}: a list whose objects hold the same field again, a tree of unknown depth. Write it as one`);
+    lines.push("  // schema that refers to itself with z.lazy, never a fixed number of levels (reference/contracts.md, Cutting `response` down).");
+  }
   if (op.loginFlow) {
     lines.push("  // The Capture let this through as a sign-in step: it usually belongs in site.ts (login.tokenRequest,");
     lines.push("  // postLogin or bootstrap) rather than here. If it stays an Operation, decide its effect yourself.");
-  } else if (op.effect === "write" && !op.effectUnknown) {
+  } else if (op.effect === "write" && !op.effectUnknown && !readByAllowRead(op)) {
     lines.push("  // A write needs trigger(page): drive the UI up to this request so `check --writes` can intercept it.");
   }
   return lines;
+}
+
+/**
+ * Whether --allow-read makes a draft a read (#259): only for a POST, and never for a GraphQL mutation. A wrong
+ * read would run a real write without --confirm.
+ */
+function readByAllowRead(op: OperationShape): boolean {
+  return op.allowedRead === true && op.method === "POST" && op.graphql?.operationType !== "mutation";
+}
+
+/** The effect a draft declares. */
+export function draftedEffect(op: OperationShape): Effect {
+  return readByAllowRead(op) ? "read" : op.effect;
 }
 
 /**
@@ -290,12 +366,15 @@ export function draftOperation(
   lines.push("");
   lines.push("export default defineOperation({");
   lines.push(`  name: ${JSON.stringify(name)},`);
-  if (op.effectUnknown) {
+  if (readByAllowRead(op)) {
+    lines.push("  // Let through by --allow-read, so drafted as a read. If it changes the user's data on the site after all,");
+    lines.push('  // declare effect "write" and add trigger(page) (reference/contracts.md, Writes and `trigger`).');
+  } else if (op.effectUnknown) {
     lines.push("  // A persisted query (hash only) sent by POST: nothing in the Capture says whether it writes, so it");
     lines.push("  // was treated as a write. Declare its effect from what it does to the user's data; a write's rebuilt");
     lines.push("  // graphql below starts with `mutation`, not `query`.");
   }
-  lines.push(`  effect: ${JSON.stringify(op.effect)},`);
+  lines.push(`  effect: ${JSON.stringify(draftedEffect(op))},`);
   lines.push(...(op.kind === "graphql" ? graphqlLines(op, name) : restLines(op)), ...responseLines(op), ...noteLines(op));
   lines.push("});");
   return { name, source: `${lines.join("\n")}\n` };

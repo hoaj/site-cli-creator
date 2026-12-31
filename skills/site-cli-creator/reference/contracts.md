@@ -49,7 +49,7 @@ One file per Operation: `cli/src/operations/<file>.ts`, `export default defineOp
 | `needs` | where each variable comes from (below) |
 | `trigger` | writes only (below) |
 
-**File names.** GraphQL: `<operationName>.ts`. REST: a camelCase verb + noun, because `METHOD /path` cannot be a file name: `GET /api/invoices` is `listInvoices.ts`, `GET /api/invoices/:id` is `getInvoice.ts`, `POST /api/notes` is `createNote.ts`. `draft-contract.ts` suggests this name in its `file` field; the Contract's `name` stays `METHOD /path` either way.
+**File names.** GraphQL: `<operationName>.ts`. REST: a camelCase verb + noun, because `METHOD /path` cannot be a file name: `GET /api/invoices` is `listInvoices.ts`, `GET /api/invoices/:id` is `getInvoice.ts`, `POST /api/notes` is `createNote.ts`. A POST the Capture let through with `--allow-read` is drafted as a read and named like one (`POST /api/search` is `getSearch.ts`), within three limits, each keeping it a write: one ordinary write among the observations merged into the draft; any other method (`DELETE`, `PUT`, `PATCH`); a GraphQL `mutation`. The noun skips a segment in capitals when another comes before it (`GET /api/search/SEARCH_KEY` is `getSearch.ts`). `draft-contract.ts` suggests this name in its `file` field; the Contract's `name` stays `METHOD /path` either way.
 
 Start each file with a one-line comment naming the Capture it came from (`// From captures/<task>/<file>.shape.json.`).
 
@@ -84,6 +84,13 @@ Every body field is a variable of its own, next to the path params and the query
 - The draft notes a string's format in a comment (`/* numeric string */`, `/* ISO date string */`): keep it in mind when the command converts the value.
 - Use `z.string()` over `z.enum([...])` unless the command branches on the value: a new status on the site should not break a command that only prints it.
 - An object keyed by data (ids, emails, phone numbers) is a `z.record(z.string(), …)`. Keep it a record: the runtime writes its keys as `{}` in a Fingerprint, so they never reach an issue.
+- **A tree of unknown depth** (groups inside groups, a category's children): one schema, defined once, that refers to itself through `z.lazy`, so every level the site sends is read and a change at any depth is Drift. Never a fixed number of levels (`nest(nest(leaf))`) nor a function that builds a new schema per level: a level deeper than you wrote is dropped without a word. The draft names such a field in a comment. The same `filter` works in a command's `output`.
+
+  ```ts
+  type Filter = { name: string; filterOptions?: Filter[] };
+  const filter: z.ZodType<Filter> = z.lazy(() => z.object({ name: z.string(), filterOptions: z.array(filter).optional() }));
+  // response: z.object({ filters: z.array(filter) })
+  ```
 - GraphQL: keep the `data` wrapper in `response`; the runtime parses the whole body. If the draft's query starts with `# number literals were redacted to 0`, put the real literals (or variables) back and delete that line.
 
 ### Persisted queries
@@ -94,6 +101,15 @@ Some frontends send a GraphQL read with no query text: only its `operationName`,
 2. **Send it as text under the frontend's `operationName`.** The Contract's `name` stays that name, as for any GraphQL Operation; the runtime sends `{ operationName, query, variables }`, with no hash.
 3. **Check once that the server takes text:** run the command once. Most servers that accept persisted queries (Apollo's included) also take query text. A server that only runs queries it knows by their hash (a safelist, an allowlist, trusted documents) refuses every text query, whatever its fields, and the command exits with Drift `graphql::PERSISTED_QUERY_REQUIRED` (its Fingerprint's end; the runtime knows the refusals of Apollo Router, GraphQL Yoga, Hive Gateway, Envelop and Hasura, and any message naming persisted queries or trusted documents, or a query with a safelist or an allowlist): go to step 4. A server with wording of its own gives another Drift (`input-rejected` or `graphql`, path empty); when the same Drift comes back with the query cut to a single field, it refuses text too: go to step 4.
 4. **If it refuses text, send the hash:** add `persistedQuery: { sha256Hash: "<the hash>" }` to the Contract. The runtime then sends `{ operationName, variables, extensions: { persistedQuery: { version: 1, sha256Hash } } }` and no `query`, as the frontend does. Keep `graphql` (the query you wrote, cut to what the command reads): it says what the Operation reads, and `site.never` and `check --writes` match on its names. The Capture records it in the shape file's `graphql.persistedQuery.sha256Hash` (with its `version`): copy it from there. The hash is the frontend's build artefact, not the user's data, so it may be committed. Its cost: the frontend's next build that changes the query sends a new hash, and the old one then answers `PersistedQueryNotFound`, which the CLI reports as Drift `graphql::PERSISTED_QUERY_NOT_FOUND`; `fix` takes the new hash from the re-capture's shape file the same way, and the query text again from the new answer's shape.
+
+### GraphQL enums and input types
+
+A variable whose type is no built-in scalar (`Int`, `Float`, `String`, `Boolean`, `ID`) is an enum (`$sort: SearchSorting`), an input object (`$filters: SearchFiltersInput`) or a custom scalar; the draft names each one in a comment. The Capture records shapes, never values: an enum's value as a string, and of an input object only the fields the page sent. A flag built on one (a sort order, a filter the page did not use) needs the other values or fields from elsewhere:
+
+1. **The frontend's JavaScript.** Its query documents and the code that builds their variables hold an enum's values as string literals and an input type's field names, near the type's name or the `operationName`: search the page's scripts for them (DevTools, Sources). Don't count on introspection (`__schema`, `__type`): production servers usually turn it off.
+2. **A probe, only when the JavaScript has nothing.** Only through a read Operation, by running the command you are writing: one guessed value or field per run, a handful of runs at most. A value or field the server refuses ends in Drift (exit 3, `input-rejected` or `graphql`); one it takes answers as usual. Never probe through a write.
+
+Keep the variable in the Contract as drafted (an enum's value is a string), and keep the allowed values in a constant list in `cli/src/lib/`, as for [a list the frontend hardcodes](#an-operation-the-frontend-never-sends): the command refuses a value outside it with `inputFailure` (exit 2), and the flag's `.describe()` says the list is copied from the site and may fall behind.
 
 ### An Operation the frontend never sends
 
@@ -264,6 +280,7 @@ One file per Task: `cli/src/commands/<noun>-<verb>.ts`, `export default defineCo
 - `run(args, { call, session, account, note })` returns exactly the card's `output`: rename and reshape freely, and the CLI prints it as JSON. `session.ids` holds the chain-root ids, `account` the selected account, `note()` writes progress to stderr.
 - Call writes with `call` like reads. Without `--confirm`, `call` stops at the first write and the CLI prints the dry run, so build the write's full variables before calling it.
 - **A value the user supplies that names something on the site** (an id, a number): check it against the list Operation before calling the lookup, and end with `inputFailure` when it is not there. A 404 on a known REST path is Drift (exit 3, "stop and file it"); a typo must be exit 2 instead.
+- **Filter flags:** an API can ignore one filter when another is given (an area beside a zip code) and still answer 200 with the same shape, so neither the Contract nor `check` sees it. Test each pair the command allows ([add-task.md](add-task.md#5-generate)), and refuse a pair the API ignores with `inputFailure`, said in the flags' `.describe()`.
 - **A command that calls an Operation once per result** (a detail page per search hit) can meet the site's rate limit: a 429 that outlasts one wait for its `Retry-After` (60 s at most) or the retries ends the run with exit 5 and `blocked: "rate-limit"`. Keep such calls few: give the command a `--limit` flag with a small default (the site's own page size or less) rather than reading every result.
 
 ```ts

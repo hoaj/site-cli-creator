@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { buildRequest } from "../starter/skill/cli/src/runtime/call";
 import { capturedVariables, compareWrite, parseCaptured } from "../starter/skill/cli/src/runtime/check";
 import { extractHtml } from "../starter/skill/cli/src/runtime/html";
-import { draftOperation, namePathParams, operationFileName } from "../tools/lib/draft";
+import { draftedEffect, draftOperation, namePathParams, operationFileName } from "../tools/lib/draft";
+import { mergeOperation } from "../tools/lib/operation-shape";
 import { fromSource } from "../tools/lib/draft-html";
 import { GENERATOR_ROOT, SKILL_ROOT } from "../tools/lib/paths";
 import type { OperationShape } from "../tools/lib/operation-shape";
@@ -31,8 +32,8 @@ const accountBody = {
   },
 };
 
-function capture(requests: { req: Partial<RequestInfo> & { url: string }; status?: number; body?: unknown; aborted?: boolean }[]) {
-  const r = new CaptureRecorder({ origin: ORIGIN });
+function capture(requests: { req: Partial<RequestInfo> & { url: string }; status?: number; body?: unknown; aborted?: boolean }[], opts: { allowRead?: string[] } = {}) {
+  const r = new CaptureRecorder({ origin: ORIGIN, ...opts });
   for (const { req, status = 200, body, aborted } of requests) {
     const plan = r.plan({ method: "GET", headers: {}, postData: null, resourceType: "fetch", ...req })!;
     r.record(plan, aborted ? { aborted } : { response: { status, headers: { "content-type": "application/json" }, body: json(body) } });
@@ -235,6 +236,90 @@ describe("draftOperation", () => {
     const { source } = draftOperation(token!);
     expect(source).toContain("sign-in step");
     expect(source).not.toContain("trigger(page)");
+  });
+
+  test("a POST --allow-read let through drafts as a read, with no trigger(page) note (#259)", async () => {
+    const [search] = capture([{ req: { url: `${ORIGIN}/rest/search`, method: "POST", headers: { "content-type": "application/json" }, postData: json({ q: "x", page: 1 }) }, body: { total: 1, hits: [{ id: "1" }] } }], { allowRead: ["/rest/search"] }) as [OperationShape];
+    expect(search).toMatchObject({ effect: "write", allowedRead: true });
+    const { source } = draftOperation(search);
+    expect(source).toContain('  effect: "read",');
+    expect(source).toContain("Let through by --allow-read, so drafted as a read");
+    expect(source).not.toContain("A write needs trigger(page)");
+    expect((await importDraft("getSearch.ts", source)).effect).toBe("read");
+  });
+
+  test("a persisted query --allow-read let through drafts as a read, without the treated-as-a-write comment (#259)", async () => {
+    const [apq] = capture([{ req: { url: `${ORIGIN}/graphql`, method: "POST", postData: json({ operationName: "getPlan", variables: {}, extensions: { persistedQuery: { sha256Hash: "ab" } } }) }, body: { data: { getPlan: { name: "x" } } } }], { allowRead: ["getPlan"] }) as [OperationShape];
+    expect(apq).toMatchObject({ effect: "write", effectUnknown: true, allowedRead: true });
+    const { source } = draftOperation(apq);
+    expect(source).toContain('  effect: "read",');
+    expect(source).toContain("Let through by --allow-read");
+    expect(source).not.toContain("was treated as a write");
+    expect(source).not.toContain("A write needs trigger(page)");
+    expect((await importDraft("getPlanAllowed.ts", source)).effect).toBe("read");
+  });
+
+  test("a POST merged from an --allow-read call and an ordinary write stays a write (#259)", () => {
+    const req = { url: `${ORIGIN}/api/search`, method: "POST", headers: { "content-type": "application/json" }, postData: json({ q: "x" }) };
+    const [allowed] = capture([{ req, body: { total: 1 } }], { allowRead: ["/api/search"] }) as [OperationShape];
+    const [plain] = capture([{ req, aborted: true }]) as [OperationShape];
+    for (const merged of [mergeOperation(allowed, plain), mergeOperation(plain, allowed)]) {
+      expect(merged.allowedRead).toBeUndefined();
+      const { source } = draftOperation(merged);
+      expect(source).toContain('  effect: "write",');
+      expect(source).toContain("A write needs trigger(page)");
+      expect(source).not.toContain("Let through by --allow-read");
+    }
+    expect(mergeOperation(allowed, allowed).allowedRead).toBe(true);
+  });
+
+  test("--allow-read drafts only a POST as a read: DELETE, PUT and PATCH stay writes with a write's file name (#259)", () => {
+    for (const [method, file] of [["DELETE", "deleteNote"], ["PUT", "updateNote"], ["PATCH", "updateNote"]] as const) {
+      const [note] = capture([{ req: { url: `${ORIGIN}/api/notes/1001`, method, headers: { "content-type": "application/json" }, postData: json({ text: "x" }) }, body: { ok: true } }], { allowRead: ["/api/notes"] }) as [OperationShape];
+      expect(note.allowedRead, method).toBe(true);
+      const { source } = draftOperation(note);
+      expect(source, method).toContain('  effect: "write",');
+      expect(source, method).toContain("A write needs trigger(page)");
+      expect(source, method).not.toContain("Let through by --allow-read");
+      expect(operationFileName(note.operation, draftedEffect(note)), method).toBe(file);
+    }
+  });
+
+  test("a GraphQL mutation --allow-read let through stays a write (#259)", () => {
+    const [cancel] = capture([{ req: { url: `${ORIGIN}/graphql`, method: "POST", postData: json({ operationName: "cancelPlan", query: "mutation cancelPlan { cancelPlan { ok } }" }) }, body: { data: { cancelPlan: { ok: true } } } }], { allowRead: ["cancelPlan"] }) as [OperationShape];
+    expect(cancel).toMatchObject({ effect: "write", allowedRead: true });
+    const { source } = draftOperation(cancel);
+    expect(source).toContain('  effect: "write",');
+    expect(source).toContain("A write needs trigger(page)");
+    expect(source).not.toContain("Let through by --allow-read");
+  });
+
+  test("a path segment in capitals drafts a comment that it may be one value of a set (#289)", () => {
+    const [search] = capture([{ req: { url: `${ORIGIN}/api/search/LISTING_KIND_A` }, body: { total: 1, items: [] } }]) as [OperationShape];
+    expect(search.path).toBe("/api/search/LISTING_KIND_A");
+    const { source } = draftOperation(search);
+    expect(source).toContain("  // LISTING_KIND_A in the path looks like one value of a set (a search key, a type), and a Capture sees only one.");
+    expect(source).toContain("make it a :variable with a needs constant (reference/add-task.md, 5. Generate)");
+    expect(draftOperation(restOp).source).not.toContain("one value of a set");
+    expect(readFileSync(join(SKILL_ROOT, "reference", "add-task.md"), "utf8")).toContain("**A path segment that varies with the Task's input:**");
+  });
+
+  test("a GraphQL variable whose type is no built-in scalar gets a comment pointing to where its values come from (#278)", async () => {
+    const [search] = capture([{ req: { url: `${ORIGIN}/graphql`, method: "POST", postData: json({ operationName: "search", query: "query search($sort: SearchSorting, $filters: SearchFiltersInput!, $first: Int, $ids: [ID!]) {\n  search(sort: $sort, filters: $filters, first: $first, ids: $ids) { total }\n}", variables: { sort: "NEWEST", filters: { area: "x" }, first: 1, ids: ["1"] } }) }, body: { data: { search: { total: 1 } } } }]) as [OperationShape];
+    const { source } = draftOperation(search);
+    expect(source).toContain("  // $sort: SearchSorting, $filters: SearchFiltersInput: no built-in scalar, so an enum, an input type or a custom scalar. The Capture\n  // kept only the type of what the page sent: take the values or fields a flag needs from the frontend's\n  // JavaScript (reference/contracts.md, GraphQL enums and input types).\n  variables:");
+    expect(draftOperation(graphqlOp).source).not.toContain("GraphQL enums and input types");
+    expect(readFileSync(join(SKILL_ROOT, "reference", "contracts.md"), "utf8")).toContain("\n### GraphQL enums and input types\n");
+    expect((await importDraft("search.ts", source)).variables.safeParse({ sort: "A", filters: { area: "x" }, first: 1, ids: ["1"] }).success).toBe(true);
+  });
+
+  test("a list whose objects hold the same list again drafts a z.lazy comment, REST only (#288)", () => {
+    const tree = { filters: [{ name: "a", filterOptions: [{ name: "b", filterOptions: [{ name: "c" }] }] }] };
+    const [rest] = capture([{ req: { url: `${ORIGIN}/api/filters` }, body: tree }]) as [OperationShape];
+    expect(draftOperation(rest).source).toContain("  // filterOptions: a list whose objects hold the same field again, a tree of unknown depth. Write it as one\n  // schema that refers to itself with z.lazy, never a fixed number of levels (reference/contracts.md, Cutting `response` down).");
+    const [gql] = capture([{ req: { url: `${ORIGIN}/graphql`, method: "POST", postData: json({ operationName: "getFilters", query: "query getFilters { filters { name filterOptions { name filterOptions { name } } } }" }) }, body: { data: tree } }]) as [OperationShape];
+    expect(draftOperation(gql).source).not.toContain("z.lazy");
+    expect(draftOperation(restOp).source).not.toContain("z.lazy");
   });
 
   // A server-rendered page (#102): no </li>, inline JSON, a link and a date per item, a data id.
@@ -657,9 +742,15 @@ describe("draftOperation", () => {
       ["DELETE /api/subscriptions/:id", "deleteSubscription"],
       ["GET /api/categories", "listCategories"],
       ["GET /", "getRoot"],
+      ["GET /api/search/LISTING_KIND_A", "getSearch"],
+      ["GET /api/ITEMS", "listItems"],
+      ["GET /api/LISTING_KIND_A", "getListingKindA"],
     ]) {
       expect(operationFileName(name!), name).toBe(file!);
     }
+    expect(operationFileName("POST /api/search", "read")).toBe("getSearch");
+    expect(operationFileName("POST /api/listings", "read")).toBe("listListings");
+    expect(operationFileName("POST /api/search")).toBe("createSearch");
     expect(namePathParams("/a/:id/b/:id/c")).toEqual({ path: "/a/:id/b/:id2/c", params: ["id", "id2"] });
     // A Next.js data path ends in `:id.json` (#251): the param is `id`, `.json` stays after it.
     expect(namePathParams("/_next/data/:id/en-US/:id.json")).toEqual({ path: "/_next/data/:id/en-US/:id2.json", params: ["id", "id2"] });
@@ -711,6 +802,30 @@ describe("draft-contract.ts", () => {
     writeFileSync(linesFile, JSON.stringify(lines));
     expect(run(linesFile, "--name", "getLine").out.error.message).toContain('a REST Operation\'s name is "GET /api/invoices/:id/lines/:id2"');
     expect(run(linesFile).out.operation).toBe("GET /api/invoices/:id/lines/:id2");
+  }, 30_000);
+
+  test("a POST --allow-read let through is suggested a read's file name, also in the --name refusal (#259)", () => {
+    const dir = join(work, "captures", "search");
+    mkdirSync(dir, { recursive: true });
+    const [search] = capture([{ req: { url: `${ORIGIN}/api/search`, method: "POST", headers: { "content-type": "application/json" }, postData: json({ q: "x" }) }, body: { total: 1 } }], { allowRead: ["/api/search"] });
+    const shapeFile = join(dir, "POST-api-search.shape.json");
+    writeFileSync(shapeFile, JSON.stringify(search));
+    expect(run(shapeFile).out).toMatchObject({ operation: "POST /api/search", file: "src/operations/getSearch.ts" });
+    expect(run(shapeFile, "--name", "x").out.error.message).toContain("operations/getSearch.ts");
+  }, 30_000);
+
+  test("an ordinary write in another Capture outweighs --allow-read, also in the --name refusal (#259)", () => {
+    const req = { url: `${ORIGIN}/api/search`, method: "POST", headers: { "content-type": "application/json" }, postData: json({ q: "x" }) };
+    const [allowed] = capture([{ req, body: { total: 1 } }], { allowRead: ["/api/search"] });
+    const [plain] = capture([{ req, aborted: true }]);
+    const files = [["mixed-a", allowed], ["mixed-b", plain]].map(([task, shape]) => {
+      const dir = join(work, "mixed", "captures", task as string);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "POST-api-search.shape.json"), JSON.stringify(shape));
+      return join(dir, "POST-api-search.shape.json");
+    });
+    expect(run(files[0]!).out).toMatchObject({ file: "src/operations/createSearch.ts", source: expect.stringContaining('effect: "write"') });
+    expect(run(files[0]!, "--name", "x").out.error.message).toContain("operations/createSearch.ts");
   }, 30_000);
 
   test("the same Operation in the skill's other Captures is merged in, so nullability shows", () => {
