@@ -270,6 +270,24 @@ describe("host, one segment and except (#260)", () => {
     expect(scan('fetch("https://search.example.test/api/cart", { method: "DELETE" })')).toEqual([]);
   });
 
+  test("a host with a trailing dot is the same host for a rule's host, in requests, Operations and source (review)", () => {
+    const why = "Adding to the search index";
+    const s = makeSite({
+      never: [
+        { method: "POST", host: "search.example.test", path: "/1/indexes/:index", why },
+        { host: "shop.example.test", path: "/api/order/place", why: "Placing an order" },
+      ],
+    });
+    expect(post(s)("https://search.example.test./1/indexes/items")).toBe(why);
+    expect(post(s)("https://SEARCH.Example.Test.:8443/1/indexes/items")).toBe(why);
+    expect(forbiddenRequest(s, { method: "POST", url: "http://localhost.:4100/api/order/place" }, { SITE_CLI_TEST: "1", SITE_CLI_ORIGIN: "http://localhost:4100" })?.why).toBe("Placing an order");
+    expect(scanWith(s)('fetch("https://search.example.test./1/indexes/items", { method: "POST" })')).toEqual([`f.ts names POST /1/indexes/:index on search.example.test (${why})`]);
+    const dotted = makeSite({ origin: "https://shop.example.test.", never: [{ method: "DELETE", host: "shop.example.test", path: "/api/cart", why: "Emptying the cart" }] });
+    const empty = defineOperation({ name: "DELETE /api/cart", effect: "write", rest: { method: "DELETE", path: "/api/cart" }, variables: z.object({}), response: z.unknown() });
+    expect(forbiddenOperation(dotted, empty)?.why).toBe("Emptying the cart");
+    expect(scanWith(dotted)('fetch("/api/cart", { method: "DELETE" })')).toEqual(["f.ts names DELETE /api/cart on shop.example.test (Emptying the cart)"]);
+  });
+
   test("a rule is named with its host and except list in labels, help and the refusal", () => {
     expect(neverRuleLabel({ method: "POST", host: "search.example.test", path: "/1/indexes/:index", why: "w" })).toBe("POST /1/indexes/:index on search.example.test");
     expect(neverRuleLabel({ method: "POST", path: "/*", except: ["/api/search", "/api/saved/:id"], why: "w" })).toBe("POST /* except /api/search, /api/saved/:id");
@@ -289,7 +307,7 @@ describe("host, one segment and except (#260)", () => {
     expect(rule({ host: "localhost" })).toEqual([]);
     expect(rule({ host: "127.0.0.1" })).toEqual([]);
     expect(rule({ except: [] })).toEqual([]);
-    for (const host of ["https://search.example.test", "search.example.test:443", "", "*.example.test", "search.example.test/x", 42]) {
+    for (const host of ["https://search.example.test", "search.example.test:443", "", "*.example.test", "search.example.test/x", "search.example.test.", 42]) {
       expect(rule({ host })).toEqual(["never[0].host must be a host name such as www.example.com: no scheme, port, path or *"]);
     }
     expect(rule({ except: "/y" })).toEqual(["never[0].except must be a list of paths, each starting with /"]);

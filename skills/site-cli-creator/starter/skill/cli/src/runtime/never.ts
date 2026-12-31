@@ -97,13 +97,15 @@ function normalPath(pathname: string, keepSlash = false): string {
 
 const methodMatches = (rule: NeverRule, method: string) => !rule.method || rule.method === method.toUpperCase();
 const nameMatches = (rule: NeverRule, names: string[]) => rule.graphql !== undefined && names.some((n) => n.toLowerCase() === rule.graphql!.toLowerCase());
-const originHost = (site: Site) => (URL.canParse(site.origin) ? new URL(site.origin).hostname.toLowerCase() : "");
+/** A host name as DNS reads it: lower-case, one trailing dot dropped (`search.example.com.` is `search.example.com`). */
+const bareHost = (host: string) => host.toLowerCase().replace(/\.$/, "");
+const originHost = (site: Site) => (URL.canParse(site.origin) ? bareHost(new URL(site.origin).hostname) : "");
 /** The effective origin's host under SITE_CLI_TEST=1 with SITE_CLI_ORIGIN (effectiveOrigin in site.ts, which never.ts cannot import: site.ts imports never.ts), else undefined. */
 const testOriginHost = (env: Env) => {
   const origin = env.SITE_CLI_TEST === "1" ? env.SITE_CLI_ORIGIN : undefined;
-  return origin && URL.canParse(origin) ? new URL(origin).hostname.toLowerCase() : undefined;
+  return origin && URL.canParse(origin) ? bareHost(new URL(origin).hostname) : undefined;
 };
-const hostMatches = (rule: NeverRule, hosts: string[]) => rule.host === undefined || hosts.includes(rule.host.toLowerCase());
+const hostMatches = (rule: NeverRule, hosts: string[]) => rule.host === undefined || hosts.includes(bareHost(rule.host));
 const pathMatches = (rule: NeverRule, path: string) => globRe(rule.path!).test(path) && !(rule.except ?? []).some((e) => globRe(e).test(path));
 /** A path rule holds when it matches any form of the path, with no except entry covering that same form. */
 const ruleMatches = (rule: NeverRule, method: string, hosts: string[], paths: string[], names: string[]) =>
@@ -195,10 +197,10 @@ function bodyNames(body: string): string[] {
 }
 
 /**
- * The rule a request breaks, if any: a path rule by method and path, on the rule's host (any host
- * without one; a request to the test origin under SITE_CLI_ORIGIN counts as on the origin's host) and
- * not on a path an except entry covers; a GraphQL rule by any operation name the request carries (a JSON
- * body or batch, a form body, a raw GraphQL body, or a GET's query string).
+ * The rule a request breaks, if any: a path rule by method and path, on the rule's host (one trailing
+ * dot ignored; any host without one; a request to the test origin under SITE_CLI_ORIGIN counts as on
+ * the origin's host) and not on a path an except entry covers; a GraphQL rule by any operation name the
+ * request carries (a JSON body or batch, a form body, a raw GraphQL body, or a GET's query string).
  */
 export function forbiddenRequest(site: Site, req: { method: string; url: string; body?: string }, env: Env = process.env): NeverRule | undefined {
   const list = rules(site);
@@ -210,7 +212,7 @@ export function forbiddenRequest(site: Site, req: { method: string; url: string;
     return undefined;
   }
   const paths = [normalPath(url.pathname), normalPath(url.pathname, true)];
-  const host = url.hostname.toLowerCase();
+  const host = bareHost(url.hostname);
   const hosts = host === testOriginHost(env) ? [host, originHost(site)] : [host];
   // Names are read only when a GraphQL rule needs them: most requests are no GraphQL.
   const names: string[] = [];
@@ -361,7 +363,7 @@ function sourcePaths(toks: Token[]): { path: string; at: number; host?: string }
 
 /** The host name of a URL literal's authority; undefined when a `${…}` is in it. */
 const hostOf = (authority: string) =>
-  authority.includes("${") || !URL.canParse(`http://${authority}`) ? undefined : new URL(`http://${authority}`).hostname.toLowerCase();
+  authority.includes("${") || !URL.canParse(`http://${authority}`) ? undefined : bareHost(new URL(`http://${authority}`).hostname);
 
 const METHOD = /^(GET|POST|PUT|PATCH|DELETE)$/i;
 /** How far from a path a quoted method may stand to be that request's method (a Contract's rest, a fetch's init). */
