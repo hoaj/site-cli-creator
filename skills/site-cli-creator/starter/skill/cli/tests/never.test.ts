@@ -281,6 +281,7 @@ describe("host, one segment and except (#260)", () => {
     expect(post(s)("https://search.example.test./1/indexes/items")).toBe(why);
     expect(post(s)("https://SEARCH.Example.Test.:8443/1/indexes/items")).toBe(why);
     expect(forbiddenRequest(s, { method: "POST", url: "http://localhost.:4100/api/order/place" }, { SITE_CLI_TEST: "1", SITE_CLI_ORIGIN: "http://localhost:4100" })?.why).toBe("Placing an order");
+    expect(forbiddenRequest(s, { method: "POST", url: "http://localhost:4100/api/order/place" }, { SITE_CLI_TEST: "1", SITE_CLI_ORIGIN: "http://localhost.:4100" })?.why).toBe("Placing an order");
     expect(scanWith(s)('fetch("https://search.example.test./1/indexes/items", { method: "POST" })')).toEqual([`f.ts names POST /1/indexes/:index on search.example.test (${why})`]);
     const dotted = makeSite({ origin: "https://shop.example.test.", never: [{ method: "DELETE", host: "shop.example.test", path: "/api/cart", why: "Emptying the cart" }] });
     const empty = defineOperation({ name: "DELETE /api/cart", effect: "write", rest: { method: "DELETE", path: "/api/cart" }, variables: z.object({}), response: z.unknown() });
