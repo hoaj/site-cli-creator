@@ -8,7 +8,7 @@ import { readGenerated, readManifest, SEMVER } from "./plugin-files";
 import { DRIFT_CHECK_FILE, sessionEnv } from "./render";
 import { repoFromManifest, requireDir } from "./scaffold";
 import { isBinary } from "./template";
-import { compareVersions, readSkill } from "./upgrade";
+import { compareVersions, readSkill, siteLine } from "./upgrade";
 
 export type MovedSkill = {
   dir: string;
@@ -127,7 +127,7 @@ export function carrySkill(moved: MovedSkill, skillDir: string, target: { plugin
   let siteSource = moved.siteSource;
   for (const field of PLUGIN_FIELDS) siteSource = siteSource.replace(fieldLine(field), (_line, before: string) => `${before}"${values[field]}"`);
   // A skill made before 0.45.0 has no site line.
-  if (!fieldLine("site").test(siteSource) && /^https?:\/\//.test(moved.site)) {
+  if (siteLine(siteSource) === undefined && /^https?:\/\//.test(moved.site)) {
     siteSource = siteSource.replace(/^([ \t]*)origin:.*$/m, (line, indent: string) => `${line}\n${indent}site: "${moved.site}",`);
   }
   writeFileSync(join(skillDir, "cli/src/site.ts"), siteSource);

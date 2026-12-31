@@ -766,6 +766,21 @@ describe.skipIf(!realStarterReady)("against the real Starter code", () => {
     expect(readFileSync(join(moved, "SKILL.md"), "utf8")).toContain("is a CLI for https://shop.example;");
   }, 60_000);
 
+  test("--from does not read a nested site key in the site code as the site (#308)", () => {
+    const { src, move } = movable("move-nested");
+    const sitePath = join(src, "cli/src/site.ts");
+    const source = readFileSync(sitePath, "utf8").replace(/^ *site: .*\n/m, "");
+    const nested = source.replace(/^ *needsChrome: .*\n/m, (line) => `${line}  labels: {\n    site: "main",\n  },\n`);
+    expect(nested).not.toBe(source);
+    writeFileSync(sitePath, nested);
+    move();
+    const moved = join(work, "move-nested-to", "skills/shop");
+    const written = readFileSync(join(moved, "cli/src/site.ts"), "utf8");
+    expect(written).toContain('origin: "https://www.shop.example",\n  site: "https://www.shop.example",');
+    expect(written).toContain('    site: "main",');
+    expect(readFileSync(join(moved, "SKILL.md"), "utf8")).toContain("is a CLI for https://www.shop.example;");
+  }, 60_000);
+
   test("--from names what still lists the skill in the old plugin, writing nothing there (#310)", () => {
     const { src, move } = movable("move-old");
     const old = dirname(dirname(src));

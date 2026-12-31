@@ -70,6 +70,14 @@ export function localStarters(dir: string): StarterSource {
   return { versions, get: async (v) => join(dir, v) };
 }
 
+/** A site.ts's own `site` line, after the key: at the origin line's indentation, so a `site` key nested in the site's code is not it. */
+export function siteLine(source: string): string | undefined {
+  const indent = /^([ \t]*)origin:/m.exec(source)?.[1];
+  return indent === undefined ? undefined : new RegExp(`^${indent}site:(.*)$`, "m").exec(source)?.[1];
+}
+
+const isHttpUrl = (value: string | undefined): value is string => value !== undefined && /^https?:\/\/\S+$/.test(value);
+
 /**
  * A CLI skill's origin, auth and site, read back from its site.ts (add-skill wrote them from --origin, --auth and
  * --site). A skill made before site.ts had a `site` line: the http(s) URL its SKILL.md's "is a CLI for …;" names.
@@ -82,7 +90,8 @@ export function readSkill(pluginDir: string, name: string): PluginSkill {
   if (!origin || !auth) fail(`${path} has no origin or auth line to read the skill's Starter tokens from`);
   const skillMd = join(pluginDir, "skills", name, "SKILL.md");
   const named = existsSync(skillMd) ? /is a CLI for (.+?); below,/.exec(readFileSync(skillMd, "utf8"))?.[1] : undefined;
-  const site = /^\s*site:\s*["']([^"']+)["']/m.exec(text)?.[1] ?? (named !== undefined && /^https?:\/\/\S+$/.test(named) ? named : undefined);
+  const recorded = /^\s*["']([^"']+)["']/.exec(siteLine(text) ?? "")?.[1];
+  const site = [recorded, named].find(isHttpUrl);
   return { name, origin, auth, ...(site !== undefined ? { site } : {}) };
 }
 
