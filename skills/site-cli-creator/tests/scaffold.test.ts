@@ -791,6 +791,7 @@ describe.skipIf(!realStarterReady)("against the real Starter code", () => {
     expect(found.length).toBe(1);
     for (const part of [
       "delete skills/shop/",
+      "rm -rf skills/shop",
       'remove "./skills/shop" from .claude-plugin/plugin.json, .cursor-plugin/plugin.json, .github/plugin/plugin.json',
       "remove skills.shop from generated.json",
       "ACCOUNT_OLDSHOP_SHOP and SESSION_OLDSHOP_SHOP",
@@ -803,6 +804,18 @@ describe.skipIf(!realStarterReady)("against the real Starter code", () => {
     expect(found[0]).not.toContain(".codex-plugin");
     expect(texts()).toEqual(before);
     expect(existsSync(src)).toBe(true);
+  }, 60_000);
+
+  test("--from reads the old plugin's names as whole names, not inside this plugin's (#282)", () => {
+    const { src, move } = movable("move-names");
+    const manifest = join(dirname(dirname(src)), ".claude-plugin/plugin.json");
+    // The old repo's name starts this plugin's (acme/shop-plugin), and this plugin's Feedback skill ends another name.
+    writeFileSync(manifest, JSON.stringify({ ...readJson(manifest), repository: "https://github.com/acme/shop" }));
+    write(join(src, "cli/src/lib/names.ts"), "// https://github.com/acme/shop-plugin and myoldshop-feedback\n");
+    write(join(src, "cli/src/lib/old.ts"), "// https://github.com/acme/shop.git\n");
+    const named = move().filter((w) => w.includes("still names the old plugin"));
+    expect(named.length, named.join("\n")).toBe(1);
+    expect(named[0]).toContain("cli/src/lib/old.ts");
   }, 60_000);
 
   test("the generated skill's runtime tests pass once the placeholders are filled", () => {

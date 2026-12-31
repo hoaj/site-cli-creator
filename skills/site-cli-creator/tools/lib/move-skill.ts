@@ -102,7 +102,8 @@ function oldPluginLeftovers(moved: MovedSkill, targetRepo: string): string {
     const skills = existsSync(path) ? readJson<{ skills?: unknown }>(path).skills : undefined;
     return Array.isArray(skills) && skills.includes(entry);
   });
-  const parts = [`delete skills/${moved.skill}/`];
+  // git rm keeps the gitignored cli/node_modules, and the old plugin's bump then fails on the folder left.
+  const parts = [`delete skills/${moved.skill}/ from disk too (rm -rf skills/${moved.skill}: git rm leaves its gitignored cli/node_modules, and bun run bump then fails)`];
   if (manifests.length) parts.push(`remove "${entry}" from ${manifests.join(", ")}`);
   if (readGenerated(moved.pluginDir)?.skills[moved.skill] !== undefined) parts.push(`remove skills.${moved.skill} from generated.json`);
   const workflow = join(moved.pluginDir, DRIFT_CHECK_FILE);
@@ -138,7 +139,8 @@ export function carrySkill(moved: MovedSkill, skillDir: string, target: { plugin
   for (const rel of [...copied, "cli/src/site.ts", "SKILL.md"]) {
     const raw = readFileSync(join(skillDir, rel));
     if (isBinary(raw)) continue;
-    const found = literals.filter((l) => raw.toString("utf8").includes(l));
+    // As a whole name: acme/shop is not named by acme/shop-2, nor shop-feedback by myshop-feedback.
+    const found = literals.filter((l) => new RegExp(`(?<![\\w-])${RegExp.escape(l)}(?![\\w-])`).test(raw.toString("utf8")));
     if (found.length) warnings.push(`skills/${moved.skill}/${rel} still names the old plugin (${found.join(", ")}): change it to this plugin's (${target.repo}, ${target.plugin}-feedback) or remove it`);
   }
 
