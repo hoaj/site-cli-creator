@@ -88,7 +88,7 @@ Decided in [Template command surface and SKILL.md layout](https://github.com/hoa
       build.ts                              STARTER    carries the playwright-core patch (§9)
       src/main.ts, src/runtime/*            STARTER    routing, envelope, call + classification,
                                                        session, check
-      src/site.ts                           GENERATED  origin, URLs, `auth`, repo; for login: login hosts,
+      src/site.ts                           GENERATED  origin and `site`, URLs, `auth`, repo; for login: login hosts,
                                                        token request, post-login step; for none:
                                                        optional `bootstrap` (§7)
       src/registry.ts                       GENERATED  static imports, so `bun build --compile` sees them

@@ -14,7 +14,7 @@ import { OAuthStore, OwnerProvider, failedPage, returningPage, signedInPage } fr
 import { redirectAllowed, type RemoteConfig } from "./remote-config";
 import { saveSession, sessionUploadSchema, type Session } from "./session";
 import { clearSession, persistenceWarning, readStatus, setupPage, writeStatus, type SessionCheck, type SetupPage } from "./setup";
-import type { Env, Site } from "./site";
+import { siteUrl, type Env, type Site } from "./site";
 
 export type ServeOptions = {
   info: ServerInfo;
@@ -126,7 +126,7 @@ export async function serveHttp(o: ServeOptions): Promise<RemoteServer> {
   const { config, note } = o;
   const base = config.publicUrl;
   const mcpUrl = new URL("/mcp", base);
-  const siteName = new URL(o.site.origin).host;
+  const siteName = new URL(siteUrl(o.site)).host;
   const store = new OAuthStore(o.dir);
   const provider = new OwnerProvider({
     store,
