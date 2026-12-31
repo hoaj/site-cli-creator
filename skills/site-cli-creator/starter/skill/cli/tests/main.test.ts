@@ -9,7 +9,7 @@ import { defineCommand } from "../src/runtime/command";
 import { EXIT, Failure, NeverConflict, ProfileUnavailable } from "../src/runtime/envelope";
 import { flagSpecs } from "../src/runtime/help";
 import { loadSession, saveSession } from "../src/runtime/session";
-import { errorOf, fakeFetch, happySite, json, loginSite, makeApp, makeDeps, makeSite, tempHome } from "./helpers";
+import { errorOf, fakeFetch, getCustomer, getOrder, happySite, json, loginSite, makeApp, makeDeps, makeSite, tempHome } from "./helpers";
 
 let home: ReturnType<typeof tempHome>;
 beforeEach(() => (home = tempHome()));
@@ -513,6 +513,15 @@ test("ctx gives commands the session ids, the account and note", async () => {
   expect(code).toBe(0);
   expect(seen).toEqual({ ids: { customerId: "C-5" }, account: "X" });
   expect(notes).toContain("hello");
+});
+
+test("the note before a command lists the Operations it may use, not a chain (#281)", async () => {
+  const probe = defineCommand({ name: "probe uses", summary: "", args: z.object({}), uses: [getOrder, getCustomer], run: async () => ({ ok: true }) });
+  const { deps, notes } = makeDeps(fakeFetch(happySite).fetch, home.dir);
+  const { code } = await run(["probe", "uses"], { ...makeApp(makeSite(), deps), commands: [probe] });
+  expect(code).toBe(0);
+  expect(notes).toContain("probe uses: uses GET /api/orders/:orderId, getCustomer");
+  expect(notes.join("\n")).not.toContain("→");
 });
 
 describe("values never reach an envelope (SPEC §8, §10)", () => {

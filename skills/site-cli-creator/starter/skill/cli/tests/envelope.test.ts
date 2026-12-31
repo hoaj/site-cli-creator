@@ -102,7 +102,7 @@ describe("as a process", () => {
     const r = await cli("products", "show");
     expect(r.code).toBe(0);
     expect(oneDocument(r.stdout)).toEqual({ customer: "Kim Secret", products: [{ id: "P1", status: "active" }] });
-    expect(r.stderr).toContain("products show: getCustomer → listProducts");
+    expect(r.stderr).toContain("products show: uses getCustomer, listProducts");
   });
 
   test("drift: one JSON document with the envelope, exit 3, no site values", async () => {

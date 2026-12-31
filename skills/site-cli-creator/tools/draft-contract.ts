@@ -38,9 +38,17 @@ function readShape(path: string): OperationShape {
   return shape;
 }
 
+/** A Capture whose --script failed (capture.ts marks its index.json): nothing is built on its shapes (#281). */
+function scriptFailed(dir: string): boolean {
+  const file = join(dir, "index.json");
+  if (!existsSync(file)) return false;
+  const parsed = parseJson(readFileSync(file, "utf8"));
+  return parsed.ok && (parsed.value as any)?.scriptFailed === true;
+}
+
 /**
  * The same Operation (name, kind, host) in the skill's other Captures: captures/<task>/*.shape.json.
- * Never captures/explore/: each Task chosen from it has its own copy, which fix keeps current.
+ * Never captures/explore/: each Task chosen from it has its own copy, which fix keeps current. Nor a failed Capture.
  */
 function sameOperationElsewhere(path: string, shape: OperationShape): { files: string[]; shapes: OperationShape[] } {
   const taskDir = dirname(path);
@@ -50,7 +58,7 @@ function sameOperationElsewhere(path: string, shape: OperationShape): { files: s
   const shapes: OperationShape[] = [];
   for (const task of readdirSync(captures, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort()) {
     const dir = join(captures, task);
-    if (dir === taskDir || task === EXPLORE) continue;
+    if (dir === taskDir || task === EXPLORE || scriptFailed(dir)) continue;
     for (const f of readdirSync(dir).filter((n) => n.endsWith(".shape.json")).sort()) {
       const other = parseShape(join(dir, f));
       if (other && other.operation === shape.operation && other.kind === shape.kind && other.host === shape.host) {
@@ -82,6 +90,7 @@ await runTool(async () => {
   if (positionals.length !== 1) fail(`expected one shape file\nusage: ${USAGE}`);
   const path = resolve(positionals[0] as string);
   let shape = readShape(path);
+  if (scriptFailed(dirname(path))) fail("this Capture's --script failed (its index.json says scriptFailed): capture the Task again first");
   if (values.name !== undefined && shape.kind === "rest") {
     const name = contractName(shape);
     fail(

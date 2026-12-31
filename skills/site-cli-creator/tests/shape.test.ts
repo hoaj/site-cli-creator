@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { bodyShape } from "../tools/lib/body-shape";
-import { allowReadLost, captureHints, persistedHint } from "../tools/lib/capture-hints";
+import { allowReadLost, captureHints, persistedHint, scriptFailure } from "../tools/lib/capture-hints";
 import { describeQuery, graphqlFromBody, graphqlFromSearch, isGraphqlPath, NUMBERS_REDACTED, redactQuery } from "../tools/lib/graphql";
 import { shapeFileNames, type OperationShape } from "../tools/lib/operation-shape";
 import { bearerClaims, blockedBy, CaptureRecorder, setCookieNames, type RequestInfo } from "../tools/lib/recorder";
@@ -664,6 +664,32 @@ describe("Capture safety", () => {
     const declared = new CaptureRecorder({ origin, loginHosts: ["idp.partner.net"] });
     declared.notePageHost("https://idp.partner.net/start");
     expect(declared.signInSuspect("https://idp.partner.net/api/begin")).toBeUndefined();
+  });
+
+  test("an auth: \"none\" skill has no sign-in, so no host is a sign-in suspect (#272)", () => {
+    const api = "https://api.search.example";
+    const r = new CaptureRecorder({ origin: api, signIn: false });
+    r.notePageHost("https://www.shop.example/products");
+    expect(r.signInSuspect("https://www.shop.example/api/collect")).toBeUndefined();
+    expect(r.signInSuspect("https://login.shop.example/api/begin")).toBeUndefined();
+    const login = new CaptureRecorder({ origin: api });
+    login.notePageHost("https://www.shop.example/products");
+    expect(login.signInSuspect("https://www.shop.example/api/collect")).toBe("www.shop.example");
+  });
+
+  test("an auth: \"none\" skill gets no --login-host hint for a page load on a sign-in-named host (#272)", () => {
+    const api = "https://api.search.example";
+    const hintsOf = (signIn: boolean) => {
+      const r = new CaptureRecorder({ origin: api, signIn });
+      r.allowElsewhere(req({ url: "https://login.shop.example/authorize", resourceType: "document" }));
+      const signInHosts = [...r.signInHosts];
+      const hints = captureHints({ write: false, operations: [], signIn, loginHosts: [], signInHosts, suspects: [], blockedElsewhere: [], blockedRequests: [], blockedRedirects: [], sockets: [], explore: false });
+      return { signInHosts, named: hints.some((h) => h.includes("--login-host")) };
+    };
+    expect(hintsOf(false)).toEqual({ signInHosts: [], named: false });
+    expect(hintsOf(true)).toEqual({ signInHosts: ["login.shop.example"], named: true });
+    // Nor when the hosts are handed in: the hint itself reads signIn.
+    expect(captureHints({ write: false, operations: [], signIn: false, loginHosts: [], signInHosts: ["login.shop.example"], suspects: [], blockedElsewhere: [], blockedRequests: [], blockedRedirects: [], sockets: [], explore: false })).toEqual([]);
   });
 
   test("a path segment that is a value the page sent or received becomes :id", () => {
@@ -1361,6 +1387,71 @@ describe("--block hint (review, #126)", () => {
     expect(hints).toHaveLength(1);
     for (const part of ["page.route(", "fulfill", "page.reload()", "never reaches the site", "reference/add-task.md"]) expect(hints[0]).toContain(part);
     expect(captureHints({ ...facts, blockedRequests: [] }).join("\n")).not.toContain("blockedRequests");
+  });
+});
+
+describe("a failed --script's error and calls without an answer (#269, #291)", () => {
+  test("scriptFailure keeps the first line and names the element that intercepts a click by tag, id and classes, once, never its text (#291)", () => {
+    const dim = (s: string) => `\u001b[2m${s}\u001b[22m`;
+    const intercept = dim(`      - <div id="consent" class="cookie-banner c-1234567 open" data-user="${SECRETS.email}">${SECRETS.name}</div> intercepts pointer events`);
+    const out = scriptFailure(["click: Timeout 1500ms exceeded.", "Call log:", dim("  - waiting for getByText('Filter')"), intercept, intercept, dim("    - retrying click action")].join("\n"));
+    expect(out.startsWith("click: Timeout 1500ms exceeded.")).toBe(true);
+    expect(out).toContain('(<div id="consent" class="cookie-banner open"> intercepts pointer events: something covers the target, such as a cookie banner; accept or close it in the script first');
+    expect(out.split("intercepts pointer events").length).toBe(2);
+    expect(out).not.toContain("\u001b");
+    assertNoSecrets(out);
+    expect(scriptFailure(`click: Timeout\n  - <section id="${SECRETS.uuid}"> intercepts pointer events`)).toContain('<section id=":id"> intercepts');
+    expect(scriptFailure("nope\n  at x")).toBe("nope");
+  });
+
+  test("scriptFailure names the root of the covering subtree, not the child the click hit (#291)", () => {
+    const line = '      - <span class="text">Accept</span> from <div id="consent" class="cookie-banner">\u2026</div> subtree intercepts pointer events';
+    const out = scriptFailure(`click: Timeout 1500ms exceeded.\nCall log:\n${line}`);
+    expect(out).toContain('(<div id="consent" class="cookie-banner"> intercepts pointer events');
+    expect(out).not.toContain("<span");
+    expect(scriptFailure('click: Timeout\n  - <img src="x"/> from <aside class="promo">\u2026</aside> subtree intercepts pointer events')).toContain('(<aside class="promo"> intercepts');
+  });
+
+  test("scriptFailure redacts a covering element's id and classes as an HTML outline does: a CMS value, a record number, a slug id (#291)", () => {
+    const out = scriptFailure('click: Timeout\n  - <div id="mit-foredrag-om-jazz" class="hentry author-jensen post-123 col-md-6"></div> intercepts pointer events');
+    expect(out).toContain('<div id=":id" class="hentry author-:id post-:id col-md-6"> intercepts');
+    expect(out).not.toContain("jensen");
+  });
+
+  test("scriptFailure adds a note for a request or response wait that timed out (#269)", () => {
+    const line = 'waitForResponse: Timeout 30000ms exceeded while waiting for event "response"';
+    const out = scriptFailure(line);
+    expect(out.startsWith(line)).toBe(true);
+    expect(out).toContain("before the --script starts");
+    expect(out).toContain("only after an action the script takes itself");
+    expect(scriptFailure('waitForEvent: Timeout 500ms exceeded while waiting for event "request"\n=== logs ===')).toContain("before the --script starts");
+    expect(scriptFailure("page.waitForSelector: Timeout 3000ms exceeded.")).not.toContain("before the --script starts");
+  });
+
+  test("an Operation recorded without its answer gets a hint naming it; an answered, aborted or event-stream one does not (#269)", () => {
+    const origin = "https://www.shop.example";
+    const r = new CaptureRecorder({ origin });
+    r.record(r.plan(req({ url: `${origin}/api/profile` }))!, { response: { status: 200, headers: { "content-type": "application/json" }, body: json({ ok: true }) } });
+    r.record(r.plan(req({ url: `${origin}/api/search` }))!, { headers: {} });
+    r.record(r.plan(req({ url: `${origin}/api/collect`, method: "POST", postData: json({}) }))!, { aborted: true });
+    r.record(r.plan(req({ url: `${origin}/api/live`, resourceType: "eventsource" }))!, { headers: {} });
+    const facts = { write: false, loginHosts: [], signInHosts: [], suspects: [], blockedElsewhere: [], blockedRequests: [], blockedRedirects: [], sockets: [], explore: false };
+    const lost = () => captureHints({ ...facts, operations: r.operations() }).filter((h) => h.includes("recorded without"));
+    expect(lost()).toHaveLength(1);
+    expect(lost()[0]).toContain("GET /api/search was recorded without its answer (still loading, or cancelled, when the Capture ended): its shape file has no responses");
+    for (const answered of ["/api/profile", "/api/collect", "/api/live"]) expect(lost()[0]).not.toContain(answered);
+    r.record(r.plan(req({ url: `${origin}/api/next` }))!, { headers: {} });
+    expect(lost()[0]).toContain("GET /api/search, GET /api/next were recorded without their answers");
+  });
+});
+
+describe("the blockedElsewhere hint (#272)", () => {
+  test("a skill with no sign-in gets no advice to add a sign-in host; any other does", () => {
+    const facts = { write: false, operations: [], loginHosts: [], signInHosts: [], suspects: [], blockedElsewhere: ["POST www.shop.example"], blockedRequests: [], blockedRedirects: [], sockets: [], explore: false };
+    const none = captureHints({ ...facts, signIn: false }).join("\n");
+    expect(none).toContain("(blockedElsewhere). An API the Task needs on another domain is a CLI skill of its own");
+    expect(none).not.toContain("--login-host");
+    expect(captureHints(facts).join("\n")).toContain("A sign-in host among them: add --login-host <host>.");
   });
 });
 

@@ -176,6 +176,8 @@ type RecorderOptions = {
   block?: string[];
   /** --url: its path's segments are values when the site's data holds them (PageData, #251). */
   startUrl?: string;
+  /** false for a skill whose site.ts says auth: "none" (#272): it has no sign-in, so signInSuspect names no host and signInHosts stays empty. */
+  signIn?: boolean;
 };
 
 export class CaptureRecorder {
@@ -183,6 +185,7 @@ export class CaptureRecorder {
   private readonly domain: string;
   private readonly loginHosts: Set<string>;
   private readonly allowWrite: boolean;
+  private readonly signIn: boolean;
   private readonly writeOp?: string;
   private readonly allowRead: string[];
   private readonly block: string[];
@@ -232,6 +235,7 @@ export class CaptureRecorder {
     this.domain = siteDomain(opts.origin);
     this.loginHosts = new Set((opts.loginHosts ?? []).map((h) => h.toLowerCase()));
     this.allowWrite = opts.allowWrite ?? false;
+    this.signIn = opts.signIn ?? true;
     this.writeOp = opts.writeOp?.trim() || undefined;
     this.allowRead = (opts.allowRead ?? []).map((p) => p.trim()).filter(Boolean);
     this.block = opts.block ?? [];
@@ -254,18 +258,19 @@ export class CaptureRecorder {
    * The host of an aborted write when it may be a sign-in host the maintainer must name with
    * --login-host: not the origin's host and not a login host already, but one named like a sign-in host,
    * or a host on another domain that a tab loaded a page from (the sign-in sent the user there). A page
-   * on the site's own domain (`shop.<site>`) is just the site. Else undefined.
+   * on the site's own domain (`shop.<site>`) is just the site. Else undefined. On a skill with no sign-in (`signIn: false`) none is.
    */
   signInSuspect(url: string): string | undefined {
+    if (!this.signIn) return undefined;
     const host = httpHost(url);
     if (!host || host === this.originHost || this.isLoginHost(host)) return undefined;
     if (isLoginHostName(host)) return host;
     return this.pageHosts.has(host) && !onSiteDomain(this.domain, host) ? host : undefined;
   }
 
-  /** A sign-in step went to `host`: remember it unless it is the origin's own host. */
+  /** A sign-in step went to `host`: remember it unless it is the origin's own host, or the skill has no sign-in (`signIn: false`). */
   private noteSignInHost(host: string): void {
-    if (host !== this.originHost) this.signInHosts.add(host);
+    if (this.signIn && host !== this.originHost) this.signInHosts.add(host);
   }
 
   /** The site origin's host, its parent domain and its subdomains, plus the login hosts. */
