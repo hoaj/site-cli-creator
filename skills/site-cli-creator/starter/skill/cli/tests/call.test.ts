@@ -2244,7 +2244,7 @@ describe("rest.host (#263)", () => {
     expect(sending.calls[0]!.headers["x-requested-with"]).toBe("XMLHttpRequest");
     expect(sending.calls[0]!.headers.accept).toBe("application/json");
     expect(sending.calls[0]!.headers["x-client"]).toBeUndefined();
-    expect(sending.calls[0]!.credentials).toBeUndefined();
+    expect(sending.calls[0]!.credentials).toBe("include");
   });
 
   test("under transport browser a rest.host request without sends.cookie keeps the Session's cookie, which only seeds the origin's tab, and goes with credentials same-origin (#263, review)", async () => {

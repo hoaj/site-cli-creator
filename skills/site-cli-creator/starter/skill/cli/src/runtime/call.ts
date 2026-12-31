@@ -266,7 +266,7 @@ export function buildRequest(op: Operation, vars: unknown, base: { origin: strin
 
 /**
  * A request to an Operation's rest.host (#263) with what that host gets: the Session's `authorization` only with
- * rest.sends.authorization and its cookie only with rest.sends.cookie, else with credentials "same-origin"; of site.headers
+ * rest.sends.authorization and its cookie only with rest.sends.cookie (credentials "include"), else with credentials "same-origin"; of site.headers
  * (withSiteHeaders adds them on the origin only) those rest.sends.siteHeaders names, under the request's own. The Session's
  * other headers go as on the origin, as a redirect hop within the site's domain keeps them (hopDrops). Under transport
  * "browser" the cookie header stays: it only seeds the origin's tab and never goes as a header (transport.ts). A request on
@@ -285,7 +285,7 @@ export function restHostHeaders(op: Operation, req: Request, site: Pick<Site, "h
     if (name === "cookie" && !sends.cookie && site.transport !== "browser") continue;
     headers[k] = v;
   }
-  return sends.cookie ? { ...req, headers } : { ...req, headers, credentials: "same-origin" };
+  return { ...req, headers, credentials: sends.cookie ? "include" : "same-origin" };
 }
 
 /** Whether an Operation's request carries the Session: one on the origin, or on rest.host with rest.sends.cookie or .authorization. */
