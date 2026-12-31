@@ -15,6 +15,7 @@ describe("drift Fingerprint", () => {
     expect(driftFingerprint({ plugin: "shop", skill: "shop" }, "GET /api/invoices/:id", "http", "", "404")).toBe("shop:shop:GET /api/invoices/{id}:http::404");
     expect(operationSegment("PATCH /api/customers/:customerId/notes/:noteId")).toBe("PATCH /api/customers/{customerId}/notes/{noteId}");
     expect(operationSegment("listFtpdProducts")).toBe("listFtpdProducts");
+    expect(operationSegment("GET /:category+/items/:id")).toBe("GET /{category}/items/{id}");
     expect(driftFingerprint(site, "GET /api/a/:id/b", "zod", "x", "invalid_type").split(":")).toHaveLength(6);
   });
 

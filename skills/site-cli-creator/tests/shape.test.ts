@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { bodyShape } from "../tools/lib/body-shape";
-import { allowReadLost, captureHints, persistedHint } from "../tools/lib/capture-hints";
+import { allowReadLost, captureHints, persistedHint, scriptFailure } from "../tools/lib/capture-hints";
 import { describeQuery, graphqlFromBody, graphqlFromSearch, isGraphqlPath, NUMBERS_REDACTED, redactQuery } from "../tools/lib/graphql";
 import { shapeFileNames, type OperationShape } from "../tools/lib/operation-shape";
 import { bearerClaims, blockedBy, CaptureRecorder, setCookieNames, type RequestInfo } from "../tools/lib/recorder";
@@ -666,6 +666,32 @@ describe("Capture safety", () => {
     expect(declared.signInSuspect("https://idp.partner.net/api/begin")).toBeUndefined();
   });
 
+  test("an auth: \"none\" skill has no sign-in, so no host is a sign-in suspect (#272)", () => {
+    const api = "https://api.search.example";
+    const r = new CaptureRecorder({ origin: api, signIn: false });
+    r.notePageHost("https://www.shop.example/products");
+    expect(r.signInSuspect("https://www.shop.example/api/collect")).toBeUndefined();
+    expect(r.signInSuspect("https://login.shop.example/api/begin")).toBeUndefined();
+    const login = new CaptureRecorder({ origin: api });
+    login.notePageHost("https://www.shop.example/products");
+    expect(login.signInSuspect("https://www.shop.example/api/collect")).toBe("www.shop.example");
+  });
+
+  test("an auth: \"none\" skill gets no --login-host hint for a page load on a sign-in-named host (#272)", () => {
+    const api = "https://api.search.example";
+    const hintsOf = (signIn: boolean) => {
+      const r = new CaptureRecorder({ origin: api, signIn });
+      r.allowElsewhere(req({ url: "https://login.shop.example/authorize", resourceType: "document" }));
+      const signInHosts = [...r.signInHosts];
+      const hints = captureHints({ write: false, operations: [], signIn, loginHosts: [], signInHosts, suspects: [], blockedElsewhere: [], blockedRequests: [], blockedRedirects: [], sockets: [], explore: false });
+      return { signInHosts, named: hints.some((h) => h.includes("--login-host")) };
+    };
+    expect(hintsOf(false)).toEqual({ signInHosts: [], named: false });
+    expect(hintsOf(true)).toEqual({ signInHosts: ["login.shop.example"], named: true });
+    // Nor when the hosts are handed in: the hint itself reads signIn.
+    expect(captureHints({ write: false, operations: [], signIn: false, loginHosts: [], signInHosts: ["login.shop.example"], suspects: [], blockedElsewhere: [], blockedRequests: [], blockedRedirects: [], sockets: [], explore: false })).toEqual([]);
+  });
+
   test("a path segment that is a value the page sent or received becomes :id", () => {
     const r = new CaptureRecorder({ origin });
     const get = (path: string, body: unknown) => {
@@ -831,6 +857,7 @@ ${SECRETS.street}"}</script></head><body><div id="app"><template shadowrootmode=
     assertNoSecrets(JSON.stringify(outline));
     expect(outline).toEqual([
       { tag: "script", attrs: ["type"], type: "application/ld+json", json: { type: "object", fields: { name: { type: "string" }, price: { type: "number" } } } },
+      { tag: "script", jsVars: { t: { type: "string" } } },
       {
         tag: "body",
         classes: ["page"],
@@ -1115,9 +1142,10 @@ ${SECRETS.street}"}</script></head><body><div id="app"><template shadowrootmode=
     const { outline } = htmlOutline(page);
     assertNoSecrets(JSON.stringify(outline));
     const found = scripts(page);
-    // The src script and the one holding only a string get no node; the text/template one has no literal either.
-    expect(found).toHaveLength(1);
-    const jsVars = found[0]!.jsVars!;
+    // The src script and the text/template one get no node; the head's holds a single value (#256).
+    expect(found).toHaveLength(2);
+    expect(found[0]!.jsVars).toEqual({ t: { type: "string" } });
+    const jsVars = found[1]!.jsVars!;
     expect(Object.getPrototypeOf(jsVars)).toBe(Object.prototype);
     expect(Object.keys(jsVars)).toEqual(["cfg", "recurringEvents", "dataLayer", "__STATE__"]);
     expect(jsVars).toEqual({
@@ -1126,7 +1154,23 @@ ${SECRETS.street}"}</script></head><body><div id="app"><template shadowrootmode=
       dataLayer: { type: "array" },
       __STATE__: { type: "object", fields: { n: { type: "number" } } },
     });
-    expect(found[0]!.jsVarsRepeated).toBeUndefined();
+    expect(found[1]!.jsVarsRepeated).toBeUndefined();
+  });
+
+  test("an inline script's JSON.parse payloads and single values are Shapes by name, never values (#256)", () => {
+    const payload = JSON.stringify(JSON.stringify({ loaderData: { items: [{ title: SECRETS.name }] } }));
+    const page = `<h1>x</h1><script>window.__staticRouterHydrationData = JSON.parse(${payload}); window.objectsInList = 83; var label = "${SECRETS.token}"; var state = null;</script><script>window.state = {"n":1}</script>`;
+    const { outline } = htmlOutline(page);
+    assertNoSecrets(JSON.stringify(outline));
+    const found = scripts(page);
+    const jsVars: Record<string, unknown> = Object.assign({}, ...found.map((n) => n.jsVars));
+    expect(jsVars).toEqual({
+      __staticRouterHydrationData: { type: "object", fields: { loaderData: { type: "object", fields: { items: { type: "array", items: { type: "object", fields: { title: { type: "string" } } } } } } } },
+      objectsInList: { type: "number" },
+      label: { type: "string" },
+      state: { type: "object", fields: { n: { type: "number" } } },
+    });
+    expect(found.filter((n) => n.jsVarsRepeated)).toEqual([]);
   });
 
   test("a name the page assigns a JSON literal to more than once is marked jsVarsRepeated (#112)", () => {
@@ -1145,9 +1189,9 @@ ${SECRETS.street}"}</script></head><body><div id="app"><template shadowrootmode=
     expect(outlineHasData(htmlOutline('<div id="root"></div><script>window.__STATE__ = {"events":[1]}</script>').outline)).toBe(false);
   });
 
-  test("the fixture's front page outlines its QUERIES literal only: the rest of its script is not JSON (#112)", () => {
+  test("the fixture's front page outlines its QUERIES literal and its single-value constants; the rest of its script is not JSON (#112, #256)", () => {
     const found = scripts(accountPage("none"));
-    expect(found.map((n) => Object.keys(n.jsVars ?? {}))).toEqual([["QUERIES"]]);
+    expect(found.map((n) => Object.keys(n.jsVars ?? {}))).toEqual([["QUERIES", "AUTH", "CLIENT_ID", "NOTE_ARG", "bearer", "accountId", "STORE"]]);
   });
 
   test("the first assignment of a name in a script decides, as at runtime: one that is no JSON leaves no Shape, and every one counts (#112)", () => {
@@ -1343,6 +1387,71 @@ describe("--block hint (review, #126)", () => {
     expect(hints).toHaveLength(1);
     for (const part of ["page.route(", "fulfill", "page.reload()", "never reaches the site", "reference/add-task.md"]) expect(hints[0]).toContain(part);
     expect(captureHints({ ...facts, blockedRequests: [] }).join("\n")).not.toContain("blockedRequests");
+  });
+});
+
+describe("a failed --script's error and calls without an answer (#269, #291)", () => {
+  test("scriptFailure keeps the first line and names the element that intercepts a click by tag, id and classes, once, never its text (#291)", () => {
+    const dim = (s: string) => `\u001b[2m${s}\u001b[22m`;
+    const intercept = dim(`      - <div id="consent" class="cookie-banner c-1234567 open" data-user="${SECRETS.email}">${SECRETS.name}</div> intercepts pointer events`);
+    const out = scriptFailure(["click: Timeout 1500ms exceeded.", "Call log:", dim("  - waiting for getByText('Filter')"), intercept, intercept, dim("    - retrying click action")].join("\n"));
+    expect(out.startsWith("click: Timeout 1500ms exceeded.")).toBe(true);
+    expect(out).toContain('(<div id="consent" class="cookie-banner open"> intercepts pointer events: something covers the target, such as a cookie banner; accept or close it in the script first');
+    expect(out.split("intercepts pointer events").length).toBe(2);
+    expect(out).not.toContain("\u001b");
+    assertNoSecrets(out);
+    expect(scriptFailure(`click: Timeout\n  - <section id="${SECRETS.uuid}"> intercepts pointer events`)).toContain('<section id=":id"> intercepts');
+    expect(scriptFailure("nope\n  at x")).toBe("nope");
+  });
+
+  test("scriptFailure names the root of the covering subtree, not the child the click hit (#291)", () => {
+    const line = '      - <span class="text">Accept</span> from <div id="consent" class="cookie-banner">\u2026</div> subtree intercepts pointer events';
+    const out = scriptFailure(`click: Timeout 1500ms exceeded.\nCall log:\n${line}`);
+    expect(out).toContain('(<div id="consent" class="cookie-banner"> intercepts pointer events');
+    expect(out).not.toContain("<span");
+    expect(scriptFailure('click: Timeout\n  - <img src="x"/> from <aside class="promo">\u2026</aside> subtree intercepts pointer events')).toContain('(<aside class="promo"> intercepts');
+  });
+
+  test("scriptFailure redacts a covering element's id and classes as an HTML outline does: a CMS value, a record number, a slug id (#291)", () => {
+    const out = scriptFailure('click: Timeout\n  - <div id="mit-foredrag-om-jazz" class="hentry author-jensen post-123 col-md-6"></div> intercepts pointer events');
+    expect(out).toContain('<div id=":id" class="hentry author-:id post-:id col-md-6"> intercepts');
+    expect(out).not.toContain("jensen");
+  });
+
+  test("scriptFailure adds a note for a request or response wait that timed out (#269)", () => {
+    const line = 'waitForResponse: Timeout 30000ms exceeded while waiting for event "response"';
+    const out = scriptFailure(line);
+    expect(out.startsWith(line)).toBe(true);
+    expect(out).toContain("before the --script starts");
+    expect(out).toContain("only after an action the script takes itself");
+    expect(scriptFailure('waitForEvent: Timeout 500ms exceeded while waiting for event "request"\n=== logs ===')).toContain("before the --script starts");
+    expect(scriptFailure("page.waitForSelector: Timeout 3000ms exceeded.")).not.toContain("before the --script starts");
+  });
+
+  test("an Operation recorded without its answer gets a hint naming it; an answered, aborted or event-stream one does not (#269)", () => {
+    const origin = "https://www.shop.example";
+    const r = new CaptureRecorder({ origin });
+    r.record(r.plan(req({ url: `${origin}/api/profile` }))!, { response: { status: 200, headers: { "content-type": "application/json" }, body: json({ ok: true }) } });
+    r.record(r.plan(req({ url: `${origin}/api/search` }))!, { headers: {} });
+    r.record(r.plan(req({ url: `${origin}/api/collect`, method: "POST", postData: json({}) }))!, { aborted: true });
+    r.record(r.plan(req({ url: `${origin}/api/live`, resourceType: "eventsource" }))!, { headers: {} });
+    const facts = { write: false, loginHosts: [], signInHosts: [], suspects: [], blockedElsewhere: [], blockedRequests: [], blockedRedirects: [], sockets: [], explore: false };
+    const lost = () => captureHints({ ...facts, operations: r.operations() }).filter((h) => h.includes("recorded without"));
+    expect(lost()).toHaveLength(1);
+    expect(lost()[0]).toContain("GET /api/search was recorded without its answer (still loading, or cancelled, when the Capture ended): its shape file has no responses");
+    for (const answered of ["/api/profile", "/api/collect", "/api/live"]) expect(lost()[0]).not.toContain(answered);
+    r.record(r.plan(req({ url: `${origin}/api/next` }))!, { headers: {} });
+    expect(lost()[0]).toContain("GET /api/search, GET /api/next were recorded without their answers");
+  });
+});
+
+describe("the blockedElsewhere hint (#272)", () => {
+  test("a skill with no sign-in gets no advice to add a sign-in host; any other does", () => {
+    const facts = { write: false, operations: [], loginHosts: [], signInHosts: [], suspects: [], blockedElsewhere: ["POST www.shop.example"], blockedRequests: [], blockedRedirects: [], sockets: [], explore: false };
+    const none = captureHints({ ...facts, signIn: false }).join("\n");
+    expect(none).toContain("(blockedElsewhere). An API the Task needs on another domain is a CLI skill of its own");
+    expect(none).not.toContain("--login-host");
+    expect(captureHints(facts).join("\n")).toContain("A sign-in host among them: add --login-host <host>.");
   });
 });
 

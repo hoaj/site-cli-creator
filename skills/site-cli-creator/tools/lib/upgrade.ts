@@ -71,7 +71,7 @@ export function localStarters(dir: string): StarterSource {
 }
 
 /** A CLI skill's origin and auth, read back from its site.ts (add-skill wrote them from --origin and --auth). */
-function readSkill(pluginDir: string, name: string): PluginSkill {
+export function readSkill(pluginDir: string, name: string): PluginSkill {
   const path = join(pluginDir, "skills", name, "cli", "src", "site.ts");
   const text = readFileSync(path, "utf8");
   const origin = /^\s*origin:\s*["']([^"']+)["']/m.exec(text)?.[1];
@@ -126,7 +126,7 @@ const SITE_CODE = [/^cli\/src\/site\.ts$/, /^cli\/src\/registry\.ts$/, /^cli\/sr
 /**
  * Renders one version's Starter code for this plugin into `out`, laid out like the plugin's repo root, with
  * the plugin's current version in every pin, so two renders differ only where the Starter code changed.
- * `generatorVersion` fills __GENERATOR_VERSION__, which add-skill also filled with the plugin's generatedWith.
+ * `generatorVersion` fills __GENERATOR_VERSION__, which add-skill fills with the version it copies (site.ts is the site's code: never merged).
  */
 export function renderStarter(starter: string, out: string, state: PluginState, generatorVersion: string): void {
   const tokens: Tokens = { ...state.tokens, GENERATOR_VERSION: generatorVersion };
@@ -134,7 +134,8 @@ export function renderStarter(starter: string, out: string, state: PluginState, 
   copyPluginStarter(starter, out, dir, tokens, state.layout, state.version);
   wireSessions(out, state.sessionLines); // add-skill's lines are no edit of the file
   for (const skill of state.skills) {
-    const skillTokens: Tokens = { ...tokens, SKILL: skill.name, ORIGIN: skill.origin, AUTH: skill.auth };
+    // add-skill's --site is not recorded: a SKILL.md line naming another site is the plugin's own edit, kept by the merge.
+    const skillTokens: Tokens = { ...tokens, SKILL: skill.name, ORIGIN: skill.origin, SITE: skill.origin, AUTH: skill.auth };
     copySkillStarter(join(starter, "skill"), join(dir, "skills", skill.name), skillTokens, state.layout, state.version);
   }
 }

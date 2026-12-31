@@ -15,7 +15,7 @@ const IN_REPO = existsSync(join(REPO, ".github/workflows/site-cli-creator.yml"))
 const REPO_REASON = IN_REPO ? "" : " (skipped: not inside the hoaj/site-cli-creator checkout)";
 if (!IN_REPO && process.env.GITHUB_ACTIONS) throw new Error(`expected the hoaj/site-cli-creator checkout above ${PLUGIN}`);
 const GEN = join(PLUGIN, "skills/site-cli-creator");
-const TOKENS = new Set(["__PLUGIN__", "__SKILL__", "__REPO__", "__OWNER__", "__DESCRIPTION__", "__MAINTAINER__", "__GENERATOR_VERSION__", "__ORIGIN__", "__AUTH__", "__PREFIX__", "__PLUGIN_DIR__", "__MARKETPLACE__"]);
+const TOKENS = new Set(["__PLUGIN__", "__SKILL__", "__REPO__", "__OWNER__", "__DESCRIPTION__", "__MAINTAINER__", "__GENERATOR_VERSION__", "__ORIGIN__", "__SITE__", "__AUTH__", "__PREFIX__", "__PLUGIN_DIR__", "__MARKETPLACE__"]);
 
 const read = (p: string) => readFileSync(p, "utf8");
 
@@ -36,7 +36,7 @@ describe("manifests", () => {
   test("version 0.37.0, both skills exist", () => {
     manifests.forEach((m) => {
       expect(m.name).toBe("site-cli-creator");
-      expect(m.version).toBe("0.40.0");
+      expect(m.version).toBe("0.44.0");
       expect(m.skills).toEqual(["./skills/site-cli-creator", "./skills/site-cli-creator-feedback"]);
       for (const s of m.skills) expect(existsSync(join(PLUGIN, s, "SKILL.md"))).toBe(true);
     });
@@ -413,6 +413,12 @@ describe("SPEC behaviours in the skills", () => {
     expect(applyAuth(md, "none")).not.toContain("| 4 | session |");
     expect(applyAuth(md, "none")).toContain("`sign-in-wall`");
     expect(applyAuth(md, "login")).not.toContain("sign-in-wall");
+  });
+
+  test("starter skill SKILL.md never claims the user does a never entry's request on the site: a why says so where it fits (#261, cold read)", () => {
+    const md = read(join(GEN, "starter/skill/SKILL.md"));
+    expect(md).toContain("except what the lines at the end of this list name");
+    expect(md).not.toContain("does on the site");
   });
 
   test("upgrade's site.ts step says siteTemplateDiff holds both auths' blocks, so a skill takes only its own (#240)", () => {

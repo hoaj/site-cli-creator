@@ -1,6 +1,7 @@
 // The MCP surface's tools, built from the App: local mode (runtime/mcp.ts over stdio) and remote mode
 // (runtime/remote.ts over HTTP) serve the same list. Also the Setup page's check of an uploaded Session.
 import { z } from "zod";
+import { RATE_LIMIT } from "./bot-wall";
 import { Client, type ClientOptions, type Deps } from "./call";
 import { check, findOperation } from "./check";
 import { doctor, isCompiled } from "./doctor";
@@ -28,6 +29,7 @@ function sessionReason(e: unknown, skill: string): string {
   if (e instanceof Failure) {
     const refused = e.kind === "session" || (e.kind === "drift" && !!e.drifts?.length && e.drifts.every((d) => d.fingerprint.split(":")[3] === "auth"));
     if (refused) return `the site did not accept this Session (signed out or expired). Run \`${skill} login\` on your computer again and upload the new session.json`;
+    if (e.kind === "network" && e.details.blocked === RATE_LIMIT) return "the site is limiting how often it may be asked right now (HTTP 429); try again in a few minutes";
     if (e.kind === "network" && e.details.blocked) return "the site refused this server's requests as automated traffic (bot protection), so it cannot reach the site this way; trying again will not help";
     if (e.kind === "network") return "the site is not responding right now; try again later";
     if (e.kind === "drift") return `the site has changed (Drift), so the Session could not be checked; run \`${skill} check\` on your computer`;
@@ -227,7 +229,7 @@ function instructions(site: Site, remote: boolean): string {
     `A tool with a confirm argument writes: call it without confirm first, show the user the dry run it returns, and call it again with confirm: true only after the user's explicit yes.`,
     `A failed call returns {"error": {kind, message, next}}: do what next says. On kind drift, stop and do not work around it.`,
     ...(remote ? [`When a tool fails with kind session, the Owner must give this server a new Session on its Setup page; do what next says.`] : []),
-    ...(never.length ? [`These tools never do the following; the user does it on the site themselves: ${never.map((n) => n.why.trim().replace(/[.!?]+$/, "")).join("; ")}.`] : []),
+    ...(never.length ? [`These tools never do the following: ${never.map((n) => n.why.replace(/[.!?]+$/, "")).join("; ")}.`] : []),
   ].join(" ");
 }
 

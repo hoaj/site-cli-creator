@@ -1,6 +1,8 @@
 // What a finished Capture tells the agent to look at next (`hints` in its output).
 import { tokenMatches } from "../../starter/skill/cli/src/runtime/site";
+import { elementNames } from "./html-outline";
 import type { OperationShape, SocketEntry } from "./operation-shape";
+import { firstLine } from "./output";
 
 export type CaptureFacts = {
   /** The origin the Capture recorded (site.ts origin or --origin): site.ts `headers` reach its host only. */
@@ -16,6 +18,8 @@ export type CaptureFacts = {
   operations: OperationShape[];
   /** slugHint()'s sentence, when a path may still hold a title's slug. */
   slugs?: string;
+  /** false when site.ts says auth: "none" (#272): no hint names a sign-in host to add. */
+  signIn?: boolean;
   /** The login hosts named in site.ts or with --login-host. */
   loginHosts: string[];
   /** The hosts sign-in steps went to, sorted. */
@@ -133,6 +137,41 @@ export const allowReadFlags = (operations: string[]) => operations.map((op) => `
 export const BLOCKED_HINT =
   "--block aborted requests (blockedRequests) the page's own scripts may have needed. If the Task's data never appeared, answer it inside the page: in --script, page.route('<its URL>', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: '<a made-up answer of its shape>' })), then page.reload(). A page.route cannot guard the first load, but after the reload the page gets the script's answer and the request never reaches the site (reference/add-task.md, --script).";
 
+/** ANSI escape codes, as Playwright's call log carries them. */
+const ANSI = /\x1b\[[0-9;]*m/g;
+
+/** An element as a failed --script's error names it (#291): tag, id and classes only, never its text or other attributes; id and classes as an HTML outline shows them (elementNames). */
+function elementOutline(startTag: string): string {
+  const tag = startTag.match(/^<([a-zA-Z][\w-]*)/)?.[1]?.toLowerCase() ?? "element";
+  const attr = (name: string) => startTag.match(new RegExp(`\\s${name}="([^"]*)"`))?.[1];
+  const { id, classes } = elementNames(attr("id"), attr("class"));
+  return `<${tag}${id ? ` id="${id}"` : ""}${classes.length ? ` class="${classes.join(" ")}"` : ""}>`;
+}
+
+const WAIT_NOTE = "the calls the start page makes while it loads are sent before the --script starts (the tool waits up to 10 s for its load event), so a waitForResponse or waitForRequest at the script's start may wait for a call that has already answered: start by waiting for an element the Task needs, and wait for a response only after an action the script takes itself (reference/add-task.md, --script)";
+
+/** The Operations recorded without an answer (#269): not a sign-in step, not an event stream (which answers only when it closes), seen more often than aborted, no response (finished with none, failed without the Capture aborting it, or still under way when settle() gave up). */
+export function unanswered(operations: OperationShape[]): string[] {
+  return operations.filter((op) => !op.loginFlow && op.resourceType !== "eventsource" && op.seen > op.aborted && op.responses.length === 0).map((op) => op.operation);
+}
+
+export function unansweredHint(ops: string[]): string {
+  const one = ops.length === 1;
+  return `${ops.join(", ")} ${one ? "was" : "were"} recorded without ${one ? "its answer" : "their answers"} (still loading, or cancelled, when the Capture ended): ${one ? "its shape file has" : "their shape files have"} no responses, so draft-contract has nothing to draft a response from. Capture again and let the data show before the --script ends or navigates (wait for an element that shows it).`;
+}
+
+/** A failed --script's error, for every message that describes it (capture.ts): the first line, ANSI codes stripped, then a note in parentheses for what Playwright's call log shows (#291). */
+export function scriptFailure(message: string): string {
+  const text = message.replace(ANSI, "");
+  const notes: string[] = [];
+  const line = text.split("\n").find((l) => l.includes(" intercepts pointer events"));
+  // `<child> from <root> subtree` names the subtree's root: the banner, not the part of it the click hit.
+  const tag = line?.match(/(?:<\/[\w-]+>|\/>) from (<[a-zA-Z][^>]*>).* subtree intercepts/)?.[1] ?? line?.match(/<[a-zA-Z][^>]*>/)?.[0];
+  if (tag) notes.push(`${elementOutline(tag)} intercepts pointer events: something covers the target, such as a cookie banner; accept or close it in the script first (reference/add-task.md, --script)`);
+  if (/exceeded while waiting for event "(?:request|response)/.test(text)) notes.push(WAIT_NOTE);
+  return firstLine(text) + notes.map((n) => ` (${n})`).join("");
+}
+
 export function captureHints(c: CaptureFacts): string[] {
   const hints: string[] = [];
   if (c.refused) hints.push(c.refused);
@@ -158,6 +197,8 @@ export function captureHints(c: CaptureFacts): string[] {
         ". Check the aborted writes below and capture again (with --write-op <operation> to name the Task's write).",
     );
   }
+  const lost = unanswered(c.operations);
+  if (lost.length > 0) hints.push(unansweredHint(lost));
   const persisted = persistedAborted(c.operations);
   if (persisted.length > 0) hints.push(persistedHint(persisted, c.write ? "" : " (next is that command)"));
   const client = c.origin ? clientHeaders(c.operations, c.origin, c.siteHeaders) : [];
@@ -210,7 +251,7 @@ export function captureHints(c: CaptureFacts): string[] {
     );
   }
   const declared = new Set(c.loginHosts);
-  const undeclared = c.signInHosts.filter((h) => !declared.has(h));
+  const undeclared = c.signIn === false ? [] : c.signInHosts.filter((h) => !declared.has(h));
   if (undeclared.length > 0) {
     hints.push(
       `Sign-in went through ${undeclared.join(", ")} (loginHosts): add ${undeclared.length === 1 ? "it" : "them"} to site.ts login.hosts (host names, no port), or pass ${undeclared.map((h) => `--login-host ${h}`).join(" ")} until then. Leave out a host that only served a token to the site's own pages.`,
@@ -223,7 +264,8 @@ export function captureHints(c: CaptureFacts): string[] {
     );
   }
   if (c.blockedElsewhere.length > 0) {
-    hints.push("Writes to hosts outside the recorded scope were aborted (blockedElsewhere). A sign-in host among them: add --login-host <host>. An API the Task needs on another domain is a CLI skill of its own (add-skill --origin, reference/contracts.md, API on another host).");
+    const signIn = c.signIn === false ? "" : " A sign-in host among them: add --login-host <host>.";
+    hints.push(`Writes to hosts outside the recorded scope were aborted (blockedElsewhere).${signIn} An API the Task needs on another domain is a CLI skill of its own (add-skill --origin, reference/contracts.md, API on another host).`);
   }
   if (c.blockedRequests.length > 0) hints.push(BLOCKED_HINT);
   if (c.blockedRedirects.length > 0) {

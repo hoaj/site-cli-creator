@@ -4,14 +4,16 @@
 // SKILL.md command table from the CLI's own `help` (SPEC §3 step 5) and its
 // site.never list under "When NOT to use". Only commands/ files that
 // default-export a command are registered. A Contract whose request site.never
-// forbids is refused before anything is written (SPEC §6).
+// forbids is refused before anything is written (SPEC §6). Each of the three files
+// is written only when its content changes (`changed` in the JSON), nothing at the
+// plugin level; warnings and hints are in the JSON only.
 
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseFlags } from "./lib/args";
-import { fail, progress, runTool } from "./lib/output";
+import { fail, runTool } from "./lib/output";
 import {
   cliPaths,
   commandFileName,
@@ -98,6 +100,10 @@ await runTool(async () => {
     process.argv.slice(2),
     { "skill-dir": { type: "string", required: true, help: "the CLI skill's folder (<plugin>/skills/<skill>)" } },
     USAGE,
+    0,
+    [
+      "Writes only three files of the skill, each only when its content changes: cli/src/registry.ts, cli/src/site.ts (needsChrome) and SKILL.md (the command table and the never list); nothing at the plugin level (generated.json, manifests, other skills). changed in the JSON lists the files it wrote; warnings and hints are in the JSON only.",
+    ],
   );
   const skillDir = resolve(values["skill-dir"]);
   const paths = cliPaths(skillDir);
@@ -136,8 +142,13 @@ await runTool(async () => {
       `site.ts's never list forbids these Operations: ${forbidden.join("; ")}. Delete each such Operation and the commands that use it (the CLI never sends these requests), then run regen again. Nothing was written.`,
     );
   }
-  writeFileSync(paths.registry, registrySource(operationFiles, commandFiles));
-  progress(`registry.ts: ${operationFiles.length} operations, ${commandFiles.length} commands`);
+  const changed: string[] = [];
+  const put = (file: string, label: string, content: string) => {
+    if (existsSync(file) && readFileSync(file, "utf8") === content) return;
+    writeFileSync(file, content);
+    changed.push(label);
+  };
+  put(paths.registry, "cli/src/registry.ts", registrySource(operationFiles, commandFiles));
   const never = neverList(site as unknown as Site);
   const skillMd = readFileSync(paths.skillMd, "utf8");
   const withNever = replaceNeverBlock(skillMd, never);
@@ -146,25 +157,23 @@ await runTool(async () => {
       "SKILL.md has no <!-- never:start --> and <!-- never:end --> markers, so site.never is not listed under ## When NOT to use: add the two lines at the end of that section and run regen again.",
     );
   }
-  for (const w of warnings) progress(`warning: ${w}`);
   const needsChrome = site.auth === "login" || site.transport === "browser" || site.bootstrapNeedsChrome === true || webmcp || operations.some((o) => o.effect === "write");
-  writeFileSync(paths.site, setNeedsChrome(readFileSync(paths.site, "utf8"), needsChrome));
+  put(paths.site, "cli/src/site.ts", setNeedsChrome(readFileSync(paths.site, "utf8"), needsChrome));
 
   const commands = helpCommands(runHelp(paths.cli, paths.main));
   const skill = typeof site.skill === "string" ? site.skill : basename(skillDir);
   const outputHint = missingOutputHint(commands, existsSync(paths.outputRuntime));
-  if (outputHint) progress(`hint: ${outputHint}`);
   const table = commandsTable(skill, commands);
-  writeFileSync(paths.skillMd, replaceCommandsBlock(withNever ?? skillMd, table));
+  put(paths.skillMd, "SKILL.md", replaceCommandsBlock(withNever ?? skillMd, table));
 
+  const neverCount = Array.isArray(site.never) ? site.never.length : 0;
   return {
     skillDir,
-    registry: paths.registry,
-    operations,
-    commands: commands.map((c) => ({ name: c.name, write: c.write })),
+    changed,
+    operations: operations.length,
+    commands: commands.length,
     needsChrome,
-    ...(never.length ? { never: never.map((n) => n.request) } : {}),
-    skillMd: paths.skillMd,
+    ...(neverCount ? { never: neverCount } : {}),
     ...(warnings.length ? { warnings } : {}),
     ...(outputHint ? { hints: [outputHint] } : {}),
   };

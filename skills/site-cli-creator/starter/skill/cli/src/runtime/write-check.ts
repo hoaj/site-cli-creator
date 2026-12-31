@@ -179,11 +179,12 @@ export function isReadOnlyRequest(site: Site, url: string): boolean {
 function restPattern(path: string): { re: RegExp; keys: string[] } {
   const keys: string[] = [];
   const src = path
-    .split(/((?<=\/):[A-Za-z_]\w*)/)
+    .split(/((?<=\/):[A-Za-z_]\w*\+?)/)
     .map((part) => {
-      if (/^:[A-Za-z_]\w*$/.test(part)) {
-        keys.push(part.slice(1));
-        return "([^/]+)";
+      const m = /^:([A-Za-z_]\w*)(\+?)$/.exec(part);
+      if (m) {
+        keys.push(m[1]!);
+        return m[2] ? "(.+)" : "([^/]+)"; // :name+ spans one or more segments (#265)
       }
       return escapeRegExp(part);
     })

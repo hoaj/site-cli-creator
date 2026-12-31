@@ -1,8 +1,8 @@
 // HTML Operations (SPEC §6): a page, an HTML fragment, or HTML inside a JSON answer, whose values the
 // Contract picks with CSS selectors (`html.fields`). The picked object is then parsed by `response`
 // like any JSON body, so a changed layout shows up as Drift: a list's container that is gone
-// (`no_match`), inline JSON, or a variable's JSON literal, that no longer parses (`invalid_json`), or,
-// through Zod, a field that is now missing or empty.
+// (`no_match`), inline JSON, or a variable's JSON literal or JSON.parse payload, that no longer parses
+// (`invalid_json`), or, through Zod, a field that is now missing or empty.
 import { selectAll, selectOne } from "css-select";
 import type { AnyNode, Document, Element } from "domhandler";
 import * as DomUtils from "domutils";
@@ -17,12 +17,17 @@ import { ContractError } from "./envelope";
  * - `{ css, all: true }`: every match's text (or `attr`), as a list;
  * - `{ css, json: true }`: the first match's text parsed as JSON, for inline state
  *   (`<script type="application/ld+json">`, `<script id="__NEXT_DATA__">`); null when nothing matches;
+ * - `{ css, json: true, find?, where? }`: the value under `find` (or, with `where` alone, the object) of the first
+ *   object, a whole script's JSON or one inside it, depth-first through each matching script in page order, whose keys
+ *   hold `where`'s values; `all: true` lists every hit; a script that does not parse is skipped; no hit is `no_match`;
  * - `{ css, lines: true }`: the first match's text split at `<br>` and block boundaries (a newline in the
  *   text, even in `<pre>`, is a space), each line collapsed and trimmed, empty lines left out, as a list;
  *   null when nothing matches (as for text), `[]` when the element is there with no lines;
- * - `{ css, jsVar }`: the JSON literal (`[…]` or `{…}`) that the first matching script assigns to that variable
- *   (`var|let|const <name> =`, `window.<name> =`), parsed, for data a CMS plugin writes into a script among other
- *   code (`let events = [{…}]`); null when no matching script assigns it one (`jsAssignments`);
+ * - `{ css, jsVar }`: the value the first matching script assigns to that variable (`var|let|const <name> =`,
+ *   `window.<name> =`), parsed: a JSON literal (`[…]`/`{…}`), a `JSON.parse('…')` payload, or a single JSON value
+ *   (number, string, true, false, null), for data a CMS plugin writes into a script among other code
+ *   (`let events = [{…}]`); a literal or payload in any matching script wins over a single value; null when none
+ *   (`jsAssignments`);
  * - `{ each, in?, empty?, fields }`: a list, one object per element matching `each`, its `fields` picked inside
  *   that element. `in` names the list's container, which must be on the page even when the list is
  *   empty: without it a changed layout would read as an empty list instead of Drift. `empty` names what the
@@ -35,12 +40,15 @@ import { ContractError } from "./envelope";
  */
 export type HtmlField =
   | string
-  | { css: string; attr?: string; all?: boolean; json?: boolean; lines?: never; jsVar?: never }
-  | { css: string; lines: true; attr?: never; all?: never; json?: never; jsVar?: never }
-  | { css: string; jsVar: string; attr?: never; all?: never; json?: never; lines?: never }
+  | { css: string; attr?: string; all?: boolean; json?: boolean; lines?: never; jsVar?: never; find?: never; where?: never }
+  | { css: string; json: true; find?: string; where?: Record<string, JsonScalar>; all?: boolean; attr?: never; lines?: never; jsVar?: never }
+  | { css: string; lines: true; attr?: never; all?: never; json?: never; jsVar?: never; find?: never; where?: never }
+  | { css: string; jsVar: string; attr?: never; all?: never; json?: never; lines?: never; find?: never; where?: never }
   | { each: string; in?: string; empty?: string; fields: HtmlFields };
 
 export type HtmlFields = Record<string, HtmlField>;
+
+type JsonScalar = string | number | boolean | null;
 
 export type HtmlContract = {
   /**
@@ -48,10 +56,31 @@ export type HtmlContract = {
    * string from the parsed body. Throwing, or returning anything but a string, is Drift at `from`.
    */
   from?(body: unknown): unknown;
+  /**
+   * With `from`: the JSON values beside the HTML (a total, a page count), as an object whose keys join html.fields'
+   * in the picked object `response` parses (#266). Throwing, or returning anything but an object, is Drift at `extra`;
+   * a key html.fields also has, or `extra` without `from`, is a ContractError.
+   */
+  extra?(body: unknown): Record<string, unknown>;
   fields: HtmlFields;
 };
 
 export type Extracted = { ok: true; value: Record<string, unknown> } | { ok: false; path: string; code: "no_match" | "invalid_json" };
+
+/** What `html.extra` adds to the picked object; undefined when the answer no longer carries it (it threw, or returned no object). */
+export function extraValues(html: HtmlContract, body: unknown): Record<string, unknown> | undefined {
+  if (!html.from) throw new ContractError("html.extra reads the JSON answer the HTML sits in: it needs html.from");
+  let v: unknown;
+  try {
+    v = html.extra!(body);
+  } catch {
+    return undefined;
+  }
+  if (typeof v !== "object" || v === null || Array.isArray(v)) return undefined;
+  const clash = Object.keys(v).find((k) => Object.hasOwn(html.fields, k));
+  if (clash !== undefined) throw new ContractError(`html.extra returns ${JSON.stringify(clash)}, which html.fields picks too: give one of them another name`);
+  return v as Record<string, unknown>;
+}
 
 /** The lists in `fields` with no container (`in`), as paths (`events`, `events[].tags`): regen.ts warns about each. */
 export function listsWithoutContainer(fields: HtmlFields, prefix = ""): string[] {
@@ -106,13 +135,23 @@ class Mismatch {
   ) {}
 }
 
+/** One HTML text, parsed at most once however many readers it has: the sign-in selector checks and html.fields (#295). */
+export class HtmlPage {
+  #doc: Doc | undefined;
+  constructor(readonly text: string) {}
+  get doc(): Doc {
+    return (this.#doc ??= parseHtml(this.text));
+  }
+}
+
 /** Picks `fields` out of `html`. Never throws for the page's content; a selector the parser refuses is a ContractError. */
-export function extractHtml(html: string, fields: HtmlFields): Extracted {
-  const fast = fastScriptJson(html, fields);
+export function extractHtml(html: string | HtmlPage, fields: HtmlFields): Extracted {
+  const page = typeof html === "string" ? new HtmlPage(html) : html;
+  // Before the tree is asked for: an Operation that reads only scripts by id may never need it.
+  const fast = fastScriptJson(page.text, fields);
   if (fast) return { ok: true, value: fast };
-  const doc = parseHtml(html);
   try {
-    return { ok: true, value: pick(doc, fields, "") };
+    return { ok: true, value: pick(page.doc, fields, "") };
   } catch (e) {
     if (e instanceof Mismatch) return { ok: false, path: e.path, code: e.code };
     throw e;
@@ -122,23 +161,33 @@ export function extractHtml(html: string, fields: HtmlFields): Extracted {
 const SCRIPT_ID = /^script#([A-Za-z_][\w-]*)$/;
 
 /**
- * `fields` read without parse5, when each is exactly `{ css: "script#<id>", json: true }` (`__NEXT_DATA__`): the
- * script's text sliced off the raw page and parsed, in a fraction of a millisecond where parse5 takes tens on a large
- * page (#238). Undefined, so parse5 reads the page, whenever that is not the answer parse5 would give for certain:
- * no such script, invalid JSON, or a page `scriptText` is not sure of.
+ * `fields` read without parse5, when each is exactly `{ css: "script#<id>", json: true }` (`__NEXT_DATA__`) or
+ * `{ css: "script#<id>", jsVar }`: the script's text sliced off the raw page and read, in a fraction of a millisecond
+ * (the JSON) where parse5 takes tens on a large page (#238, #295). Undefined, so parse5 reads the page, whenever that
+ * is not the answer parse5 would give for certain: no such script, invalid JSON, a variable's literal or payload that
+ * is no JSON, a jsVar that is no variable name, or a page `scriptText` is not sure of.
  */
 export function fastScriptJson(html: string, fields: HtmlFields): Record<string, unknown> | undefined {
   const entries = Object.entries(fields);
   if (entries.length === 0) return undefined;
   const out: Record<string, unknown> = {};
   for (const [name, field] of entries) {
-    if (typeof field !== "object" || Object.keys(field).length !== 2 || !("css" in field) || field.json !== true) return undefined;
+    if (typeof field !== "object" || Object.keys(field).length !== 2 || !("css" in field)) return undefined;
+    const jsVar = "jsVar" in field ? field.jsVar : undefined;
+    if (jsVar === undefined ? !("json" in field) || field.json !== true : !JS_NAME.test(jsVar)) return undefined;
     const id = SCRIPT_ID.exec(field.css)?.[1];
-    const text = id === undefined ? undefined : scriptText(html, id);
-    if (text === undefined) return undefined;
+    const raw = id === undefined ? undefined : scriptText(html, id);
+    if (raw === undefined) return undefined;
+    // parse5, as a browser, reads a CR (alone or before a LF) as a LF: so does this, or the two would differ (review).
+    const text = raw.replace(/\r\n?/g, "\n");
+    if (jsVar !== undefined) {
+      const hit = assignmentOf(text, jsVar);
+      if (hit && !hit.json) return undefined;
+      out[name] = hit ? hit.value : null;
+      continue;
+    }
     try {
-      // parse5, as a browser, reads a CR (alone or before a LF) as a LF: so does this, or the two would differ (review).
-      out[name] = parseInlineJson(text.replace(/\r\n?/g, "\n"));
+      out[name] = parseInlineJson(text);
     } catch {
       return undefined;
     }
@@ -278,6 +327,7 @@ function pick(scope: Doc | Element, fields: HtmlFields, prefix: string): Record<
     const path = prefix ? `${prefix}.${name}` : name;
     if (typeof field === "string") out[name] = textOf(first(scope, field));
     else if ("each" in field) out[name] = list(scope, field, path);
+    else if (field.find !== undefined || field.where !== undefined) out[name] = found(scope, field, path);
     else if (field.lines) out[name] = linesOf(first(scope, field.css));
     else if (field.jsVar !== undefined) out[name] = assigned(scope, field.css, field.jsVar, path);
     else out[name] = value(scope, field, path);
@@ -311,6 +361,49 @@ function value(scope: Doc | Element, field: { css: string; attr?: string; all?: 
   };
   if (field.all) return all(scope, field.css).map(read);
   return read(first(scope, field.css));
+}
+
+/** A `find`/`where` field's hits across the inline JSON of every script `css` matches: the first, or all of them. */
+function found(scope: Doc | Element, field: { css: string; attr?: unknown; all?: boolean; json?: unknown; find?: unknown; where?: unknown }, path: string): unknown {
+  const bug = (why: string) => new ContractError(`html.fields: ${why}`);
+  const { find, where } = field;
+  if (field.json !== true) throw bug("find and where read inline JSON: they need json: true");
+  if (field.attr !== undefined) throw bug("find and where cannot be combined with attr");
+  if (find !== undefined && (typeof find !== "string" || find === "")) throw bug("find must be a non-empty key");
+  const scalar = (v: unknown) => v === null || ["string", "number", "boolean"].includes(typeof v);
+  if (where !== undefined && (typeof where !== "object" || where === null || Array.isArray(where) || Object.keys(where).length === 0 || !Object.values(where).every(scalar)))
+    throw bug("where must name at least one key, each with a string, number, boolean or null");
+  const hits: unknown[] = [];
+  for (const el of all(scope, field.css)) {
+    let root: unknown;
+    try {
+      root = parseInlineJson(DomUtils.textContent(el));
+    } catch {
+      continue;
+    }
+    for (const hit of jsonHits(root, find as string | undefined, where as Record<string, JsonScalar> | undefined)) {
+      if (!field.all) return hit;
+      hits.push(hit);
+    }
+  }
+  if (hits.length === 0) throw new Mismatch(path, "no_match");
+  return hits;
+}
+
+/** In document order, each object of `root` (itself included) that holds `where`'s values: the object, or its `find` value. */
+function* jsonHits(root: unknown, find: string | undefined, where: Record<string, JsonScalar> | undefined): Generator<unknown> {
+  const stack: unknown[] = [root];
+  const wanted = Object.entries(where ?? {});
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (typeof node !== "object" || node === null) continue;
+    if (!Array.isArray(node)) {
+      const o = node as Record<string, unknown>;
+      if (wanted.every(([k, want]) => Object.hasOwn(o, k) && o[k] === want) && (find === undefined || Object.hasOwn(o, find))) yield find === undefined ? o : o[find];
+    }
+    const children = Object.values(node);
+    for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]);
+  }
 }
 
 /**
@@ -351,28 +444,52 @@ function escapeControlsInStrings(text: string): string {
 
 const JS_NAME = /^[A-Za-z_$][\w$]*$/;
 
-/** The JSON literal the first script matching `css` assigns to `name` (`jsAssignments`), or null when none does. */
+/**
+ * The value the first script matching `css` assigns to `name` (`jsAssignments`), or null when none does: a literal or
+ * payload in any of them wins over a single value (a `var state = null;` placeholder before the data).
+ */
 function assigned(scope: Doc | Element, css: string, name: string, path: string): unknown {
   if (!JS_NAME.test(name)) throw new ContractError(`html.fields: jsVar ${JSON.stringify(name)} is not a JavaScript variable name`);
+  let single: { value: unknown } | undefined;
   for (const el of all(scope, css)) {
     const text = DomUtils.textContent(el);
     if (!text.includes(name)) continue; // no assignment to name: most of a page's scripts
-    const hit = jsAssignments(text).find((a) => a.name === name);
+    const hit = assignmentOf(text, name);
     if (!hit) continue;
     if (!hit.json) throw new Mismatch(path, "invalid_json");
-    return hit.value;
+    if (!hit.scalar) return hit.value;
+    single ??= { value: hit.value };
   }
-  return null;
+  return single ? single.value : null;
 }
 
-export type JsAssignment = { name: string; json: true; value: unknown } | { name: string; json: false };
+/** What one script assigns to `name`: its first literal or payload, else its first single value. */
+function assignmentOf(script: string, name: string): JsAssignment | undefined {
+  const hits = jsAssignments(script).filter((a) => a.name === name);
+  return hits.find((a) => !(a.json && a.scalar)) ?? hits[0];
+}
+
+export type JsAssignment = { name: string; json: true; value: unknown; scalar?: true } | { name: string; json: false };
+
+/** White space or a whole comment. */
+const BLANK = String.raw`(?:\s|//[^\n\r]*(?![^\n\r])|/\*(?:[^*]|\*(?!/))*\*/)`;
+/** What goes on with an expression when the next line starts with it: JavaScript puts no `;` before it. */
+const GOES_ON = String.raw`(?:[-+*%.?:\[(,=<>&|^\x60]|/(?![/*])|!=|(?:in|instanceof)(?![\w$]))`;
+/** What may follow a single value or a `JSON.parse(…)` call: the statement ends here, so it is the whole value. */
+const END = String.raw`(?=[ \t]*(?:[;,}]|[\n\r](?!${BLANK}*${GOES_ON})|$))`;
+const JSON_PARSE = /JSON\s*\.\s*parse\s*\(\s*/y;
+const PAYLOAD_END = new RegExp(String.raw`\s*\)` + END, "y");
+const SCALAR = new RegExp(String.raw`(?:-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null|"(?:[^"\\\n\r]|\\.)*")` + END, "y");
 
 /**
- * Each `[…]` or `{…}` literal a script assigns with `var|let|const <name> =` or `window.<name> =`, in order, and
- * whether it is JSON (then its value). Comments and strings are skipped, between assignments and inside a literal,
- * so a commented-out or quoted assignment is never read. Not a JavaScript parser: an assignment of anything else
- * (`= load()`), a bare or member one (`x =`, `obj.x =`) and a regex literal are not recognised. After a literal that
- * is not JSON the scan goes on right after its `=`, so a literal cut wrong hides no later assignment.
+ * What a script assigns with `var|let|const <name> =` or `window.<name> =`, in order, and whether it is JSON (then its
+ * value). Three forms are read: a `[…]` or `{…}` literal; a `JSON.parse(…)` of one `'` or `"` string, unescaped as
+ * JavaScript and parsed by strict `JSON.parse`, as the page parses it; and a single JSON value (number, string, true,
+ * false, null: `scalar`), recorded only when it is JSON. A payload or single value must end the statement (END).
+ * Comments and strings are skipped, between assignments and inside a literal, so a commented-out or quoted assignment
+ * is never read. Not a JavaScript parser: an assignment of anything else (`= load()`), a bare or member one (`x =`,
+ * `obj.x =`) and a regex literal are not recognised. After a literal that is not JSON the scan goes on right after its
+ * `=`, so a literal cut wrong hides no later assignment.
  */
 export function jsAssignments(script: string): JsAssignment[] {
   const out: JsAssignment[] = [];
@@ -393,6 +510,31 @@ export function jsAssignments(script: string): JsAssignment[] {
     const at = assignment.lastIndex;
     const name = (m[1] ?? m[2])!;
     if (script[at] !== "[" && script[at] !== "{") {
+      JSON_PARSE.lastIndex = at;
+      if (JSON_PARSE.test(script)) {
+        const q = JSON_PARSE.lastIndex;
+        const payload = parsePayload(script, q);
+        if (payload) {
+          const { text } = payload;
+          try {
+            if (text === undefined) throw new Error("not a JavaScript string");
+            out.push({ name, json: true, value: JSON.parse(text) });
+          } catch {
+            out.push({ name, json: false });
+          }
+        }
+        i = q; // the main loop's `skipped` steps over the string
+        continue;
+      }
+      SCALAR.lastIndex = at;
+      const single = SCALAR.exec(script);
+      if (single) {
+        try {
+          out.push({ name, json: true, value: JSON.parse(single[0]), scalar: true });
+        } catch {
+          // a string that is JavaScript but no JSON ("\x41"): not recorded
+        }
+      }
       i = at;
       continue;
     }
@@ -404,6 +546,53 @@ export function jsAssignments(script: string): JsAssignment[] {
       out.push({ name, json: false });
       i = at + 1;
     }
+  }
+  return out;
+}
+
+/**
+ * The argument of a `JSON.parse(` whose string opens at `q`, when it is one quoted string and the call ends the
+ * statement; undefined for anything else. `text` is undefined when the string does not unescape.
+ */
+function parsePayload(script: string, q: number): { text: string | undefined } | undefined {
+  const quote = script[q];
+  if (quote !== "'" && quote !== '"') return undefined;
+  let close = q + 1;
+  while (close < script.length && script[close] !== quote) close += script[close] === "\\" ? 2 : 1;
+  if (close >= script.length) return undefined;
+  PAYLOAD_END.lastIndex = close + 1;
+  return PAYLOAD_END.test(script) ? { text: unescapeJs(script.slice(q + 1, close)) } : undefined;
+}
+
+const ESCAPES: Record<string, string> = { n: "\n", r: "\r", t: "\t", b: "\b", f: "\f", v: "\v" };
+
+/** A quoted string's body as JavaScript reads it; undefined when JavaScript would refuse it (in strict mode). */
+function unescapeJs(body: string): string | undefined {
+  let out = "";
+  for (let i = 0; i < body.length; i++) {
+    const c = body[i]!;
+    if (c === "\n" || c === "\r") return undefined;
+    if (c !== "\\") {
+      out += c;
+      continue;
+    }
+    const e = body[++i];
+    if (e === undefined) return undefined;
+    if (Object.hasOwn(ESCAPES, e)) out += ESCAPES[e];
+    else if (e === "0") {
+      if (/\d/.test(body[i + 1] ?? "")) return undefined;
+      out += "\0";
+    } else if (e >= "1" && e <= "9") return undefined;
+    else if (e === "x" || e === "u") {
+      const hex = (e === "x" ? /^[0-9A-Fa-f]{2}/ : /^(?:[0-9A-Fa-f]{4}|\{[0-9A-Fa-f]{1,6}\})/).exec(body.slice(i + 1, i + 9))?.[0];
+      if (!hex) return undefined;
+      const code = parseInt(hex.replace(/[{}]/g, ""), 16);
+      if (code > 0x10ffff) return undefined;
+      out += String.fromCodePoint(code);
+      i += hex.length;
+    } else if (e === "\r") {
+      if (body[i + 1] === "\n") i++; // a line continuation adds nothing
+    } else if (e !== "\n" && e !== "\u2028" && e !== "\u2029") out += e;
   }
   return out;
 }
@@ -470,8 +659,38 @@ export function selectorProblem(css: string): string | undefined {
 }
 
 /** Whether any element of `html` matches `css` (login.signedOutSelector, SPEC §7). A selector the parser refuses is a ContractError. */
-export function htmlMatches(html: string, css: string): boolean {
-  return compiled(css, () => selectOne<Node, Element>(css, parseHtml(html).children)) !== null;
+export function htmlMatches(html: string | HtmlPage, css: string): boolean {
+  compiled(css, () => selectOne(css, [])); // a refused selector is a ContractError before any shortcut
+  const page = typeof html === "string" ? new HtmlPage(html) : html;
+  if (cannotMatch(page.text, css)) return false;
+  return compiled(css, () => selectOne<Node, Element>(css, page.doc.children)) !== null;
+}
+
+/** Tags, ids, classes, `*` and combinators only. */
+const PLAIN_SELECTOR = /^[A-Za-z0-9_\-#.\s>+~*,]+$/;
+
+/**
+ * Whether no element of the page `text` is parsed from can match `css`, told without parsing it: a plain selector
+ * whose every comma-separated alternative names an id or a class the text nowhere spells. Sound because an id or class
+ * value is one contiguous run in the raw text, written plainly or with character references, and css-select is
+ * case-sensitive (the `i` flag only over-approximates).
+ */
+function cannotMatch(text: string, css: string): boolean {
+  if (!PLAIN_SELECTOR.test(css)) return false;
+  return css.split(",").every((alt) => [...alt.matchAll(/[#.](-?[A-Za-z_][\w-]*)/g)].some((m) => !spelled(m[1]!).test(text)));
+}
+
+/** `name` as HTML text may write it: each character itself or any character reference; `&fjlig;` is the one that spells two. */
+function spelled(name: string): RegExp {
+  const unit = (c: string) => `(?:${c}|&#?[a-z0-9]+;?)`;
+  let source = "";
+  for (let i = 0; i < name.length; i++) {
+    if (/^fj/i.test(name.slice(i, i + 2))) {
+      source += `(?:${unit(name[i]!)}${unit(name[i + 1]!)}|&fjlig;?)`;
+      i++;
+    } else source += unit(name[i]!);
+  }
+  return new RegExp(source, "i");
 }
 
 function isScope(css: string): boolean {

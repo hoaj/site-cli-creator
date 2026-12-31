@@ -554,7 +554,16 @@ export function requestLabel(method: string, url: string): string {
   return `${method} ${u ? `${u.host}${u.pathname}` : "?"}`;
 }
 
-/** site.never for `help` and the MCP instructions: each rule's label and reason. */
-export function neverList(site: Site): { request: string; why: string }[] {
-  return rules(site).map((r) => ({ request: neverRuleLabel(r), why: r.why }));
+/** site.never for regen's SKILL.md list, `help` and the MCP instructions: one entry per why (trimmed, whitespace collapsed, a final . ! or ? ignored), its rules' labels in order (#261). */
+export function neverList(site: Site): { why: string; requests: string[] }[] {
+  const groups = new Map<string, { why: string; requests: string[] }>();
+  for (const r of rules(site)) {
+    const why = r.why.trim().replace(/\s+/g, " ");
+    const key = why.replace(/[.!?]+$/, "");
+    let group = groups.get(key);
+    if (!group) groups.set(key, (group = { why, requests: [] }));
+    const label = neverRuleLabel(r);
+    if (!group.requests.includes(label)) group.requests.push(label);
+  }
+  return [...groups.values()];
 }

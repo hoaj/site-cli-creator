@@ -1,6 +1,6 @@
 import { stripNoise } from "../../starter/skill/cli/src/runtime/graphql";
 import { mergeBodies, type BodyShape } from "./body-shape";
-import { draftHtml, fromSource } from "./draft-html";
+import { besideHtml, draftHtml, fromSource } from "./draft-html";
 import { sizeOf } from "./html-outline";
 import type { Effect, OperationShape } from "./operation-shape";
 import { mergeShapes, type Shape } from "./shape";
@@ -280,7 +280,7 @@ function responseLines(op: OperationShape): string[] {
     lines.push(`  // The JSON answer carries HTML at ${embedded.map((e) => e.path).join(", ")}: drafted as an HTML Operation`);
     lines.push(`  // whose html.from returns the HTML at ${first!.path}. If the JSON's own fields hold the data, draw`);
     lines.push("  // response from the shape file's JSON body instead and drop html.");
-    lines.push(...draftHtml(first!.outline, fromSource(first!.path)));
+    lines.push(...draftHtml(first!.outline, fromSource(first!.path), body?.kind === "json" ? besideHtml(body.shape, first!.path, embedded.map((e) => e.path)) : undefined));
   } else if (body && (body.kind === "json" || body.kind === "form")) {
     if (embedded.length) {
       lines.push(`  // HTML strings at ${embedded.map((e) => e.path).join(", ")} (htmlInJson in the shape file): the JSON's own fields are drafted.`);

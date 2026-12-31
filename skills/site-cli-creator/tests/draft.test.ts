@@ -102,7 +102,7 @@ async function importDraft(file: string, source: string) {
     effect: string;
     graphql?: string;
     rest?: { method: string; path: string; query?: (v: any) => unknown; body?: (v: any) => unknown };
-    html?: { from?: (body: unknown) => unknown; fields: Parameters<typeof extractHtml>[1] };
+    html?: { from?: (body: unknown) => unknown; extra?: (body: unknown) => Record<string, unknown>; fields: Parameters<typeof extractHtml>[1] };
     variables: import("zod").ZodType;
     response: import("zod").ZodType;
   };
@@ -536,6 +536,27 @@ describe("draftOperation", () => {
     expect(source).toContain("from: (body: any) => body?.content");
   });
 
+  test("HTML inside JSON drafts html.extra from the single values beside the HTML (#266)", async () => {
+    const rows = Array.from({ length: 8 }, (_, i) => `<li class="r"><h3>T${i}</h3></li>`).join("");
+    const data = `<ul class="results">${rows}</ul>`;
+    const body = { data, total: 8, total_pages: 1, filters: { a: 1 }, messages: '<div class="msg">ok</div>' };
+    const { source } = draftOperation(htmlCapture(`${ORIGIN}/extra`, JSON.stringify(body), "application/json", "xhr"));
+    expect(source).toContain("extra: (body: any) => ({ total: body?.total, total_pages: body?.total_pages }),");
+    expect(source).toContain("total: z.number()");
+    expect(source).not.toContain("body?.filters");
+    expect(source).not.toContain("body?.messages");
+    const op = await importDraft("getExtra.ts", source);
+    const picked = extractHtml(op.html!.from!(body) as string, op.html!.fields) as { ok: true; value: Record<string, unknown> };
+    expect(picked.ok).toBe(true);
+    expect(op.response.safeParse({ ...picked.value, ...op.html!.extra!(body) }).success, source).toBe(true);
+
+    const nested = { view: { rendered: data, count: 3 } };
+    expect(draftOperation(htmlCapture(`${ORIGIN}/nestedExtra`, JSON.stringify(nested), "application/json", "xhr")).source).toContain("extra: (body: any) => ({ count: body?.view?.count }),");
+
+    const commands = [{ command: "insert", data, count: 3 }];
+    expect(draftOperation(htmlCapture(`${ORIGIN}/commands`, JSON.stringify(commands), "application/json", "xhr")).source).not.toContain("extra:");
+  });
+
   test("html.from for a JSON answer that is one HTML string, and for keys that are no identifiers (review)", () => {
     expect(fromSource("")).toBe("(body: any) => body");
     expect(fromSource("content-html")).toBe('(body: any) => body?.["content-html"]');
@@ -593,6 +614,26 @@ describe("draftOperation", () => {
     const op = await importDraft("getConfig.ts", source);
     const picked = extractHtml(page, op.html!.fields) as { ok: true; value: Record<string, unknown> };
     expect(op.response.safeParse(picked.value).success).toBe(true);
+  });
+
+  test("a JSON.parse payload that holds a list drafts as a jsVar field; single values are named in their own comment, never drafted (#256)", async () => {
+    const page = scriptsPage(LIST, `window.__data = JSON.parse(${JSON.stringify(JSON.stringify(EVENTS_JSON))}); window.objectsInList = 83; var label = "x";`);
+    const { source } = draftOperation(htmlCapture(`${ORIGIN}/payload`, page, "text/html"));
+    expect(source).toContain('__data: { css: "script", jsVar: "__data" },');
+    expect(source).not.toContain('jsVar: "objectsInList"');
+    expect(source).toMatch(/\/\/ Script variables holding one value.*objectsInList, label/);
+    const op = await importDraft("getPayload.ts", source);
+    const picked = extractHtml(page, op.html!.fields) as { ok: true; value: Record<string, unknown> };
+    expect(picked.ok).toBe(true);
+    expect(op.response.safeParse(picked.value).success).toBe(true);
+    expect(picked.value.__data).toEqual(EVENTS_JSON);
+  });
+
+  test("more than 20 single values: the comment names 20 and how many more (#256)", () => {
+    const vars = Array.from({ length: 25 }, (_, i) => `var v${i} = ${i};`).join(" ");
+    const { source } = draftOperation(htmlCapture(`${ORIGIN}/many`, scriptsPage(LIST, vars), "text/html"));
+    expect(source).toContain("v19, and 5 more (jsVars in the shape file).");
+    expect(source).not.toContain("v20,");
   });
 
   test("a name more than one script assigns drafts a TODO to narrow css to the one that holds the data (#112)", async () => {
@@ -823,6 +864,23 @@ describe("draft-contract.ts", () => {
     // Drafting from the explore Capture itself still merges the Tasks' Captures in.
     const fromExplore = run(join(work, "explored", "captures", "explore", "GET-api-invoices-id.shape.json"));
     expect(fromExplore.out.mergedFrom).toEqual(["captures/invoice-show/GET-api-invoices-id.shape.json"]);
+  }, 30_000);
+
+  test("a shape file of a Capture marked scriptFailed is refused, and never merged into another Task's draft (#281)", () => {
+    const [current] = capture([{ req: { url: `${ORIGIN}/api/invoices/1001` }, body: { id: "x", total: 12 } }]);
+    const [partial] = capture([{ req: { url: `${ORIGIN}/api/invoices/1002` }, body: { id: "y", total: "12.00" } }]);
+    for (const [task, op] of [["invoice-show", current], ["invoice-list", partial]] as const) {
+      mkdirSync(join(work, "failed", "captures", task), { recursive: true });
+      writeFileSync(join(work, "failed", "captures", task, "GET-api-invoices-id.shape.json"), JSON.stringify(op));
+    }
+    writeFileSync(join(work, "failed", "captures", "invoice-list", "index.json"), JSON.stringify({ scriptFailed: true, operations: [] }));
+    const refused = run(join(work, "failed", "captures", "invoice-list", "GET-api-invoices-id.shape.json"));
+    expect(refused.code).toBe(1);
+    expect(refused.out.error.message).toContain("this Capture's --script failed (its index.json says scriptFailed): capture the Task again first");
+    const other = run(join(work, "failed", "captures", "invoice-show", "GET-api-invoices-id.shape.json"));
+    expect(other.code).toBe(0);
+    expect(other.out.mergedFrom).toBeUndefined();
+    expect(other.out.source).not.toContain("z.union");
   }, 30_000);
 
   test("--help prints the usage and every flag's meaning, exit 0", () => {

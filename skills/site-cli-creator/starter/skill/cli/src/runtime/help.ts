@@ -113,7 +113,7 @@ export function help(site: Site, commands: Command[]) {
     commands: commands.map((c) => ({ name: c.name, summary: c.summary, write: isWriteCommand(c), flags: flagSpecs(c.args), ...(c.output && { output: shapeOf(c.output) }) })),
     builtins,
     globalFlags: GLOBAL_FLAGS,
-    // site.never: what the CLI never does, whatever the flags; the user does it on the site.
+    // site.never: what the CLI never does, whatever the flags: one entry per why, with the requests it covers.
     ...(never.length > 0 && { never }),
     exitCodes: (Object.entries(EXIT) as [keyof typeof EXIT, number][]).map(([kind, code]) => ({
       code,
