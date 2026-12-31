@@ -1015,6 +1015,36 @@ describe("draft-contract.ts", () => {
     expect(pages.out.source).not.toContain("Also seen at other depths");
   }, 30_000);
 
+  test("a folded call is named apart whenever a page load sits at any depth under its prefix, so the two never fold to one name; a page load only in explore or a failed Capture does not count (#312 review, #271)", () => {
+    const list = { items: [{ name: "x" }], total: 1 };
+    const plant = (skill: string, task: string, path: string, resourceType: string, file: string) => {
+      const r = new CaptureRecorder({ origin: ORIGIN });
+      const plan = r.plan({ method: "GET", url: `${ORIGIN}${path}`, headers: {}, postData: null, resourceType })!;
+      r.record(plan, { response: { status: 200, headers: { "content-type": "application/json" }, body: Buffer.from(JSON.stringify(list)) } });
+      const dir = join(work, skill, "captures", task);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, `${file}.shape.json`), JSON.stringify(r.operations()[0]));
+      return join(dir, `${file}.shape.json`);
+    };
+    const page = plant("depths-apart", "tree-a", "/api/tree/1001", "document", "GET-api-tree-id");
+    plant("depths-apart", "tree-b", "/api/tree/1001/2002/3003", "document", "GET-api-tree-id-id-id");
+    const call = plant("depths-apart", "tree-c", "/api/tree/1001/2002", "fetch", "GET-api-tree-id-id");
+    plant("depths-apart", "tree-d", "/api/tree/1001/2002/3003/4004", "fetch", "GET-api-tree-id-id-id-id");
+    expect(run(page).out.operation).toBe("GET /api/tree/:path+");
+    const calls = run(call).out;
+    expect(calls.operation).toBe("GET /api/tree/:path+ (xhr)");
+    expect(calls.file).toBe("src/operations/getTreeFragment.ts");
+
+    for (const skipped of ["explore", "failed"]) {
+      const skill = `depths-apart-${skipped}`;
+      plant(skill, skipped, "/api/tree/1001", "document", "GET-api-tree-id");
+      if (skipped === "failed") writeFileSync(join(work, skill, "captures", skipped, "index.json"), JSON.stringify({ scriptFailed: true, operations: [] }));
+      const own = plant(skill, "tree-c", "/api/tree/1001/2002", "fetch", "GET-api-tree-id-id");
+      plant(skill, "tree-d", "/api/tree/1001/2002/3003/4004", "fetch", "GET-api-tree-id-id-id-id");
+      expect({ skipped, operation: run(own).out.operation }).toEqual({ skipped, operation: "GET /api/tree/:path+" });
+    }
+  }, 30_000);
+
   test("HTML pages at several depths fold when they draft the same list, with the trailing slash; an item page stays apart (#312)", () => {
     const listing = `<ul class="products">${[1, 2].map(() => `<li class="product"><a class="t" href="/p/1">P</a></li>`).join("")}</ul>`;
     const item = `<main><h1 class="name">N</h1><p class="price">P</p></main>`;

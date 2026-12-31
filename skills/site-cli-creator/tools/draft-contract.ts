@@ -80,10 +80,11 @@ type AtDepth = { file: string; shape: OperationShape };
 /**
  * The same method and host at other depths, in the skill's Captures (the drafted shape's own Task included): `members`
  * answer as the drafted shape does, `near` do not. Never captures/explore/ (unless drafted from) nor a failed Capture,
- * nor a page load for a call or a call for a page load (#271).
+ * nor a page load for a call or a call for a page load (#271). `pageLoadUnder`: for a call, whether a page load sits at any
+ * depth under its prefix there, so a folded call is named apart (#271).
  */
-function otherDepths(path: string, shape: OperationShape): { members: AtDepth[]; near: AtDepth[] } {
-  const found = { members: [] as AtDepth[], near: [] as AtDepth[] };
+function otherDepths(path: string, shape: OperationShape): { members: AtDepth[]; near: AtDepth[]; pageLoadUnder: boolean } {
+  const found = { members: [] as AtDepth[], near: [] as AtDepth[], pageLoadUnder: false };
   const taskDir = dirname(path);
   const captures = dirname(taskDir);
   const depth = shape.kind === "rest" ? depthOf(shape.path) : null;
@@ -97,9 +98,11 @@ function otherDepths(path: string, shape: OperationShape): { members: AtDepth[];
     for (const f of readdirSync(dir).filter((n) => n.endsWith(".shape.json")).sort()) {
       if (join(dir, f) === path) continue;
       const other = parseShape(join(dir, f));
-      // A page load and a call (#271) are never one Operation, at any depth.
-      if (!other || other.kind !== "rest" || other.method !== shape.method || other.host !== shape.host || other.path === shape.path || pageLoad(other) !== pageLoad(shape)) continue;
+      if (!other || other.kind !== "rest" || other.method !== shape.method || other.host !== shape.host) continue;
       const at = depthOf(other.path);
+      if (pageLoad(other) && !pageLoad(shape) && at?.prefix.join("/") === depth.prefix.join("/")) found.pageLoadUnder = true;
+      // A page load and a call (#271) are never one Operation, at any depth.
+      if (other.path === shape.path || pageLoad(other) !== pageLoad(shape)) continue;
       if (!at || at.ids === depth.ids || at.prefix.join("/") !== depth.prefix.join("/")) continue;
       const theirs = answerSignature(other);
       const ours = answerSignature(folded);
@@ -116,7 +119,7 @@ function otherDepths(path: string, shape: OperationShape): { members: AtDepth[];
  * and what was not, and each folded depth's Operation name, shallowest first.
  */
 function foldDepths(path: string, shape: OperationShape, ownFiles: string[]) {
-  const { members, near } = otherDepths(path, shape);
+  const { members, near, pageLoadUnder } = otherDepths(path, shape);
   const notes: string[] = [];
   let folded = shape;
   let depths: string[] | undefined;
@@ -145,7 +148,7 @@ function foldDepths(path: string, shape: OperationShape, ownFiles: string[]) {
       notes.push(`  // Some of those fold too (${names}), into a separate Contract with this same name: give each Contract's :path+ its own name, in name and rest.path.`);
     }
   }
-  return { shape: folded, files: members.map((m) => m.file), members, notes, depths };
+  return { shape: folded, files: members.map((m) => m.file), members, pageLoadUnder: members.length > 0 && pageLoadUnder, notes, depths };
 }
 
 /**
@@ -214,10 +217,11 @@ await runTool(async () => {
   for (const other of elsewhere.shapes) shape = mergeOperation(shape, other);
   const capture = path.match(/(?:^|[\\/])(captures[\\/].+)$/)?.[1]?.replace(/\\/g, "/");
   const fold = foldDepths(path, shape, [...(capture ? [capture] : []), ...elsewhere.files]);
-  // Named apart (#271) when the drafted call, or a depth folded into it, is: so a folded call never takes a page load's name.
+  // Named apart (#271) when the drafted call, or a depth folded into it, is, or a page load sits at any depth under its
+  // prefix: so a folded call never takes a page load's name.
   const root = dirname(dirname(dirname(path)));
   const isCall = (file: string, op: OperationShape) => pageLoadBeside(file, op) || isCallFile(basename(file), op);
-  const call = isCall(path, shape) || fold.members.some((m) => isCall(join(root, m.file), m.shape));
+  const call = isCall(path, shape) || fold.pageLoadUnder || fold.members.some((m) => isCall(join(root, m.file), m.shape));
   shape = fold.shape;
   const restName = call ? `${contractName(shape)}${CALL_SUFFIX}` : undefined;
   if (values.name !== undefined && shape.kind === "rest") {
