@@ -983,7 +983,7 @@ describe("draft-contract.ts", () => {
     expect(buildRequest(op as any, { path: "a/b" }, { origin: ORIGIN, headers: {} }).url).toBe(`${ORIGIN}/api/tree/a/b`);
   }, 30_000);
 
-  test("depths fold page loads with page loads and calls with calls, never one into the other, nor a failed Capture; a folded call is named apart (#312, #271)", () => {
+  test("depths fold page loads with page loads and calls with calls, never one into the other, nor a failed Capture; a folded call is named apart, and so is each call depth in depths and the comment (#312, #271, review)", () => {
     const list = { items: [{ name: "x" }], total: 1 };
     const plant = (task: string, path: string, resourceType: string, file: string) => {
       const r = new CaptureRecorder({ origin: ORIGIN });
@@ -1004,7 +1004,8 @@ describe("draft-contract.ts", () => {
     expect(calls.code).toBe(0);
     expect(calls.out.operation).toBe("GET /api/tree/:path+ (xhr)");
     expect(calls.out.file).toBe("src/operations/getTreeFragment.ts");
-    expect(calls.out.depths).toEqual(["GET /api/tree/:id", "GET /api/tree/:id/:id"]);
+    expect(calls.out.depths).toEqual(["GET /api/tree/:id (xhr)", "GET /api/tree/:id/:id"]);
+    expect(calls.out.source).toContain(": GET /api/tree/:id (xhr) (captures/tree-a/GET-api-tree-id-xhr.shape.json), GET /api/tree/:id/:id (captures/tree-b/GET-api-tree-id-id.shape.json).");
     expect(calls.out.mergedFrom).toEqual(["captures/tree-a/GET-api-tree-id-xhr.shape.json"]);
     expect(calls.out.source).not.toContain("Also seen at other depths");
     const pages = run(page);

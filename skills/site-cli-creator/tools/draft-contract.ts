@@ -121,16 +121,20 @@ function otherDepths(path: string, shape: OperationShape): { members: AtDepth[];
 function foldDepths(path: string, shape: OperationShape, ownFiles: string[]) {
   const { members, near, pageLoadUnder } = otherDepths(path, shape);
   const notes: string[] = [];
+  const root = dirname(dirname(dirname(path)));
   let folded = shape;
   let depths: string[] | undefined;
   if (members.length) {
     const all = [...ownFiles.map((file) => ({ file, shape })), ...members].map((m) => ({ ...m, at: depthOf(m.shape.path)! }));
     all.sort((a, b) => a.at.ids - b.at.ids);
-    depths = [...new Set(all.map((m) => m.shape.operation))];
-    const list = [...new Set(all.map((m) => m.at.ids))].map((ids) => {
+    // A depth that is a call is named apart as the drafted Contract would be (#271), so it never names a page load's.
+    const named = [...new Set(all.map((m) => m.at.ids))].map((ids) => {
       const here = all.filter((m) => m.at.ids === ids);
-      return `${here[0]!.shape.operation} (${here.map((m) => m.file).join(", ")})`;
+      const call = here.some((m) => isCall(join(root, m.file), m.shape));
+      return { here, name: `${here[0]!.shape.operation}${call ? CALL_SUFFIX : ""}` };
     });
+    depths = named.map((d) => d.name);
+    const list = named.map(({ here, name }) => `${name} (${here.map((m) => m.file).join(", ")})`);
     notes.push(`  // Seen at ${list.length} depths and folded into one Contract with :path+ (reference/contracts.md, the name row): ${list.join(", ")}.`);
     notes.push("  // Name :path+ after what it holds, in name and rest.path alike.");
     for (const m of members) folded = mergeOperation(folded, m.shape);
@@ -141,7 +145,6 @@ function foldDepths(path: string, shape: OperationShape, ownFiles: string[]) {
   if (near.length) {
     notes.push(`  // Also seen at other depths, with a different answer, so not folded in: ${near.map((n) => `${n.shape.method} ${n.shape.path} (${n.file})`).join(", ")}.`);
     // A near depth that would fold when drafted itself becomes a second :path+ Contract of the same name.
-    const root = dirname(dirname(dirname(path)));
     const apart = depths ? near.filter((n) => otherDepths(join(root, n.file), n.shape).members.length) : [];
     if (apart.length) {
       const names = [...new Set(apart.map((n) => n.shape.operation))].join(", ");
@@ -173,6 +176,11 @@ function pageLoadBeside(path: string, shape: OperationShape): boolean {
           return other !== null && other.kind === "rest" && pageLoad(other) && other.operation === shape.operation && other.host === shape.host;
         }),
   );
+}
+
+/** Whether the shape file at `file` is a call named apart (#271): a page load of its Operation beside it, or its -xhr file. */
+function isCall(file: string, op: OperationShape): boolean {
+  return pageLoadBeside(file, op) || isCallFile(basename(file), op);
 }
 
 await runTool(async () => {
@@ -220,7 +228,6 @@ await runTool(async () => {
   // Named apart (#271) when the drafted call, or a depth folded into it, is, or a page load sits at any depth under its
   // prefix: so a folded call never takes a page load's name.
   const root = dirname(dirname(dirname(path)));
-  const isCall = (file: string, op: OperationShape) => pageLoadBeside(file, op) || isCallFile(basename(file), op);
   const call = isCall(path, shape) || fold.pageLoadUnder || fold.members.some((m) => isCall(join(root, m.file), m.shape));
   shape = fold.shape;
   const restName = call ? `${contractName(shape)}${CALL_SUFFIX}` : undefined;
