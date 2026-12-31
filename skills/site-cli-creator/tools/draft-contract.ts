@@ -6,7 +6,8 @@
 // string in one Capture and null in another drafts as nullable. The explore Capture
 // (captures/explore/) never is: once fix re-captures a Task, its shapes are old.
 // A REST shape on another host of the site's domain drafts rest.host and rest.sends, read
-// against the skill's cli/src/site.ts (its origin and its headers) (#263).
+// against the skill's cli/src/site.ts (its origin and its headers); a REST shape in a skill
+// fails when that site.ts does not import (#263).
 // With --out, writes it there (never over an existing file) instead of printing the source.
 
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -79,14 +80,21 @@ async function skillSite(path: string): Promise<DraftSite | undefined> {
   if (basename(captures) !== "captures") return undefined;
   const file = join(dirname(captures), "cli", "src", "site.ts");
   if (!existsSync(file)) return undefined;
+  let site: { origin?: unknown; headers?: object } | undefined;
+  let notImported: string | undefined;
   try {
-    const site = ((await import(pathToFileURL(file).href)) as { default?: { origin?: unknown; headers?: object } }).default;
-    const origin = site?.origin;
-    if (typeof origin !== "string" || !/^https?:\/\//.test(origin) || !URL.canParse(origin)) return undefined;
-    return { origin, headers: Object.fromEntries(Object.entries(site?.headers ?? {}).filter((h): h is [string, string] => typeof h[1] === "string")) };
-  } catch {
-    return undefined; // a site.ts that does not import: drafted as without one
+    site = ((await import(pathToFileURL(file).href)) as { default?: typeof site }).default;
+  } catch (error) {
+    notImported = (error as Error).message;
   }
+  if (notImported !== undefined) {
+    fail(`could not import ${file}: ${notImported} (run bun install in the skill's cli/ first?). draft-contract reads the skill's origin there to tell whether this Operation is on another host of the site's domain (rest.host)`);
+  }
+  const origin = site?.origin;
+  if (typeof origin !== "string" || !/^https?:\/\//.test(origin) || !URL.canParse(origin)) {
+    fail(`${file}: origin must be an http(s) URL: draft-contract reads it to tell whether this Operation is on another host of the site's domain (rest.host)`);
+  }
+  return { origin, headers: Object.fromEntries(Object.entries(site?.headers ?? {}).filter((h): h is [string, string] => typeof h[1] === "string")) };
 }
 
 await runTool(async () => {
@@ -121,7 +129,7 @@ await runTool(async () => {
   }
   const capture = path.match(/(?:^|[\\/])(captures[\\/].+)$/)?.[1]?.replace(/\\/g, "/");
   const from = capture && elsewhere.files.length ? [capture, ...elsewhere.files].join(" + ") : capture;
-  const { name, source } = draftOperation(shape, { name: values.name, from, site: await skillSite(path) });
+  const { name, source } = draftOperation(shape, { name: values.name, from, site: shape.kind === "rest" ? await skillSite(path) : undefined });
   const merged = elsewhere.files.length ? { mergedFrom: elsewhere.files } : {};
   if (values.out) {
     const out = resolve(values.out);

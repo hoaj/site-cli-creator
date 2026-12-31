@@ -807,6 +807,31 @@ describe("draft-contract.ts", () => {
     expect(r.out.source).toContain('sends: { cookie: true, siteHeaders: ["accept-language", "x-requested-with"] }');
   }, 30_000);
 
+  test("draft-contract fails a REST shape when the skill's site.ts does not import or names no origin, instead of drafting it for the origin (#263, review)", () => {
+    const skill = join(work, "apihost-broken");
+    const dir = join(skill, "captures", "item-show");
+    mkdirSync(dir, { recursive: true });
+    mkdirSync(join(skill, "cli", "src"), { recursive: true });
+    const site = join(skill, "cli", "src", "site.ts");
+    const broken = 'import "./not-installed";\nexport default { origin: "https://www.shop.example", auth: "none" };\n';
+    const file = join(dir, "a.shape.json");
+    writeFileSync(file, JSON.stringify(capture([{ req: { url: "https://api.shop.example/api/items/123456" }, body: { id: "x" } }])[0]));
+    writeFileSync(site, broken);
+    const unimported = run(file);
+    expect(unimported.code).toBe(1);
+    expect(unimported.out.error.message).toContain("could not import");
+    expect(unimported.out.error.message).toContain("rest.host");
+    writeFileSync(site, 'export default { origin: "__ORIGIN__", auth: "none" };\n');
+    const unfilled = run(file);
+    expect(unfilled.code).toBe(1);
+    expect(unfilled.out.error.message).toContain("origin must be an http(s) URL");
+    // GraphQL goes to the origin only, so its draft never reads site.ts.
+    writeFileSync(site, broken);
+    const graphql = join(dir, "b.shape.json");
+    writeFileSync(graphql, JSON.stringify(graphqlOp));
+    expect(run(graphql).code).toBe(0);
+  }, 30_000);
+
   test("prints JSON with the source, or writes it with --out", () => {
     const dir = join(work, "captures", "account-show");
     mkdirSync(dir, { recursive: true });
