@@ -33,7 +33,10 @@ export function operationOrigin(op: { rest?: { host?: string } }, siteOrigin: st
   return host !== undefined && origin === siteOrigin.replace(/\/+$/, "") ? `https://${host.toLowerCase()}` : origin;
 }
 
-/** What is wrong with the Operations' rest.host and rest.sends (#263); the host is printed as written. */
+/** origin, referer and sec-fetch-*: they say which page sent a request, so the origin's values are never another host's (#263). */
+export const originOnlyHeader = (name: string): boolean => /^(?:origin|referer|sec-fetch-[a-z-]+)$/i.test(name);
+
+/** What is wrong with the Operations' rest.host and rest.sends (#263); the host and header names are printed as written. */
 export function restHostProblems(origin: unknown, operations: readonly { name: unknown; rest?: { host?: unknown; sends?: unknown } }[]): string[] {
   const out: string[] = [];
   for (const op of operations) {
@@ -46,9 +49,15 @@ export function restHostProblems(origin: unknown, operations: readonly { name: u
         typeof sends !== "object" ||
         sends === null ||
         Array.isArray(sends) ||
-        !Object.entries(sends).every(([k, v]) => (k === "authorization" || k === "siteHeaders") && v === true)
+        !Object.entries(sends).every(([k, v]) =>
+          k === "siteHeaders" ? Array.isArray(v) && v.every((h) => typeof h === "string" && h !== "") : (k === "authorization" || k === "cookie") && v === true,
+        )
       ) {
-        out.push(`${name}: rest.sends must be { authorization?: true, siteHeaders?: true }`);
+        out.push(`${name}: rest.sends must be { authorization?: true, cookie?: true, siteHeaders?: string[] }`);
+      } else {
+        for (const h of (sends as { siteHeaders?: string[] }).siteHeaders ?? []) {
+          if (originOnlyHeader(h)) out.push(`${name}: rest.sends.siteHeaders names ${h}: origin, referer and sec-fetch-* say which page sent a request, so the origin's values never go to rest.host`);
+        }
       }
     }
     if (host === undefined) continue;

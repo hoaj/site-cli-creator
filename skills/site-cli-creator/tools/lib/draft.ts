@@ -1,5 +1,5 @@
 import { stripNoise } from "../../starter/skill/cli/src/runtime/graphql";
-import { onSiteDomain, siteDomain } from "../../starter/skill/cli/src/runtime/hosts";
+import { onSiteDomain, originOnlyHeader, siteDomain } from "../../starter/skill/cli/src/runtime/hosts";
 import { mergeBodies, type BodyShape } from "./body-shape";
 import { besideHtml, draftHtml, fromSource } from "./draft-html";
 import { sizeOf } from "./html-outline";
@@ -225,18 +225,28 @@ function graphqlLines(op: OperationShape, name: string): string[] {
   return lines;
 }
 
-/** What a draft reads of the skill's site.ts: its origin, and the names of the headers site.headers sets. */
-export type DraftSite = { origin: string; headers: string[] };
+/** What a draft reads of the skill's site.ts: its origin, and the names and values of site.headers. */
+export type DraftSite = { origin: string; headers: Record<string, string> };
 
-/** rest.host and rest.sends for a shape on another host of the site's domain (#263): the host, and what the page sent there by the request's header names (the Session's authorization; every name site.headers sets). */
+/**
+ * rest.host and rest.sends for a shape on another host of the site's domain (#263): the host, and what the page sent there:
+ * the Session's authorization and cookie by name, and each of site.headers the shape's request has with the same value or
+ * with none kept (null), never an originOnlyHeader.
+ */
 function hostFields(op: OperationShape, site: DraftSite | undefined): string[] {
   if (!site || !URL.canParse(site.origin)) return [];
   const host = op.host;
   if (host === new URL(site.origin).hostname || !onSiteDomain(siteDomain(site.origin), host)) return [];
-  const names = new Set(Object.keys(op.request.headers ?? {}).map((n) => n.toLowerCase()));
+  const sent = new Map(Object.entries(op.request.headers ?? {}).map(([n, v]) => [n.toLowerCase(), v]));
+  const names = Object.entries(site.headers)
+    .map(([n, v]) => [n.toLowerCase(), v] as const)
+    .filter(([n, v]) => !originOnlyHeader(n) && sent.has(n) && (sent.get(n) === null || sent.get(n) === v))
+    .map(([n]) => n)
+    .sort();
   const sends = [
-    ...(names.has("authorization") ? ["authorization: true"] : []),
-    ...(site.headers.length > 0 && site.headers.every((n) => names.has(n.toLowerCase())) ? ["siteHeaders: true"] : []),
+    ...(sent.has("authorization") ? ["authorization: true"] : []),
+    ...(sent.has("cookie") ? ["cookie: true"] : []),
+    ...(names.length ? [`siteHeaders: [${names.map((n) => JSON.stringify(n)).join(", ")}]`] : []),
   ];
   return [`host: ${JSON.stringify(host)}`, ...(sends.length ? [`sends: { ${sends.join(", ")} }`] : [])];
 }

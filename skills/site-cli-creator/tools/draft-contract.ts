@@ -6,7 +6,7 @@
 // string in one Capture and null in another drafts as nullable. The explore Capture
 // (captures/explore/) never is: once fix re-captures a Task, its shapes are old.
 // A REST shape on another host of the site's domain drafts rest.host and rest.sends, read
-// against the skill's cli/src/site.ts (its origin and its headers' names) (#263).
+// against the skill's cli/src/site.ts (its origin and its headers) (#263).
 // With --out, writes it there (never over an existing file) instead of printing the source.
 
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -73,7 +73,7 @@ function sameOperationElsewhere(path: string, shape: OperationShape): { files: s
   return { files, shapes };
 }
 
-/** The origin and site.headers' names of the skill a shape in <skill>/captures/<task>/ belongs to; undefined without them. */
+/** The origin and site.headers of the skill a shape in <skill>/captures/<task>/ belongs to; undefined without them. */
 async function skillSite(path: string): Promise<DraftSite | undefined> {
   const captures = dirname(dirname(path));
   if (basename(captures) !== "captures") return undefined;
@@ -83,7 +83,7 @@ async function skillSite(path: string): Promise<DraftSite | undefined> {
     const site = ((await import(pathToFileURL(file).href)) as { default?: { origin?: unknown; headers?: object } }).default;
     const origin = site?.origin;
     if (typeof origin !== "string" || !/^https?:\/\//.test(origin) || !URL.canParse(origin)) return undefined;
-    return { origin, headers: Object.keys(site?.headers ?? {}) };
+    return { origin, headers: Object.fromEntries(Object.entries(site?.headers ?? {}).filter((h): h is [string, string] => typeof h[1] === "string")) };
   } catch {
     return undefined; // a site.ts that does not import: drafted as without one
   }

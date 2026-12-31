@@ -2227,19 +2227,32 @@ describe("rest.host (#263)", () => {
     expect(calls[0]!.url).toBe("https://api.shop.example.test/api/items/1");
   });
 
-  test("rest.host gets the Session's cookie, but authorization and site.headers only as rest.sends says", async () => {
+  test("rest.host gets the Session's cookie, authorization and site.headers only as rest.sends says (#263, review)", async () => {
     saved({ authorization: "Bearer cached", cookie: "sid=1" });
-    const site = loginSite({ headers: { "x-requested-with": "XMLHttpRequest", accept: "never-wins" } });
+    const site = loginSite({ headers: { "x-requested-with": "XMLHttpRequest", accept: "never-wins", "x-client": "cli" } });
     const plain = answer();
     await client(site, makeDeps(plain.fetch, home.dir).deps).call(onApi(), { id: "1" });
-    expect(plain.calls[0]!.headers.cookie).toBe("sid=1");
+    expect(plain.calls[0]!.headers.cookie).toBeUndefined();
     expect(plain.calls[0]!.headers.authorization).toBeUndefined();
     expect(plain.calls[0]!.headers["x-requested-with"]).toBeUndefined();
+    expect(plain.calls[0]!.headers["x-client"]).toBeUndefined();
+    expect(plain.calls[0]!.credentials).toBe("same-origin");
     const sending = answer();
-    await client(site, makeDeps(sending.fetch, home.dir).deps).call(onApi({ sends: { authorization: true, siteHeaders: true } }), { id: "1" });
+    await client(site, makeDeps(sending.fetch, home.dir).deps).call(onApi({ sends: { authorization: true, cookie: true, siteHeaders: ["x-requested-with", "accept"] } }), { id: "1" });
+    expect(sending.calls[0]!.headers.cookie).toBe("sid=1");
     expect(sending.calls[0]!.headers.authorization).toBe("Bearer cached");
     expect(sending.calls[0]!.headers["x-requested-with"]).toBe("XMLHttpRequest");
     expect(sending.calls[0]!.headers.accept).toBe("application/json");
+    expect(sending.calls[0]!.headers["x-client"]).toBeUndefined();
+    expect(sending.calls[0]!.credentials).toBeUndefined();
+  });
+
+  test("under transport browser a rest.host request without sends.cookie keeps the Session's cookie, which only seeds the origin's tab, and goes with credentials same-origin (#263, review)", async () => {
+    saved({ cookie: "sid=1" });
+    const { fetch, calls } = answer();
+    await client(loginSite({ transport: "browser" }), makeDeps(fetch, home.dir).deps).call(onApi(), { id: "1" });
+    expect(calls[0]!.headers.cookie).toBe("sid=1");
+    expect(calls[0]!.credentials).toBe("same-origin");
   });
 
   test("under SITE_CLI_ORIGIN (tests) rest.host stays on the effective origin", async () => {

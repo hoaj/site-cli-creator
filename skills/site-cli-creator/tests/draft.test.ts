@@ -785,11 +785,26 @@ describe("draft-contract.ts", () => {
       sources[name] = r.out.source;
     }
     expect(sources.a).toContain('host: "api.shop.example"');
-    expect(sources.a).toContain("sends: { authorization: true, siteHeaders: true }");
+    expect(sources.a).toContain('sends: { authorization: true, siteHeaders: ["x-requested-with"] }');
     expect(sources.b).toContain('host: "api.shop.example"');
     expect(sources.b).not.toContain("sends:");
     expect(sources.c).not.toContain('host: "');
     expect(draftOperation(shapes.a).source).not.toContain('host: "');
+  }, 30_000);
+
+  test("a rest.host draft sends only the site.headers the page sent that host with the same value, never origin, referer or sec-fetch-*, and the cookie only when the page sent one (#263, review)", () => {
+    const skill = join(work, "apihost-values");
+    const dir = join(skill, "captures", "item-show");
+    mkdirSync(dir, { recursive: true });
+    mkdirSync(join(skill, "cli", "src"), { recursive: true });
+    writeFileSync(join(skill, "cli", "src", "site.ts"), 'export default { origin: "https://www.shop.example", auth: "none", headers: { "x-requested-with": "XMLHttpRequest", accept: "application/json", "accept-language": "en", "sec-fetch-site": "same-origin", referer: "https://www.shop.example/" } };\n');
+    const shape = capture([{ req: { url: "https://api.shop.example/api/items/123456", headers: { "x-requested-with": "XMLHttpRequest", accept: "text/plain", "accept-language": "en", "sec-fetch-site": "same-site", referer: "https://www.shop.example/", cookie: "a=b" } }, body: { id: "x" } }])[0]!;
+    const file = join(dir, "a.shape.json");
+    writeFileSync(file, JSON.stringify(shape));
+    const r = run(file);
+    expect(r.code).toBe(0);
+    // accept differs from the value the shape keeps; accept-language has none kept (null); sec-fetch-site and referer are origin-only.
+    expect(r.out.source).toContain('sends: { cookie: true, siteHeaders: ["accept-language", "x-requested-with"] }');
   }, 30_000);
 
   test("prints JSON with the source, or writes it with --out", () => {

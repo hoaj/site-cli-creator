@@ -10,7 +10,7 @@ describe("siteProblems", () => {
   test("siteProblems refuses a rest.host off the site's domain, and a malformed one (#263)", () => {
     const op = (rest: Record<string, unknown>) => defineOperation({ name: "GET /api/items", effect: "read", rest: { method: "GET", path: "/api/items", ...rest } as any, variables: z.object({}), response: z.unknown() });
     const problems = (rest: Record<string, unknown>) => siteProblems(makeSite(), [op(rest)]);
-    expect(problems({ host: "api.shop.example.test", sends: { authorization: true, siteHeaders: true } })).toEqual([]);
+    expect(problems({ host: "api.shop.example.test", sends: { authorization: true, cookie: true, siteHeaders: ["x-requested-with"] } })).toEqual([]);
     const www = makeSite({ origin: "https://www.shop.example.test" });
     expect(siteProblems(www, [op({ host: "api.shop.example.test" })])).toEqual([]);
     expect(siteProblems(www, [op({ host: "shop.example.test" })])).toEqual([]);
@@ -22,9 +22,12 @@ describe("siteProblems", () => {
       expect(problems({ host }), String(host)).toEqual(["GET /api/items: rest.host must be a host name such as api.example.com, without a scheme, port or path"]);
     }
     expect(problems({ sends: { authorization: true } })).toEqual(["GET /api/items: rest.sends is only for an Operation with rest.host: on the origin the Session's headers and site.headers always go"]);
-    for (const sends of [{ authorization: "yes" }, { cookie: true }]) {
-      expect(problems({ host: "api.shop.example.test", sends })).toEqual(["GET /api/items: rest.sends must be { authorization?: true, siteHeaders?: true }"]);
+    for (const sends of [{ authorization: "yes" }, { cookie: "yes" }, { siteHeaders: true }, { siteHeaders: [""] }, { other: true }]) {
+      expect(problems({ host: "api.shop.example.test", sends })).toEqual(["GET /api/items: rest.sends must be { authorization?: true, cookie?: true, siteHeaders?: string[] }"]);
     }
+    expect(problems({ host: "api.shop.example.test", sends: { siteHeaders: ["x-requested-with", "Sec-Fetch-Site"] } })).toEqual([
+      "GET /api/items: rest.sends.siteHeaders names Sec-Fetch-Site: origin, referer and sec-fetch-* say which page sent a request, so the origin's values never go to rest.host",
+    ]);
     expect(siteProblems(makeSite())).toEqual([]);
   });
 

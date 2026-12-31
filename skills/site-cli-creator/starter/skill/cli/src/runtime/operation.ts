@@ -64,12 +64,16 @@ export type Operation<V extends z.ZodType = z.ZodType, R extends z.ZodType = z.Z
     /**
      * Another host of the site's domain the request goes to over https (`api.example.com` for `www.example.com`), instead of
      * the origin's (#263). siteProblems refuses one off the site's domain (siteDomain), the origin's own host, and anything but
-     * a host name. Its request carries the Session's cookie and other headers, as a redirect within the domain keeps them;
-     * `authorization` and site.headers only as `sends` says. Under SITE_CLI_ORIGIN (tests) it stays on the effective origin.
+     * a host name. Its request carries the Session's other headers, as a redirect within the domain keeps them;
+     * `authorization`, the cookie and site.headers only as `sends` says. Under SITE_CLI_ORIGIN (tests) it stays on the effective origin.
      */
     host?: string;
-    /** With `host`: what the Capture showed the site's own page sending to that host. draft-contract writes it from the shape's request header names. */
-    sends?: { authorization?: true; siteHeaders?: true };
+    /**
+     * With `host`: what the Capture showed the site's own page sending to that host: the Session's `authorization` and cookie,
+     * and the site.headers named in `siteHeaders` (never origin, referer or sec-fetch-*). Without `cookie` the request goes
+     * with credentials "same-origin" (no cookie). draft-contract writes it from the shape.
+     */
+    sends?: { authorization?: true; cookie?: true; siteHeaders?: string[] };
     body?(vars: z.output<V>): unknown;
     /** How `body` is encoded: "json" (the default) or "form" (application/x-www-form-urlencoded). */
     bodyType?: "json" | "form";

@@ -135,7 +135,7 @@ type Refusals = { count: number; last?: NeverSent };
  */
 type RunLog = { refusals: Refusals; writeSent: boolean; writeNotResent: boolean; writeRan: boolean; otherWriteSent?: boolean; otherWriteNotResent?: boolean; notResent?: unknown; answered: boolean };
 
-export type Request = { method: string; url: string; headers: Record<string, string>; body?: string };
+export type Request = { method: string; url: string; headers: Record<string, string>; body?: string; credentials?: RequestCredentials };
 /**
  * `bytes` and `contentType`: the raw answer, for an HTML Operation, which decodes its page by the page's own charset
  * (`decodeBody`) and reads an HTML text that happens to parse as JSON as HTML.
@@ -263,18 +263,27 @@ export function buildRequest(op: Operation, vars: unknown, base: { origin: strin
 }
 
 /**
- * A request to an Operation's rest.host (#263) with the headers that host gets: the Session's `authorization` only with
- * rest.sends.authorization; site.headers (withSiteHeaders adds them on the origin only) only with rest.sends.siteHeaders,
- * under the request's own. The cookie and the Session's other headers go as on the origin, as a redirect hop within the
- * site's domain keeps them (hopDrops). A request on the origin is returned as it is.
+ * A request to an Operation's rest.host (#263) with what that host gets: the Session's `authorization` only with
+ * rest.sends.authorization and its cookie only with rest.sends.cookie, else with credentials "same-origin"; of site.headers
+ * (withSiteHeaders adds them on the origin only) those rest.sends.siteHeaders names, under the request's own. The Session's
+ * other headers go as on the origin, as a redirect hop within the site's domain keeps them (hopDrops). Under transport
+ * "browser" the cookie header stays: it only seeds the origin's tab and never goes as a header (transport.ts). A request on
+ * the origin is returned as it is.
  */
-function restHostHeaders(op: Operation, req: Request, siteHeaders: Record<string, string> | undefined): Request {
+export function restHostHeaders(op: Operation, req: Request, site: Pick<Site, "headers" | "transport">): Request {
   const rest = op.rest;
   if (rest?.host === undefined) return req;
+  const sends = rest.sends ?? {};
+  const listed = new Set((sends.siteHeaders ?? []).map((n) => n.toLowerCase()));
   const headers: Record<string, string> = {};
-  if (rest.sends?.siteHeaders) for (const [k, v] of Object.entries(siteHeaders ?? {})) headers[k.toLowerCase()] = v;
-  for (const [k, v] of Object.entries(req.headers)) if (k !== "authorization" || rest.sends?.authorization) headers[k] = v;
-  return { ...req, headers };
+  for (const [k, v] of Object.entries(site.headers ?? {})) if (listed.has(k.toLowerCase())) headers[k.toLowerCase()] = v;
+  for (const [k, v] of Object.entries(req.headers)) {
+    const name = k.toLowerCase();
+    if (name === "authorization" && !sends.authorization) continue;
+    if (name === "cookie" && !sends.cookie && site.transport !== "browser") continue;
+    headers[k] = v;
+  }
+  return sends.cookie ? { ...req, headers } : { ...req, headers, credentials: "same-origin" };
 }
 
 /** A request built without the session's headers, with them added as buildRequest adds them (requestHeaders). */
@@ -1108,7 +1117,7 @@ export class Client {
     const session = this.session ?? (await this.ensureSession());
     const origin = operationOrigin(op, this.site.origin, this.origin);
     const built = prebuilt ? withSessionHeaders(op, prebuilt, session.headers) : buildRequest(op, vars, { origin, graphqlPath: this.site.graphqlPath, headers: session.headers });
-    const req = restHostHeaders(op, built, this.site.headers);
+    const req = restHostHeaders(op, built, this.site);
     const where = new URL(req.url).origin;
     const delays = this.deps.retryDelays;
     let waited = false;
@@ -1159,14 +1168,14 @@ export class Client {
 
   /** fetch with redirects followed by hand: a login-host redirect means logged out, an off-site one is reported. */
   private async fetchFollowing(req: Request): Promise<Answer> {
-    let { url, method, body, headers } = req;
+    let { url, method, body, headers, credentials } = req;
     // A read may pass through the site's own sign-in page on its way to the page (a valid session forwarded on): only an
     // answer that ends on a login.paths page is signed out. Any other method stops at the first hop onto one.
     const read = req.method === "GET" || req.method === "HEAD";
     const signInPage = (u: string) => signedOutUrl(this.site, u, this.origin);
     for (let hop = 0; hop < 6; hop++) {
       // deps.fetch is site.never's guard: every hop is checked, a redirect may lead to a forbidden path.
-      const r = await this.deps.fetch(url, { method, headers, body, redirect: "manual" });
+      const r = await this.deps.fetch(url, { method, headers, body, redirect: "manual", ...(credentials ? { credentials } : {}) });
       const location = r.headers.get("location");
       if (r.status < 300 || r.status >= 400 || !location) {
         const { body, bytes } = await readBody(r);
