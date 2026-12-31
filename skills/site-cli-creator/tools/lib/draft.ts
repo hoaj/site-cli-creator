@@ -139,14 +139,19 @@ function listedObjects(shape: Shape | undefined): ObjectShape[] {
   return [];
 }
 
-/** Field names that hold a list whose objects hold the same field again (`filterOptions[].filterOptions`): a tree of unknown depth (#288). */
+/** Whether a list's objects hold `key` again: a direct child of any type (`a[].a`, #288), or deeper, in a list below them, a field of that name that is itself a list of objects (`a[].b[].a`; #316). Only lists are followed, never a plain object. */
+function recursIn(key: string, objects: ObjectShape[], direct = true): boolean {
+  return objects.some((o) => (direct ? Object.keys(o.fields).includes(key) : listedObjects(o.fields[key]).length > 0) || Object.values(o.fields).some((v) => recursIn(key, listedObjects(v), false)));
+}
+
+/** Field names that hold a list whose objects hold the same field again, themselves or in a list below them (`filterOptions[].filterOptions`, `categories[].groups[].categories`): a tree of unknown depth (#288, #316). */
 function recursiveFields(shape: Shape | undefined, found: string[] = []): string[] {
   if (shape?.type === "array") return recursiveFields(shape.items, found);
   if (shape?.type === "record") return recursiveFields(shape.values, found);
   if (shape?.type === "union") { for (const s of shape.anyOf) recursiveFields(s, found); return found; }
   if (shape?.type !== "object") return found;
   for (const [key, value] of Object.entries(shape.fields)) {
-    if (!found.includes(key) && listedObjects(value).some((o) => Object.keys(o.fields).includes(key))) found.push(key);
+    if (!found.includes(key) && recursIn(key, listedObjects(value))) found.push(key);
     recursiveFields(value, found);
   }
   return found;
@@ -190,12 +195,12 @@ function rebuiltQuery(op: OperationShape, name: string): string | undefined {
 
 const BUILT_IN_SCALARS = new Set(["Int", "Float", "String", "Boolean", "ID"]);
 
-/** Each variable definition of a query document whose named type is no built-in scalar, as `$name: Type` (#278). */
+/** Each variable definition of a query document whose named type is no built-in scalar, as `$name: Type` with the type as the query writes it (`[Enum!]!`) (#278, #316). */
 function customTypedVariables(query: string): string[] {
   const found: string[] = [];
-  for (const m of stripNoise(query).matchAll(/\$([_A-Za-z][_0-9A-Za-z]*)\s*:\s*[[\s]*([_A-Za-z][_0-9A-Za-z]*)/g)) {
-    const entry = `$${m[1]}: ${m[2]}`;
-    if (!BUILT_IN_SCALARS.has(m[2]!) && !found.includes(entry)) found.push(entry);
+  for (const m of stripNoise(query).matchAll(/\$([_A-Za-z][_0-9A-Za-z]*)\s*:\s*((?:\[\s*)*)([_A-Za-z][_0-9A-Za-z]*)((?:\s*[!\]])*)/g)) {
+    const entry = `$${m[1]}: ${(m[2]! + m[3] + m[4]).replace(/\s+/g, "")}`;
+    if (!BUILT_IN_SCALARS.has(m[3]!) && !found.includes(entry)) found.push(entry);
   }
   return found;
 }

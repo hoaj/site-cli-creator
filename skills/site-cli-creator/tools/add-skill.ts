@@ -25,7 +25,7 @@ await runTool(async () => {
       dir: { type: "string", required: true, help: "the plugin's root folder" },
       skill: { type: "string", required: true, help: "CLI skill name, kebab-case" },
       origin: { type: "string", help: "scheme + host the frontend calls, no path (https://www.example.com); required unless --from" },
-      site: { type: "string", help: "the site the user knows, which the skill's SKILL.md names, when --origin is a service on another host (default: --origin)" },
+      site: { type: "string", help: "the site the user knows, which the skill's SKILL.md names and site.ts's `site` records, when --origin is a service on another host (default: --origin)" },
       auth: { type: "string", help: "login (the Tasks need the user signed in) or none; required unless --from" },
       "daily-check": {
         type: "string",
@@ -34,7 +34,7 @@ await runTool(async () => {
       },
       from: {
         type: "string",
-        help: "a CLI skill built in another plugin, <plugin>/skills/<skill>, to move here: origin and auth come from its site.ts and the site from its SKILL.md (leave out --origin, --site and --auth); --skill must be its name",
+        help: "a CLI skill built in another plugin, <plugin>/skills/<skill>, to move here: origin and auth come from its site.ts, the site from its site.ts `site`, else its SKILL.md (leave out --origin, --site and --auth); --skill must be its name",
       },
     },
     USAGE,
@@ -45,7 +45,7 @@ await runTool(async () => {
   const pluginDir = requireDir(resolve(values.dir), "plugin dir");
   if (values.from !== undefined) {
     if (values.origin !== undefined || values.site !== undefined || values.auth !== undefined) {
-      fail("--from reads origin and auth from the moved skill's site.ts and the site from its SKILL.md: leave out --origin, --site and --auth");
+      fail("--from reads origin and auth from the moved skill's site.ts, the site from its site.ts `site`, else its SKILL.md: leave out --origin, --site and --auth");
     }
   } else {
     for (const name of ["origin", "auth"] as const) if (!values[name]?.trim()) fail(`missing --${name}\nusage: ${USAGE}`);
@@ -119,6 +119,7 @@ await runTool(async () => {
     plugin,
     skill,
     origin,
+    site,
     auth,
     dailyCheck: dailyCheck === "on",
     version,

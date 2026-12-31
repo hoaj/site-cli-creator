@@ -1266,6 +1266,12 @@ ${SECRETS.street}"}</script></head><body><div id="app"><template shadowrootmode=
     expect(found.filter((n) => n.jsVarsRepeated)).toEqual([]);
   });
 
+  test("an inline script's literal or value that the statement goes on after has no Shape; a next line starting with `,` or `++` ends the value (#313)", () => {
+    const found = scripts('<h1>x</h1><script>var list = [1].concat(more); window.cfg = {"a":1}\n  .a; var total = 5\n  , other = 2\nvar count = 1\n++i</script>');
+    const jsVars: Record<string, unknown> = Object.assign({}, ...found.map((n) => n.jsVars));
+    expect(jsVars).toEqual({ total: { type: "number" }, count: { type: "number" } });
+  });
+
   test("a name the page assigns a JSON literal to more than once is marked jsVarsRepeated (#112)", () => {
     const found = scripts('<p>x</p><script>function a(){ const data = {"x":1} }</script><script>var data = {"y":[1]}; var once = [1]</script>');
     // The two sibling scripts collapse into one node, as any repeated sibling does: only the count tells them apart.

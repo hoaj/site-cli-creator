@@ -389,6 +389,52 @@ describe("SPEC behaviours in the skills", () => {
     expect(commands).toContain("ignore one filter when another");
   });
 
+  test("contracts.md and the card step flag an output field that may hold another person's data, for a keep, coarsen or drop choice (#279)", () => {
+    const cutting = read(join(GEN, "reference/contracts.md")).split("### Cutting `response` down")[1]!.split("### Persisted queries")[0]!;
+    for (const s of ["Other people's data is personal data too", "not what the Capture showed", "[add-task.md](add-task.md#4-card)"]) expect(cutting).toContain(s);
+    const card = read(join(GEN, "reference/add-task.md")).split("## 4. Card")[1]!.split("## 5. Generate")[0]!;
+    for (const s of ["`personal:`", "keep it, coarsen it", "or drop it"]) expect(card).toContain(s);
+    expect(read(join(GEN, "SKILL.md")).split("## Rules")[1]!.split("## Tools")[0]).toContain("reference/contracts.md#cutting-response-down");
+    expect(read(join(REPO, "SPEC.md")).split("## 3. The Task loop")[1]!.split("## 4.")[0]).toContain("issues/279");
+  });
+
+  test("an unattended run takes its cards from a spec, writes them in the PR and leaves it unmerged until the maintainer accepts them (#290)", () => {
+    const card = read(join(GEN, "reference/add-task.md")).split("## 4. Card")[1]!.split("## 5. Generate")[0]!;
+    for (const s of ["**Without a person to accept it**", "under a `## Cards` heading", "stop and report instead of guessing", "[merge.md](merge.md#3-merge)", "[new.md](new.md#5-push)"]) expect(card).toContain(s);
+    expect(read(join(GEN, "reference/merge.md")).split("## 3. Merge")[1]).toContain("cards taken from a spec");
+    expect(read(join(GEN, "SKILL.md")).split("## Pull requests")[1]).toContain("cards came from a spec");
+    expect(read(join(GEN, "SKILL.md")).split("## The Task loop")[1]!.split("## Rules")[0]).toContain("reference/add-task.md#4-card");
+    expect(read(join(GEN, "reference/new.md")).split("## 5. Push")[1]!.split("## 6.")[0]).toContain("commit, but don't push");
+    // Scoped to its own repo: `new --into` also has a step 5, which pushes and opens a PR.
+    expect(read(join(GEN, "reference/new.md")).split("\n").find((l) => l.startsWith("Done when"))).toContain("In its own repo, with cards taken from a spec");
+    expect(read(join(GEN, "reference/new.md")).split("\n").find((l) => l.startsWith("Done when"))).toContain("Into a shared repo, with cards taken from a spec and no person to accept them, done when its PR is green and reviewed with its cards in its body, unmerged ([add-task.md](add-task.md#4-card))");
+    expect(read(join(GEN, "reference/add-skill.md")).split("\n").find((l) => l.startsWith("Done when"))).toContain("or, when the cards came from a spec with no person to accept them, is green and reviewed with its cards in its body ([add-task.md](add-task.md#4-card))");
+    // add-skill step 1 asks the maintainer before any card exists: an unattended run needs those answers from its spec too.
+    const asked = read(join(GEN, "reference/add-skill.md")).split("## 1. Ask")[1]!.split("## 2. Scaffold")[0]!.split("\n").find((l) => l.startsWith("**With no person to ask**"));
+    for (const s of ["[add-task.md](add-task.md#4-card)", "**never** and **daily check**", "when either is missing, stop here and report instead of guessing", "**Proxy** not given is `no`"]) expect(asked).toContain(s);
+    const spec = read(join(REPO, "SPEC.md"));
+    expect(spec.split("## 3. The Task loop")[1]!.split("## 4.")[0]).toContain("the `never` list and the daily check among them");
+    expect(spec.split("\n").find((l) => l.startsWith("In Claude Code, the agent that runs a mode"))).toContain("cards an unattended run took from a spec");
+    expect(spec.split("## 3. The Task loop")[1]!.split("## 4.")[0]).toContain("issues/290");
+  });
+
+  test("an unattended run stops at the card step when the spec leaves a personal: field's keep, coarsen or drop choice out, and never keeps it by default (#279, #290, review)", () => {
+    const card = read(join(GEN, "reference/add-task.md")).split("## 4. Card")[1]!.split("## 5. Generate")[0]!;
+    const unattended = card.split("\n").find((l) => l.startsWith("**Without a person to accept it**")) ?? "";
+    for (const s of ["on a public site, whether to keep, coarsen or drop a field the card flags `personal:`", "stop and report instead of guessing", "the `personal:` line with the keep, coarsen or drop choice the spec gave for each field"]) expect(unattended).toContain(s);
+    expect(unattended).not.toContain("the maintainer may still choose to coarsen or drop it");
+    const loop = read(join(REPO, "SPEC.md")).split("## 3. The Task loop")[1]!.split("## 4.")[0]!;
+    expect(loop.split("\n").find((l) => l.trim().startsWith("An unattended run, with nobody to accept the cards"))).toContain("and, on a public site, whether to keep, coarsen or drop each field the card flags `personal:`");
+  });
+
+  test("add-task step 5 says how to look at a field's value: from source with a loose schema, on stdout only (#292)", () => {
+    const generate = read(join(GEN, "reference/add-task.md")).split("## 5. Generate")[1]!.split("## 6.")[0]!;
+    for (const s of ["**A choice that depends on what a field holds**", "`z.unknown()`", "SITE_CLI_NONINTERACTIVE=1 bun src/main.ts <noun> <verb>", "on stdout only", "outside the Capture's guards"]) expect(generate).toContain(s);
+    for (const s of ["never put a record's data (the user's or another person's values) in any file, Capture, issue, PR or commit message", "The site's own fixed codes (an enum's values, `__typename` names, status codes) may go into a schema, a constant list in `cli/src/lib/` or a `.describe()`", "(contracts.md#an-operation-the-frontend-never-sends)"]) expect(generate.split("\n").find((l) => l.startsWith("**A choice that depends on what a field holds**"))).toContain(s);
+    const cutting = read(join(GEN, "reference/contracts.md")).split("### Cutting `response` down")[1]!.split("### Persisted queries")[0]!;
+    expect(cutting).toContain("[add-task.md](add-task.md#5-generate)");
+  });
+
   test("contracts.md and call.ts say when a write that got a sign-in page is told to run again (#152)", () => {
     const hosts = read(join(GEN, "reference/contracts.md")).split("\n").find((l) => l.startsWith("- `startUrl`:")) ?? "";
     for (const s of ["(in remote mode, the Owner's new Session)", "no `refresh`, or the renewal does not succeed", "the headless refresh from the profile, never a Chrome window", "already signed in, or neither succeeds", "`next` names `login`"]) expect(hosts).toContain(s);
@@ -419,6 +465,12 @@ describe("SPEC behaviours in the skills", () => {
     const md = read(join(GEN, "starter/skill/SKILL.md"));
     expect(md).toContain("except what the lines at the end of this list name");
     expect(md).not.toContain("does on the site");
+  });
+
+  test("add-task.md closes a forbidden Task's issue naming the entry's why, never saying the user does it on the site (#311)", () => {
+    const para = read(join(GEN, "reference/add-task.md")).split("\n").find((l) => l.includes("`never` list forbids")) ?? "";
+    expect(para).toContain("names the entry's `why`");
+    expect(para).not.toContain("on the site");
   });
 
   test("upgrade's site.ts step says siteTemplateDiff holds both auths' blocks, so a skill takes only its own (#240)", () => {

@@ -419,6 +419,30 @@ describe("regen.ts", () => {
     expect(runTool(toolPath("regen"), ["--help"]).out.notes.join(" ")).toContain("nothing at the plugin level");
   });
 
+  test("a rule's host and except list show in its SKILL.md bullet (#260)", () => {
+    const skill = fakeSkill("never-host-except", "none", { getAccount: "read" });
+    writeFileSync(
+      join(skill, "cli/src/site.ts"),
+      `export default {
+  skill: "shop",
+  auth: "none",
+  needsChrome: false,
+  never: [
+    { method: "POST", path: "/*", except: ["/api/search"], why: "Writing to the site in any way: the skill only reads" },
+    { method: "POST", host: "search.example.test", path: "/1/indexes/:index", why: "Writing to the site in any way: the skill only reads" },
+  ],
+};
+`,
+    );
+    const mdPath = join(skill, "SKILL.md");
+    writeFileSync(mdPath, `${SKILL_MD}\n## When NOT to use\n\n<!-- never:start -->\n<!-- never:end -->\n`);
+    const r = regen(skill);
+    expect(r.code, r.stderr).toBe(0);
+    expect(readFileSync(mdPath, "utf8")).toContain(
+      "<!-- never:start -->\n- Writing to the site in any way: the skill only reads. The CLI never sends `POST /* except /api/search` or `POST /1/indexes/:index on search.example.test`.\n<!-- never:end -->",
+    );
+  });
+
   test("a malformed never list is refused like any site.ts problem (#101)", () => {
     const skill = fakeSkill("never-bad", "none", { getAccount: "read" });
     writeFileSync(join(skill, "cli/src/site.ts"), `export default { skill: "shop", auth: "none", needsChrome: false, never: [{ path: "api/x" }] };\n`);
