@@ -473,18 +473,22 @@ export type JsAssignment = { name: string; json: true; value: unknown; scalar?: 
 
 /** A `//` comment, or an HTML-like `<!--` one, which a classic script also reads as a comment to the line's end (Annex B). */
 const LINE_COMMENT = String.raw`(?:(?://|<!--)[^\n\r\u2028\u2029]*)`;
-/** White space or a whole comment. */
-const BLANK = String.raw`(?:\s|${LINE_COMMENT}(?![^\n\r\u2028\u2029])|/\*(?:[^*]|\*(?!/))*\*/)`;
-/**
- * What goes on with an expression when the next line starts with it: JavaScript puts no `;` before it. Not `,`, which
- * ends any assignment's value (the next name of a `var` list, or the comma operator), nor `++`/`--`: no line break may
- * come before a postfix one, so that line starts a new statement. Nor `<!--`, a comment.
- */
-const GOES_ON = String.raw`(?:[*%.?:\[(=>&|^\x60]|<(?!!--)|\+(?!\+)|-(?!-)|/(?![/*])|!=|(?:in|instanceof)(?![\w$]))`;
 /** JavaScript's white space (any but a line break: NBSP, a form feed, a BOM too) or a block comment on the value's own line. */
 const SAME_LINE = String.raw`(?:[^\S\n\r\u2028\u2029]|/\*(?:[^*\n\r\u2028\u2029]|\*(?!/))*\*/)`;
 /** A block comment with a line break in it (U+2028 and U+2029 are line breaks too): JavaScript reads it as that line break. */
 const LINES_COMMENT = String.raw`/\*(?:[^*\n\r\u2028\u2029]|\*(?!/))*[\n\r\u2028\u2029](?:[^*]|\*(?!/))*\*/`;
+/**
+ * White space or a whole comment. A `-->` with only white space and comments before it on its line is one too, to the
+ * line's end (Annex B).
+ */
+const BLANK = String.raw`(?:\s|${LINE_COMMENT}(?![^\n\r\u2028\u2029])|/\*(?:[^*]|\*(?!/))*\*/|(?=-->)(?<=(?:^|[\n\r\u2028\u2029]|${LINES_COMMENT})${SAME_LINE}*)-->[^\n\r\u2028\u2029]*(?![^\n\r\u2028\u2029]))`;
+/**
+ * What goes on with an expression when the next line starts with it: JavaScript puts no `;` before it. Not `,`, which
+ * ends any assignment's value (the next name of a `var` list, or the comma operator), nor `++`/`--`: no line break may
+ * come before a postfix one, so that line starts a new statement. Nor `<!--`, a comment, nor a `-->` one at a line's start,
+ * which BLANK steps over.
+ */
+const GOES_ON = String.raw`(?:[*%.?:\[(=>&|^\x60]|<(?!!--)|\+(?!\+)|-(?!-)|/(?![/*])|!=|(?:in|instanceof)(?![\w$]))`;
 /**
  * What may follow a value (a literal, a single value, a `JSON.parse(…)` call): the statement ends here, so it is the
  * whole value. A closing bracket ends it too (`(window.a = 5)`). Comments on its line are skipped (a `// …` or

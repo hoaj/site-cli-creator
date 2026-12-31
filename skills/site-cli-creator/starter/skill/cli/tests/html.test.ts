@@ -590,6 +590,22 @@ describe("jsVar: the JSON literal an inline script assigns to a variable (#112)"
     }
   });
 
+  test("a `-->` comment at a line's start is a comment: the line after it still goes on with the value (#313, review)", () => {
+    for (const [script, want] of [
+      ["var a = 5\n-->c\n- 1", null],
+      ['var a = JSON.parse("[1]")\n-->c\n.concat(more)', null],
+      ["var a = [1]\n-->c\n.concat(more)", null],
+      ["var a = 5\n  /* x */ --> c\n* 2", null],
+      // A comment with a line break in it starts a line too.
+      ["var a = 5/*c\nd*/-->c\n? 1 : 2", null],
+      // The comment alone, or a `--` that opens none, ends the value.
+      ["var a = 5\n-->c", 5],
+      ["var a = 5\n--x", 5],
+    ] as const) {
+      expect(read(wrap(script), v("a")), script).toEqual(value(want));
+    }
+  });
+
   test("a literal or JSON.parse payload wins over a single value of the same name, in any script (#256)", () => {
     expect(read(wrap("var state = null;", 'window.state = {"a":1}'), v("state"))).toEqual(value({ a: 1 }));
     expect(read(wrap("var data = 0; window.data = [1]"), v("data"))).toEqual(value([1]));
