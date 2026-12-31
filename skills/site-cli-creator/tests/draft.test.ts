@@ -240,7 +240,7 @@ describe("draftOperation", () => {
 
   test("a POST --allow-read let through drafts as a read, with no trigger(page) note (#259)", async () => {
     const [search] = capture([{ req: { url: `${ORIGIN}/rest/search`, method: "POST", headers: { "content-type": "application/json" }, postData: json({ q: "x", page: 1 }) }, body: { total: 1, hits: [{ id: "1" }] } }], { allowRead: ["/rest/search"] }) as [OperationShape];
-    expect(search).toMatchObject({ effect: "write", allowedRead: true });
+    expect(search).toMatchObject({ effect: "read", allowedRead: true });
     const { source } = draftOperation(search);
     expect(source).toContain('  effect: "read",');
     expect(source).toContain("Let through by --allow-read, so drafted as a read");
@@ -250,7 +250,7 @@ describe("draftOperation", () => {
 
   test("a persisted query --allow-read let through drafts as a read, without the treated-as-a-write comment (#259)", async () => {
     const [apq] = capture([{ req: { url: `${ORIGIN}/graphql`, method: "POST", postData: json({ operationName: "getPlan", variables: {}, extensions: { persistedQuery: { sha256Hash: "ab" } } }) }, body: { data: { getPlan: { name: "x" } } } }], { allowRead: ["getPlan"] }) as [OperationShape];
-    expect(apq).toMatchObject({ effect: "write", effectUnknown: true, allowedRead: true });
+    expect(apq).toMatchObject({ effect: "read", effectUnknown: true, allowedRead: true });
     const { source } = draftOperation(apq);
     expect(source).toContain('  effect: "read",');
     expect(source).toContain("Let through by --allow-read");
@@ -909,6 +909,152 @@ describe("draft-contract.ts", () => {
     expect(other.code).toBe(0);
     expect(other.out.mergedFrom).toBeUndefined();
     expect(other.out.source).not.toContain("z.union");
+  }, 30_000);
+
+  test("#271: a call to a page load's method and path drafts as `METHOD /path (xhr)` with a Fragment file name and is never merged into the page load; alone it keeps `METHOD /path`", () => {
+    const r = new CaptureRecorder({ origin: ORIGIN });
+    for (const [path, resourceType, html] of [
+      ["/webshop?query=x", "document", "<!doctype html><html><body><ul><li><h2>a</h2></li><li><h2>b</h2></li></ul></body></html>"],
+      ["/webshop?query=x&page=2", "xhr", "<li><h2>c</h2></li><li><h2>d</h2></li>"],
+    ] as const) {
+      const plan = r.plan({ method: "GET", url: `${ORIGIN}${path}`, headers: {}, postData: null, resourceType })!;
+      r.record(plan, { response: { status: 200, headers: { "content-type": "text/html" }, body: Buffer.from(html) } });
+    }
+    const [pageOp, callOp] = r.operations() as [OperationShape, OperationShape];
+    const put = (skill: string, task: string, file: string, op: OperationShape) => {
+      const dir = join(work, skill, "captures", task);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, file), JSON.stringify(op));
+      return join(dir, file);
+    };
+
+    const page = put("webshop", "listing-search", "GET-webshop.shape.json", pageOp);
+    const call = put("webshop", "listing-search", "GET-webshop-xhr.shape.json", callOp);
+    const drafted = run(call).out;
+    expect(drafted).toMatchObject({ operation: "GET /webshop (xhr)", file: "src/operations/getWebshopFragment.ts" });
+    expect(drafted.mergedFrom).toBeUndefined();
+    expect(drafted.source).toContain('name: "GET /webshop (xhr)"');
+    expect(drafted.source).toContain('path: "/webshop"');
+    const named = run(call, "--name", "x");
+    expect(named.code).toBe(1);
+    expect(named.out.error.message).toContain('a REST Operation\'s name is "GET /webshop (xhr)"');
+    expect(named.out.error.message).toContain("operations/getWebshopFragment.ts");
+    const loaded = run(page).out;
+    expect(loaded).toMatchObject({ operation: "GET /webshop", file: "src/operations/getWebshop.ts" });
+    expect(loaded.mergedFrom).toBeUndefined();
+
+    put("webshop2", "a", "GET-webshop.shape.json", pageOp);
+    const apart = run(put("webshop2", "b", "GET-webshop.shape.json", callOp)).out;
+    expect(apart.operation).toBe("GET /webshop (xhr)");
+    expect(apart.mergedFrom).toBeUndefined();
+
+    const alone = run(put("webshop3", "c", "GET-webshop.shape.json", callOp)).out;
+    expect(alone).toMatchObject({ operation: "GET /webshop", file: "src/operations/getWebshop.ts" });
+
+    expect(operationFileName("GET /api/items (xhr)")).toBe("listItemsFragment");
+  }, 30_000);
+
+  test("#271 review: a call whose shape file is its -xhr file drafts as `METHOD /path (xhr)` with no page load beside it; a path that ends in xhr is no such file", () => {
+    const r = new CaptureRecorder({ origin: ORIGIN });
+    const plan = r.plan({ method: "GET", url: `${ORIGIN}/webshop?page=2`, headers: {}, postData: null, resourceType: "xhr" })!;
+    r.record(plan, { response: { status: 200, headers: { "content-type": "text/html" }, body: Buffer.from("<li><h2>c</h2></li><li><h2>d</h2></li>") } });
+    const [callOp] = r.operations() as [OperationShape];
+    const put = (skill: string, task: string, file: string, op: OperationShape) => {
+      const dir = join(work, skill, "captures", task);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, file), JSON.stringify(op));
+      return join(dir, file);
+    };
+    expect(run(put("webshop4", "d", "GET-webshop-xhr.shape.json", callOp)).out).toMatchObject({ operation: "GET /webshop (xhr)", file: "src/operations/getWebshopFragment.ts" });
+
+    const [api] = capture([{ req: { url: `${ORIGIN}/api/xhr` }, body: { id: "x" } }]);
+    expect(run(put("xhrpath", "e", "GET-api-xhr.shape.json", api!)).out.operation).toBe("GET /api/xhr");
+  }, 30_000);
+
+  test("#315: a persisted query an older Capture let through as a hash (effect write, allowedRead) merges with another Task's text query and drafts as a read", () => {
+    const post = (body: unknown) => ({ url: `${ORIGIN}/graphql`, method: "POST", headers: { "content-type": "application/json" }, postData: json(body) });
+    const [hashOnly] = capture([{ req: post({ operationName: "getPlan", variables: {}, extensions: { persistedQuery: { sha256Hash: "ab" } } }), body: { data: { getPlan: { name: "x" } } } }], { allowRead: ["getPlan"] });
+    const [text] = capture([{ req: post({ operationName: "getPlan", query: "query getPlan { getPlan { name } }", variables: {} }), body: { data: { getPlan: { name: "x" } } } }]);
+    const [a, b] = ([["plan-a", { ...hashOnly!, effect: "write" }], ["plan-b", text]] as const).map(([task, op]) => {
+      const dir = join(work, "plan", "captures", task);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "getPlan.shape.json"), JSON.stringify(op));
+      return join(dir, "getPlan.shape.json");
+    });
+    const first = run(a!).out;
+    expect(first.mergedFrom).toEqual(["captures/plan-b/getPlan.shape.json"]);
+    expect(first.source).toContain('  effect: "read",');
+    expect(first.source).toContain("Let through by --allow-read");
+    expect(run(b!).out.source).toContain('  effect: "read",');
+  }, 30_000);
+
+  test("#317: in a Capture marked scriptFailed, the write that went through (index.json wrote) drafts with a warning; any other shape is refused, saying the write was already sent", () => {
+    const [write] = capture([{ req: { url: `${ORIGIN}/api/notes`, method: "POST", headers: { "content-type": "application/json" }, postData: json({ text: "x" }) }, body: { id: "n-1" } }]);
+    const [read] = capture([{ req: { url: `${ORIGIN}/api/me` }, body: { id: "x" } }]);
+    const dir = join(work, "sent", "captures", "note-add");
+    mkdirSync(dir, { recursive: true });
+    const writeFile = join(dir, "POST-api-notes.shape.json");
+    const readFile = join(dir, "GET-api-me.shape.json");
+    writeFileSync(writeFile, JSON.stringify(write));
+    writeFileSync(readFile, JSON.stringify(read));
+    writeFileSync(
+      join(dir, "index.json"),
+      JSON.stringify({
+        task: "note-add",
+        scriptFailed: true,
+        write: true,
+        wrote: "POST /api/notes",
+        operations: [
+          { operation: "POST /api/notes", effect: "write", file: "POST-api-notes.shape.json" },
+          { operation: "GET /api/me", effect: "read", file: "GET-api-me.shape.json" },
+        ],
+      }),
+    );
+    const sent = run(writeFile);
+    expect(sent.code, JSON.stringify(sent.out)).toBe(0);
+    expect(sent.out.operation).toBe("POST /api/notes");
+    expect(sent.out.warnings[0]).toContain("--script failed after its write POST /api/notes went through");
+    const other = run(readFile);
+    expect(other.code).toBe(1);
+    expect(other.out.error.message).toContain(
+      "capture the Task again first. Its write POST /api/notes went through before the script failed, so a fresh --write Capture would send it again: draft that write from this Capture first (POST-api-notes.shape.json)",
+    );
+    writeFileSync(writeFile, JSON.stringify({ ...write, responses: [] }));
+    expect(run(writeFile).code).toBe(1);
+  }, 30_000);
+
+  test("#317 review: in a failed Capture, a write that went through without its answer is never offered for drafting: drafting it, or any other shape, says it cannot be drafted and to tell the user", () => {
+    const [write] = capture([{ req: { url: `${ORIGIN}/api/notes`, method: "POST", headers: { "content-type": "application/json" }, postData: json({ text: "x" }) }, body: { id: "n-1" } }]);
+    const [read] = capture([{ req: { url: `${ORIGIN}/api/me` }, body: { id: "x" } }]);
+    const dir = join(work, "sent-unanswered", "captures", "note-add");
+    mkdirSync(dir, { recursive: true });
+    const writeFile = join(dir, "POST-api-notes.shape.json");
+    const readFile = join(dir, "GET-api-me.shape.json");
+    writeFileSync(writeFile, JSON.stringify({ ...write, responses: [] }));
+    writeFileSync(readFile, JSON.stringify(read));
+    writeFileSync(
+      join(dir, "index.json"),
+      JSON.stringify({
+        task: "note-add",
+        scriptFailed: true,
+        write: true,
+        wrote: "POST /api/notes",
+        operations: [
+          { operation: "POST /api/notes", effect: "write", file: "POST-api-notes.shape.json" },
+          { operation: "GET /api/me", effect: "read", file: "GET-api-me.shape.json" },
+        ],
+      }),
+    );
+    const sent = run(writeFile);
+    expect(sent.code).toBe(1);
+    expect(sent.out.error.message).toContain("was recorded without its answer, so draft-contract cannot draft it");
+    expect(sent.out.error.message).toContain("tell the user before");
+    expect(sent.out.error.message).not.toContain("draft that write from this Capture first");
+    const other = run(readFile);
+    expect(other.code).toBe(1);
+    expect(other.out.error.message).toContain("capture the Task again first");
+    expect(other.out.error.message).toContain("POST /api/notes went through before the script failed but was recorded without its answer");
+    expect(other.out.error.message).not.toContain("(POST-api-notes.shape.json)");
   }, 30_000);
 
   test("--help prints the usage and every flag's meaning, exit 0", () => {
