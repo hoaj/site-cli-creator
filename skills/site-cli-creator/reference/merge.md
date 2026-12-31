@@ -28,7 +28,7 @@ Fix every finding that holds up, with a red test first for a bug, push, and go b
 
 ## 3. Merge
 
-**Stop and ask the maintainer first** when the mode left a decision to them that they have not made: a major change (a renamed or removed command or output field, a changed type), a loosened `output` schema, or a file an `upgrade` lists under "Left for the maintainer". The answer settles the decision; the merge is still yours. When the answer changes the branch, commit and push it and go back to step 1, then review that change (step 2).
+**Stop and ask the maintainer first** when the mode left a decision to them that they have not made: a major change (a renamed or removed command or output field, a changed type), a loosened `output` schema, a file an `upgrade` lists under "Left for the maintainer", or cards taken from a spec with no person to accept them ([add-task.md](add-task.md#4-card)), until the maintainer accepts them in the PR. The answer settles the decision; the merge is still yours. When the answer changes the branch, commit and push it and go back to step 1, then review that change (step 2). An unattended run ends at this stop, with the PR green, reviewed and unmerged, and says so in its report.
 
 ```sh
 git fetch origin && bun run version-check origin/main && \

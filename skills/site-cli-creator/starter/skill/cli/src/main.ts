@@ -15,7 +15,7 @@ import { checkSession, mcpServer, mcpTools } from "./runtime/mcp-tools";
 import { hashPassword, MIN_PASSWORD_LENGTH, remoteConfig } from "./runtime/remote-config";
 import { selftest } from "./runtime/selftest";
 import { ensureStateDir, migrateStateDir, newStateDir, stateDir, stateDirMove } from "./runtime/session";
-import { siteProblems, type Site } from "./runtime/site";
+import { siteProblems, siteUrl, type Site } from "./runtime/site";
 import { afterWrite, assertOutputSchemas, defaultDeps, failed, ok, runTask, signedIn, type App, type RunResult } from "./runtime/task";
 
 // Where these lived before 0.27.0: a plugin's own code or tests may import them from here.
@@ -48,7 +48,7 @@ export async function run(argv: string[], app: App): Promise<RunResult> {
   let deps: Deps | undefined;
   let client: Client | undefined;
   try {
-    const problems = siteProblems(site);
+    const problems = siteProblems(site, app.operations);
     if (problems.length) throw new ContractError(`site.ts: ${problems.join("; ")}`);
     const { words, flags, account, confirm } = splitGlobals(argv);
     const commandWords = words.slice(0, 2).join(" ");
@@ -138,7 +138,7 @@ async function runLogin(client: Client, profile: string | undefined): Promise<Ru
   const { site } = client;
   if (profile === undefined) {
     const session = await client.signIn(false);
-    if (!session) throw new Failure("session", `Sign-in to ${site.origin} did not complete; run login again and finish signing in in the Chrome window.`);
+    if (!session) throw new Failure("session", `Sign-in to ${siteUrl(site)} did not complete; run login again and finish signing in in the Chrome window.`);
     return ok(signedIn(client, session));
   }
   // Reuse a sign-in another Chrome profile holds (the Capture's), headless: the user signs in once.
@@ -146,7 +146,7 @@ async function runLogin(client: Client, profile: string | undefined): Promise<Ru
   if (!session) {
     throw new Failure(
       "session",
-      `The sign-in in ${profile} did not carry over to ${site.origin} (none there, expired, or not kept in cookies); run login without --from-profile and sign in in the Chrome window.`,
+      `The sign-in in ${profile} did not carry over to ${siteUrl(site)} (none there, expired, or not kept in cookies); run login without --from-profile and sign in in the Chrome window.`,
     );
   }
   return ok(signedIn(client, session, { fromProfile: true }));

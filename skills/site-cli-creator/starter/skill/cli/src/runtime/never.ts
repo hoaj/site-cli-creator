@@ -6,49 +6,67 @@ import { ContractError, type Surface } from "./envelope";
 import { stripNoise, topLevelDefinitions } from "./graphql";
 import { onSiteDomain, siteDomain } from "./hosts";
 import type { Method, Operation } from "./operation";
-import type { Auth, Fetch, NeverRule, Site } from "./site";
+import type { Auth, Env, Fetch, NeverRule, Site } from "./site";
 
 const METHODS: string[] = ["GET", "POST", "PUT", "PATCH", "DELETE"] satisfies Method[];
 const GRAPHQL_NAME = /^[_A-Za-z][_0-9A-Za-z]*$/;
+const HOST_NAME = /^[a-z0-9_-]+(?:\.[a-z0-9_-]+)*$/i;
+/** A path segment that stands for exactly one segment, the Contract's path-variable spelling. */
+const SEGMENT = /^:[A-Za-z_][A-Za-z0-9_]*$/;
 
 /** Problems with site.never, for siteProblems. */
 export function neverListProblems(list: unknown): string[] {
   if (list === undefined) return [];
-  if (!Array.isArray(list)) return ["never must be a list of { method?, path, why } or { graphql, why }"];
+  if (!Array.isArray(list)) return ["never must be a list of { method?, host?, path, except?, why } or { graphql, why }"];
   const out: string[] = [];
   list.forEach((raw, i) => {
     const at = `never[${i}]`;
-    if (!raw || typeof raw !== "object") return out.push(`${at} must be { method?, path, why } or { graphql, why }`);
+    if (!raw || typeof raw !== "object") return out.push(`${at} must be { method?, host?, path, except?, why } or { graphql, why }`);
     const r = raw as Record<string, unknown>;
     if (typeof r.why !== "string" || r.why.trim() === "") out.push(`${at} needs a why: what the request does and why the CLI never sends it`);
     const hasPath = r.path !== undefined;
     const hasGraphql = r.graphql !== undefined;
     if (!hasPath && !hasGraphql) return out.push(`${at} needs a path or a graphql name`);
     if (hasPath && hasGraphql) return out.push(`${at} takes a path or a graphql name, not both`);
-    if (hasGraphql && r.method !== undefined) return out.push(`${at}.method goes only with a path: a graphql entry matches every request that carries the name`);
+    const pathOnly = hasGraphql ? ["method", "host", "except"].find((key) => r[key] !== undefined) : undefined;
+    if (pathOnly) return out.push(`${at}.${pathOnly} goes only with a path: a graphql entry matches every request that carries the name`);
     if (hasPath && !(typeof r.path === "string" && r.path.startsWith("/"))) out.push(`${at}.path must start with /`);
     else if (hasPath && /[?#]/.test(r.path as string)) out.push(`${at}.path is a URL path only: no ? or # (the query string and fragment are never matched)`);
     if (r.method !== undefined && !(typeof r.method === "string" && METHODS.includes(r.method))) out.push(`${at}.method must be GET, POST, PUT, PATCH or DELETE`);
+    if (r.host !== undefined && !(typeof r.host === "string" && HOST_NAME.test(r.host))) out.push(`${at}.host must be a host name such as www.example.com: no scheme, port, path or *`);
+    if (r.except !== undefined && !Array.isArray(r.except)) out.push(`${at}.except must be a list of paths, each starting with /`);
+    else if (Array.isArray(r.except)) {
+      r.except.forEach((e, j) => {
+        if (!(typeof e === "string" && e.startsWith("/"))) out.push(`${at}.except[${j}] must start with /`);
+        else if (/[?#]/.test(e)) out.push(`${at}.except[${j}] is a URL path only: no ? or # (the query string and fragment are never matched)`);
+      });
+    }
     if (hasGraphql && !(typeof r.graphql === "string" && GRAPHQL_NAME.test(r.graphql))) out.push(`${at}.graphql must be a GraphQL operation name`);
   });
   return out;
 }
 
-/** How a rule is named in messages, help and SKILL.md: `POST /api/order/place*`, `/api/x` (any method), `GraphQL PlaceOrder`. */
+/**
+ * How a rule is named in messages, help and SKILL.md: `POST /api/order/place*`, `/api/x` (any method),
+ * `POST /1/indexes/:index on search.example.com`, `POST /* except /api/search`, `GraphQL PlaceOrder`.
+ */
 export function neverRuleLabel(rule: NeverRule): string {
   if (rule.graphql !== undefined) return `GraphQL ${rule.graphql}`;
-  return rule.method ? `${rule.method} ${rule.path}` : rule.path!;
+  const host = rule.host ? ` on ${rule.host}` : "";
+  const except = rule.except?.length ? ` except ${rule.except.join(", ")}` : "";
+  return `${rule.method ? `${rule.method} ` : ""}${rule.path}${host}${except}`;
 }
 
 export const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 const globs = new Map<string, RegExp>();
 
-/** A path glob as a RegExp over a whole path: `*` is any run of characters, `/` included; case-insensitive. Compiled once. */
+/** A path glob as a RegExp over a whole path: `*` is any run of characters, `/` included; a whole `:name` segment is one segment (`[^/]+`); case-insensitive. Compiled once. */
 function globRe(path: string): RegExp {
   let re = globs.get(path);
   if (!re) {
-    re = new RegExp(`^${path.replace(/\/+$/, "").split("*").map(escapeRegExp).join(".*")}/?$`, "i");
+    const segments = path.replace(/\/+$/, "").split("/");
+    re = new RegExp(`^${segments.map((s) => (SEGMENT.test(s) ? "[^/]+" : s.split("*").map(escapeRegExp).join(".*"))).join("/")}/?$`, "i");
     globs.set(path, re);
   }
   return re;
@@ -57,13 +75,18 @@ function globRe(path: string): RegExp {
 /**
  * A request path as a server may read it: percent-escapes decoded (an encoded `/` included), repeated
  * slashes collapsed and `.`/`..` segments resolved, so a variable holding `x/../../order/place` does
- * not walk past a rule.
+ * not walk past a rule. With `keepSlash` an encoded `/` stays encoded inside its segment, as a server
+ * that splits before it decodes reads it.
  */
-function normalPath(pathname: string): string {
-  let p = pathname;
-  try {
-    p = decodeURIComponent(pathname);
-  } catch {}
+function normalPath(pathname: string, keepSlash = false): string {
+  const decode = (s: string) => {
+    try {
+      return decodeURIComponent(s);
+    } catch {
+      return s;
+    }
+  };
+  const p = keepSlash ? pathname.split(/(%2f)/i).map((s, i) => (i % 2 ? s : decode(s))).join("") : decode(pathname);
   const segments: string[] = [];
   for (const segment of p.split("/")) {
     if (segment === "..") segments.pop();
@@ -74,8 +97,19 @@ function normalPath(pathname: string): string {
 
 const methodMatches = (rule: NeverRule, method: string) => !rule.method || rule.method === method.toUpperCase();
 const nameMatches = (rule: NeverRule, names: string[]) => rule.graphql !== undefined && names.some((n) => n.toLowerCase() === rule.graphql!.toLowerCase());
-const ruleMatches = (rule: NeverRule, method: string, path: string, names: string[]) =>
-  rule.path !== undefined ? methodMatches(rule, method) && globRe(rule.path).test(path) : nameMatches(rule, names);
+/** A host name as DNS reads it: lower-case, one trailing dot dropped (`search.example.com.` is `search.example.com`). */
+const bareHost = (host: string) => host.toLowerCase().replace(/\.$/, "");
+const originHost = (site: Site) => (URL.canParse(site.origin) ? bareHost(new URL(site.origin).hostname) : "");
+/** The effective origin's host under SITE_CLI_TEST=1 with SITE_CLI_ORIGIN (effectiveOrigin in site.ts, which never.ts cannot import: site.ts imports never.ts), else undefined. */
+const testOriginHost = (env: Env) => {
+  const origin = env.SITE_CLI_TEST === "1" ? env.SITE_CLI_ORIGIN : undefined;
+  return origin && URL.canParse(origin) ? bareHost(new URL(origin).hostname) : undefined;
+};
+const hostMatches = (rule: NeverRule, hosts: string[]) => rule.host === undefined || hosts.includes(bareHost(rule.host));
+const pathMatches = (rule: NeverRule, path: string) => globRe(rule.path!).test(path) && !(rule.except ?? []).some((e) => globRe(e).test(path));
+/** A path rule holds when it matches any form of the path, with no except entry covering that same form. */
+const ruleMatches = (rule: NeverRule, method: string, hosts: string[], paths: string[], names: string[]) =>
+  rule.path !== undefined ? methodMatches(rule, method) && hostMatches(rule, hosts) && paths.some((p) => pathMatches(rule, p)) : nameMatches(rule, names);
 
 /**
  * The root fields of every mutation in a GraphQL document, aliases resolved: `placeOrder` in
@@ -163,11 +197,12 @@ function bodyNames(body: string): string[] {
 }
 
 /**
- * The rule a request breaks, if any: a path rule by method and path (on any host), a GraphQL rule by
- * any operation name the request carries (a JSON body or batch, a form body, a raw GraphQL body, or a
- * GET's query string).
+ * The rule a request breaks, if any: a path rule by method and path, on the rule's host (one trailing
+ * dot ignored; any host without one; a request to the test origin under SITE_CLI_ORIGIN counts as on
+ * the origin's host) and not on a path an except entry covers; a GraphQL rule by any operation name the
+ * request carries (a JSON body or batch, a form body, a raw GraphQL body, or a GET's query string).
  */
-export function forbiddenRequest(site: Site, req: { method: string; url: string; body?: string }): NeverRule | undefined {
+export function forbiddenRequest(site: Site, req: { method: string; url: string; body?: string }, env: Env = process.env): NeverRule | undefined {
   const list = rules(site);
   if (list.length === 0) return undefined;
   let url: URL;
@@ -176,7 +211,9 @@ export function forbiddenRequest(site: Site, req: { method: string; url: string;
   } catch {
     return undefined;
   }
-  const path = normalPath(url.pathname);
+  const paths = [normalPath(url.pathname), normalPath(url.pathname, true)];
+  const host = bareHost(url.hostname);
+  const hosts = host === testOriginHost(env) ? [host, originHost(site)] : [host];
   // Names are read only when a GraphQL rule needs them: most requests are no GraphQL.
   const names: string[] = [];
   if (list.some((r) => r.graphql !== undefined)) {
@@ -186,12 +223,14 @@ export function forbiddenRequest(site: Site, req: { method: string; url: string;
     if (query) names.push(...graphqlNames({ query }));
     if (req.body) names.push(...bodyNames(req.body));
   }
-  return list.find((r) => ruleMatches(r, req.method, path, names));
+  return list.find((r) => ruleMatches(r, req.method, hosts, paths, names));
 }
 
 /**
- * The rule an Operation's declared request breaks, if any. A REST template matches when the rule's
- * glob covers the template as written (`/api/orders/*` covers `/api/orders/:id`). A template that only
+ * The rule an Operation's declared request breaks, if any, on the host it is sent to: its rest.host when it
+ * names one (#263), else the origin's. A REST template matches
+ * when the rule's glob covers the template as written (`/api/orders/*` and `/api/orders/:x` cover
+ * `/api/orders/:id`); an except entry that covers the template lets it pass. A template that only
  * some variables fill to a forbidden path (`/api/order/:step` with step "place") is left to the
  * runtime, which checks the request it builds: refusing it here would refuse every read of
  * `/api/order/:id` as well. A GraphQL Operation is a POST to site.graphqlPath carrying its name and
@@ -199,14 +238,15 @@ export function forbiddenRequest(site: Site, req: { method: string; url: string;
  */
 export function forbiddenOperation(site: Site, op: Operation): NeverRule | undefined {
   const list = rules(site);
+  const hosts = [originHost(site)];
   if (op.graphql !== undefined) {
     const names = [op.name, ...graphqlNames({ query: op.graphql })];
     const path = site.graphqlPath ?? "/graphql";
-    return list.find((r) => ruleMatches(r, "POST", path, names));
+    return list.find((r) => ruleMatches(r, "POST", hosts, [path], names));
   }
   if (!op.rest) return undefined;
-  const { method, path } = op.rest;
-  return list.find((r) => ruleMatches(r, method, path, []));
+  const { method, path, host } = op.rest;
+  return list.find((r) => ruleMatches(r, method, typeof host === "string" ? [bareHost(host)] : hosts, [path], []));
 }
 
 const describeRule = (rule: NeverRule) => `${neverRuleLabel(rule)} (${rule.why})`;
@@ -305,20 +345,26 @@ const isPunct = (t: Token | undefined, chars: string) => t?.kind === "punct" && 
 /**
  * The request paths a source text names: each string literal that is a path, or a URL or a template
  * whose origin (a scheme and host, or a leading `${…}`) is taken off, cut at `?` or `#`, with no space
- * in it outside a `${…}`. `at` is where the literal stands. Comments, regexes, other text and a
+ * in it outside a `${…}`. `at` is where the literal stands. A URL's host is kept; a path or a template
+ * led by `${…}` has none (the origin's). Comments, regexes, other text and a
  * literal like `//host`, `../lib/x` or a message with a path in it name none.
  */
-function sourcePaths(toks: Token[]): { path: string; at: number }[] {
-  const out: { path: string; at: number }[] = [];
+function sourcePaths(toks: Token[]): { path: string; at: number; host?: string }[] {
+  const out: { path: string; at: number; host?: string }[] = [];
   for (const t of toks) {
     if (t.kind !== "string") continue;
-    const rest = t.text.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]*/i, "").replace(/^(?:\$\{[^}]*\})+/, "");
+    const origin = /^[a-z][a-z0-9+.-]*:\/\/([^/]*)/i.exec(t.text);
+    const rest = (origin ? t.text.slice(origin[0].length) : t.text).replace(/^(?:\$\{[^}]*\})+/, "");
     if (!rest.startsWith("/") || rest.startsWith("//")) continue;
     const path = rest.split(/[?#]/)[0]!;
-    if (!/\s/.test(path.replace(/\$\{[^}]*\}/g, ""))) out.push({ path: path.replace(/\/{2,}/g, "/"), at: t.at });
+    if (!/\s/.test(path.replace(/\$\{[^}]*\}/g, ""))) out.push({ path: path.replace(/\/{2,}/g, "/"), at: t.at, host: origin ? hostOf(origin[1]!) : undefined });
   }
   return out;
 }
+
+/** The host name of a URL literal's authority; undefined when a `${…}` is in it. */
+const hostOf = (authority: string) =>
+  authority.includes("${") || !URL.canParse(`http://${authority}`) ? undefined : bareHost(new URL(`http://${authority}`).hostname);
 
 const METHOD = /^(GET|POST|PUT|PATCH|DELETE)$/i;
 /** How far from a path a quoted method may stand to be that request's method (a Contract's rest, a fetch's init). */
@@ -351,7 +397,8 @@ function namesGraphql(toks: Token[], name: string): boolean {
 /**
  * One line per source file that names a request site.never forbids, matched as the runtime would,
  * in its string literals only (a comment, a regex or a division names no request):
- * - a path rule: a request path a literal holds (sourcePaths) that the rule's glob covers, the same
+ * - a path rule: a request path a literal holds (sourcePaths), on the rule's host (a literal URL's
+ *   host, else the origin's), that the rule's glob covers and none of its except entries, the same
  *   anchored, case-insensitive glob the runtime uses (`*` covers `:id` and `${id}` written in a
  *   template, and `/*` every path), and for a rule with a method, sent with that method: the quoted
  *   method nearest to it, else GET. So a GET of /api/cart next to a POST /api/cart rule, or a POST of
@@ -362,14 +409,14 @@ function namesGraphql(toks: Token[], name: string): boolean {
  */
 export function neverInSource(site: Site, files: { path: string; text: string }[]): string[] {
   const list = rules(site);
+  const home = originHost(site);
   return files.flatMap((f) => {
     const toks = tokens(f.text);
     const paths = sourcePaths(toks);
     return list
       .filter((rule) => {
         if (rule.path === undefined) return namesGraphql(toks, rule.graphql!);
-        const glob = globRe(rule.path);
-        return paths.some((p) => glob.test(p.path) && (!rule.method || methodNear(toks, p.at) === rule.method));
+        return paths.some((p) => hostMatches(rule, [p.host ?? home]) && pathMatches(rule, p.path) && (!rule.method || methodNear(toks, p.at) === rule.method));
       })
       .map((rule) => `${f.path} names ${describeRule(rule)}`);
   });
@@ -504,12 +551,12 @@ export function guardFetch(site: Site, fetch: Fetch, onRefuse?: (refused: NeverS
   return guarded;
 }
 
-/** The `next` of a NeverSent envelope: the user does this on the site; a command that tried it is a bug. */
+/** The `next` of a NeverSent envelope: stop and tell the user the CLI never does this, in the words of the rule's why (#311); a command that tried it is a bug. */
 export function neverNext(rule: NeverRule, site: { plugin: string; skill: string }, surface: Surface): string {
   const kind = surface === "mcp" ? "MCP server" : "CLI";
   const workaround = surface === "mcp" ? "other tools, raw calls or the browser" : "raw calls, curl or the browser";
   const tried = surface === "mcp" ? "A tool that tries it" : "A command that tries it";
-  return `Stop: the ${site.skill} ${kind} never sends this request (${rule.why}). Tell the user to do it on the site themselves. Do not work around it with ${workaround}. ${tried} is a bug: offer to file it through the ${site.plugin}-feedback skill, passing this whole envelope, and file it only if the user says yes.`;
+  return `Stop: the ${site.skill} ${kind} never sends this request (${rule.why}). Tell the user the ${kind} does not do this and why, in the words of that reason. Do not work around it with ${workaround}. ${tried} is a bug: offer to file it through the ${site.plugin}-feedback skill, passing this whole envelope, and file it only if the user says yes.`;
 }
 
 /**

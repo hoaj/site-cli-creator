@@ -8,7 +8,7 @@ import { defineCommand } from "../src/runtime/command";
 import { Failure } from "../src/runtime/envelope";
 import { serveStdio } from "../src/runtime/mcp";
 import { saveSession } from "../src/runtime/session";
-import { callTool, fakeFetch, happySite, json, listTools as tools, loginSite, makeApp, makeDeps, makeSite, rpc as request, tempHome, textOf } from "./helpers";
+import { callTool, fakeFetch, happySite, json, listTools as tools, loginSite, makeApp, makeDeps, makeSite, ORIGIN, rpc as request, tempHome, textOf } from "./helpers";
 
 let home: ReturnType<typeof tempHome>;
 beforeEach(() => (home = tempHome()));
@@ -41,6 +41,18 @@ describe("initialize", () => {
     const res: any = await server.handle(request("initialize", { protocolVersion: "1999-01-01", capabilities: {}, clientInfo: { name: "t", version: "0" } }));
     expect(res.result.protocolVersion).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     expect(res.result.protocolVersion).not.toBe("1999-01-01");
+  });
+
+  test("the instructions name site.ts's site, the origin when it has none (#308)", async () => {
+    const instructions = async (site: ReturnType<typeof makeSite>) => {
+      const server = mcpServer(makeApp(site, makeDeps(fakeFetch(happySite).fetch, home.dir).deps));
+      const res: any = await server.handle(request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "0" } }));
+      return res.result.instructions as string;
+    };
+    const named = await instructions(makeSite({ site: "https://www.acme.example" }));
+    expect(named).toContain("These tools run Tasks on https://www.acme.example;");
+    expect(named).not.toContain(ORIGIN);
+    expect(await instructions(makeSite())).toContain(`These tools run Tasks on ${ORIGIN};`);
   });
 
   test("notifications get no answer; ping gets an empty result", async () => {
@@ -86,6 +98,18 @@ describe("tools/list", () => {
 });
 
 describe("tools/call", () => {
+  test("sign-in messages name site.ts's site (#308)", async () => {
+    const { server } = await serverFor(loginSite({ site: "https://www.acme.example" }), happySite, [null]);
+    rmSync(join(home.dir, "session.json"));
+    const read: any = await callTool(server, "products_show");
+    const missing = (textOf(read) as any).error.message as string;
+    expect(missing).toContain("There is no sign-in to https://www.acme.example yet");
+    const login: any = await callTool(server, "login");
+    const failed = (textOf(login) as any).error.message as string;
+    expect(failed).toContain("Sign-in to https://www.acme.example did not complete");
+    for (const message of [missing, failed]) expect(message).not.toContain(ORIGIN);
+  });
+
   test("a read Task returns the command's result as text and structured content", async () => {
     const { server } = await serverFor();
     const result = await callTool(server, "products_show", { all: true });

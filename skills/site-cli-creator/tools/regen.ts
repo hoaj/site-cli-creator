@@ -4,7 +4,9 @@
 // SKILL.md command table from the CLI's own `help` (SPEC §3 step 5) and its
 // site.never list under "When NOT to use". Only commands/ files that
 // default-export a command are registered. A Contract whose request site.never
-// forbids is refused before anything is written (SPEC §6). Each of the three files
+// forbids is refused before anything is written (SPEC §6), and so is one whose
+// rest.host is off the site's domain (#263). Two operations/ files with
+// one name are refused before anything is written too (#271). Each of the three files
 // is written only when its content changes (`changed` in the JSON), nothing at the
 // plugin level; warnings and hints are in the JSON only.
 
@@ -28,10 +30,11 @@ import {
   setNeedsChrome,
   SHARED_CODE_HOME,
 } from "./lib/regen";
+import { restHostProblems } from "../starter/skill/cli/src/runtime/hosts";
 import { listsWithoutContainer, noContainerWarning } from "../starter/skill/cli/src/runtime/html";
 import { neverCheckable, neverCheckedWarning } from "../starter/skill/cli/src/runtime/needs";
 import { neverList, neverListProblems, neverProblems } from "../starter/skill/cli/src/runtime/never";
-import type { Operation } from "../starter/skill/cli/src/runtime/operation";
+import { notFoundProblem, type Operation } from "../starter/skill/cli/src/runtime/operation";
 import type { Site } from "../starter/skill/cli/src/runtime/site";
 import { parseJson } from "./lib/shape";
 
@@ -121,14 +124,22 @@ await runTool(async () => {
   if (neverBad.length) fail(`site.ts: ${neverBad.join("; ")}`);
   const operations: { name: string; effect: string }[] = [];
   const forbidden: string[] = [];
+  const hostBad: string[] = [];
+  const notFoundBad: string[] = [];
+  /** The files that export each name. */
+  const byName = new Map<string, string[]>();
   /** A WebMCP Operation's tool is called from Chrome (#247). */
   let webmcp = false;
   for (const file of operationFiles) {
     const op = await defaultExport(join(paths.operations, file));
     if (op.effect !== "read" && op.effect !== "write") fail(`operations/${file}: effect must be "read" or "write"`);
     operations.push({ name: String(op.name), effect: op.effect });
+    byName.set(String(op.name), [...(byName.get(String(op.name)) ?? []), file]);
     if (op.webmcp) webmcp = true;
     for (const problem of neverProblems(site as unknown as Site, [op as unknown as Operation])) forbidden.push(`operations/${file}: ${problem}`);
+    for (const problem of restHostProblems(site.origin, [op as unknown as Operation])) hostBad.push(`operations/${file}: ${problem}`);
+    const notFound = notFoundProblem(op as unknown as Operation, site as unknown as Site);
+    if (notFound) notFoundBad.push(`operations/${file}: ${notFound}`);
     // The same rule and text as the Starter's `check` (runtime/needs.ts).
     const never = op.effect === "read" ? neverCheckable(op) : undefined;
     if (never) warnings.push(neverCheckedWarning(String(op.name), never));
@@ -137,11 +148,19 @@ await runTool(async () => {
       for (const path of listsWithoutContainer(html.fields as Parameters<typeof listsWithoutContainer>[0])) warnings.push(noContainerWarning(String(op.name), path));
     }
   }
+  const shared = [...byName].filter(([, files]) => files.length > 1);
+  if (shared.length) {
+    fail(
+      `${shared.map(([name, files]) => `${files.map((f) => `operations/${f}`).join(" and ")} export the same name "${name}"`).join("; ")}: each Operation needs a name of its own, which the Fingerprint, check --op and needs.from key on. When one is a page load and the other a call (XHR or fetch) to the same method and path, name the call "<METHOD /path> (xhr)" (reference/add-task.md, 5. Generate). Nothing was written.`,
+    );
+  }
   if (forbidden.length) {
     fail(
       `site.ts's never list forbids these Operations: ${forbidden.join("; ")}. Delete each such Operation and the commands that use it (the CLI never sends these requests), then run regen again. Nothing was written.`,
     );
   }
+  if (hostBad.length) fail(`${hostBad.join("; ")}. Fix rest.host in each such Operation, then run regen again. Nothing was written.`);
+  if (notFoundBad.length) fail(`these Operations declare a notFound the CLI cannot use: ${notFoundBad.join("; ")}. Fix each notFound (contracts.md, Contracts), then run regen again. Nothing was written.`);
   const changed: string[] = [];
   const put = (file: string, label: string, content: string) => {
     if (existsSync(file) && readFileSync(file, "utf8") === content) return;

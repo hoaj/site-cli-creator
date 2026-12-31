@@ -7,7 +7,7 @@ import { neverRequest } from "../src/runtime/chrome-context";
 import { defineCommand } from "../src/runtime/command";
 import { ContractError, DryRun } from "../src/runtime/envelope";
 import { help } from "../src/runtime/help";
-import { forbiddenOperation, forbiddenRequest, neverInSource, neverProblems, NeverSent, neverRuleLabel, stripSettings } from "../src/runtime/never";
+import { forbiddenOperation, forbiddenRequest, neverInSource, neverNext, neverProblems, NeverSent, neverRuleLabel, stripSettings } from "../src/runtime/never";
 import { defineOperation } from "../src/runtime/operation";
 import { loadSession, saveSession, stateDir } from "../src/runtime/session";
 import { siteProblems, type NeverRule } from "../src/runtime/site";
@@ -175,7 +175,7 @@ describe("matching", () => {
   test("siteProblems refuses a malformed never list", () => {
     const p = (never: unknown) => siteProblems(makeSite({ never: never as NeverRule[] }));
     expect(p(NEVER)).toEqual([]);
-    expect(p("nope")).toEqual(["never must be a list of { method?, path, why } or { graphql, why }"]);
+    expect(p("nope")).toEqual(["never must be a list of { method?, host?, path, except?, why } or { graphql, why }"]);
     expect(p([{ path: "/x" }])).toEqual(["never[0] needs a why: what the request does and why the CLI never sends it"]);
     expect(p([{ path: "api/x", why: "w" }])).toEqual(["never[0].path must start with /"]);
     expect(p([{ method: "SEND", path: "/x", why: "w" }])).toEqual(["never[0].method must be GET, POST, PUT, PATCH or DELETE"]);
@@ -183,6 +183,154 @@ describe("matching", () => {
     expect(p([{ graphql: "P", path: "/x", why: "w" }])).toEqual(["never[0] takes a path or a graphql name, not both"]);
     expect(p([{ graphql: "P", method: "POST", why: "w" }])).toEqual(["never[0].method goes only with a path: a graphql entry matches every request that carries the name"]);
     expect(p([{ why: "w" }])).toEqual(["never[0] needs a path or a graphql name"]);
+  });
+});
+
+describe("host, one segment and except (#260)", () => {
+  const post = (s: ReturnType<typeof makeSite>) => (url: string) => forbiddenRequest(s, { method: "POST", url })?.why;
+  const scanWith = (s: ReturnType<typeof makeSite>) => (text: string) => neverInSource(s, [{ path: "f.ts", text }]);
+
+  test("a path rule with a host matches only that host, case-insensitively; one without a host matches every host", () => {
+    const r = post(makeSite({ never: [{ method: "POST", host: "Search.Example.Test", path: "/api/*", why: "Writing to the search index" }] }));
+    expect(r("https://search.example.test/api/v1")).toBe("Writing to the search index");
+    expect(r("https://SEARCH.example.test:8443/api/v1")).toBe("Writing to the search index");
+    expect(r("https://challenge.example.test/api/v1")).toBeUndefined();
+    expect(r(`${ORIGIN}/api/v1`)).toBeUndefined();
+    expect(post(makeSite({ never: [{ method: "POST", path: "/api/*", why: "w" }] }))("https://challenge.example.test/api/v1")).toBe("w");
+  });
+
+  test("a rule on the origin's host follows SITE_CLI_ORIGIN in tests only", () => {
+    const s = makeSite({ never: [{ host: "shop.example.test", path: "/api/order/place", why: "Placing an order" }] });
+    const url = "http://127.0.0.1:4100/api/order/place";
+    const why = (u: string, env: Record<string, string>) => forbiddenRequest(s, { method: "POST", url: u }, env)?.why;
+    expect(why(url, { SITE_CLI_TEST: "1", SITE_CLI_ORIGIN: "http://127.0.0.1:4100" })).toBe("Placing an order");
+    expect(why(url, { SITE_CLI_ORIGIN: "http://127.0.0.1:4100" })).toBeUndefined();
+    expect(why(url, {})).toBeUndefined();
+    expect(why(`${ORIGIN}/api/order/place`, {})).toBe("Placing an order");
+  });
+
+  test("a whole :name segment matches exactly one segment; * still spans /", () => {
+    const why = "Adding to the search index";
+    const s = makeSite({ never: [{ method: "POST", path: "/1/indexes/:index", why }] });
+    const r = post(s);
+    expect(r(`${ORIGIN}/1/indexes/items`)).toBe(why);
+    expect(r(`${ORIGIN}/1/indexes/items/`)).toBe(why);
+    expect(r(`${ORIGIN}/1/indexes/items/queries`)).toBeUndefined();
+    expect(r(`${ORIGIN}/1/indexes/`)).toBeUndefined();
+    expect(r(`${ORIGIN}/1/indexes/a%2Fb`)).toBe(why);
+    expect(r(`${ORIGIN}/1/indexes/a%2fb`)).toBe(why);
+    expect(post(makeSite({ never: [{ method: "POST", path: "/1/indexes/*", why: "w" }] }))(`${ORIGIN}/1/indexes/items/queries`)).toBe("w");
+    const addObject = defineOperation({ name: "POST /1/indexes/:indexName", effect: "write", rest: { method: "POST", path: "/1/indexes/:indexName" }, variables: z.object({ indexName: z.string() }), response: z.unknown() });
+    expect(forbiddenOperation(s, addObject)?.why).toBe(why);
+    const searchOp = defineOperation({ name: "POST /1/indexes/:indexName/queries", effect: "read", rest: { method: "POST", path: "/1/indexes/:indexName/queries" }, variables: z.object({ indexName: z.string() }), response: z.unknown() });
+    expect(forbiddenOperation(s, searchOp)).toBeUndefined();
+    const scan = scanWith(s);
+    expect(scan('fetch(`/1/indexes/${index}`, { method: "POST" })')).toEqual(["f.ts names POST /1/indexes/:index (Adding to the search index)"]);
+    expect(scan('fetch(`/1/indexes/${index}/queries`, { method: "POST" })')).toEqual([]);
+  });
+
+  test("except lets the paths it names through that rule, in requests, Operations and source", () => {
+    const why = "Writing to the site in any way: the skill only reads";
+    const s = makeSite({ never: [{ method: "POST", path: "/*", except: ["/api/search/by-request", "/api/saved/:id/view"], why }] });
+    const r = post(s);
+    expect(r(`${ORIGIN}/api/search/by-request`)).toBeUndefined();
+    expect(r(`${ORIGIN}/API/Search/By-Request/`)).toBeUndefined();
+    expect(r(`${ORIGIN}/api/saved/7/view`)).toBeUndefined();
+    expect(r(`${ORIGIN}/api/search/by-request/x`)).toBe(why);
+    expect(r(`${ORIGIN}/api/saved/7/8/view`)).toBe(why);
+    expect(r(`${ORIGIN}/api/saved/a%2Fb/view`)).toBe(why);
+    expect(r(`${ORIGIN}/api/order/place`)).toBe(why);
+    expect(r(`${ORIGIN}/api/search/by-request%2F..%2F..%2Forder`)).toBe(why);
+    expect(forbiddenRequest(s, { method: "GET", url: `${ORIGIN}/api/order/place` })).toBeUndefined();
+    const searchOp = defineOperation({ name: "POST /api/search/by-request", effect: "read", rest: { method: "POST", path: "/api/search/by-request" }, variables: z.object({}), response: z.unknown() });
+    expect(forbiddenOperation(s, searchOp)).toBeUndefined();
+    expect(forbiddenOperation(s, placeOrder)?.why).toBe(why);
+    const scan = scanWith(s);
+    expect(scan('rest: { method: "POST", path: "/api/search/by-request" }')).toEqual([]);
+    expect(scan('rest: { method: "POST", path: "/api/order/place" }')).toEqual([`f.ts names POST /* except /api/search/by-request, /api/saved/:id/view (${why})`]);
+  });
+
+  test("an Operation is on the origin's host; in source a URL keeps its host and a path counts as the origin's", () => {
+    const s = makeSite({
+      never: [
+        { method: "POST", host: "search.example.test", path: "/1/indexes/:index", why: "Adding to the search index" },
+        { method: "DELETE", host: "shop.example.test", path: "/api/cart", why: "Emptying the cart" },
+      ],
+    });
+    const add = defineOperation({ name: "POST /1/indexes/:index", effect: "write", rest: { method: "POST", path: "/1/indexes/:index" }, variables: z.object({ index: z.string() }), response: z.unknown() });
+    const empty = defineOperation({ name: "DELETE /api/cart", effect: "write", rest: { method: "DELETE", path: "/api/cart" }, variables: z.object({}), response: z.unknown() });
+    expect(forbiddenOperation(s, add)).toBeUndefined();
+    expect(forbiddenOperation(s, empty)?.why).toBe("Emptying the cart");
+    const scan = scanWith(s);
+    const added = ["f.ts names POST /1/indexes/:index on search.example.test (Adding to the search index)"];
+    expect(scan('fetch("https://search.example.test/1/indexes/items", { method: "POST" })')).toEqual(added);
+    expect(scan('fetch("https://search.example.test:8443/1/indexes/items", { method: "POST" })')).toEqual(added);
+    expect(scan('fetch("/1/indexes/items", { method: "POST" })')).toEqual([]);
+    expect(scan('fetch(`${ctx.origin}/api/cart`, { method: "DELETE" })')).toEqual(["f.ts names DELETE /api/cart on shop.example.test (Emptying the cart)"]);
+    expect(scan('fetch("https://search.example.test/api/cart", { method: "DELETE" })')).toEqual([]);
+  });
+
+  test("an Operation with rest.host is judged on that host; a rule without host matches it by path (#263)", () => {
+    const why = "Deleting an item";
+    const onApi = makeSite({ never: [{ method: "DELETE", host: "api.shop.example.test", path: "/api/items/*", why }] });
+    const anyHost = makeSite({ never: [{ method: "DELETE", path: "/api/items/*", why }] });
+    const del = (host?: string) =>
+      defineOperation({ name: "DELETE /api/items/:id", effect: "write", rest: { method: "DELETE", path: "/api/items/:id", ...(host && { host }) }, variables: z.object({ id: z.string() }), response: z.unknown() });
+    expect(forbiddenOperation(onApi, del("api.shop.example.test"))?.why).toBe(why);
+    expect(forbiddenOperation(onApi, del("API.Shop.Example.Test"))?.why).toBe(why);
+    expect(forbiddenOperation(onApi, del())).toBeUndefined();
+    expect(forbiddenOperation(anyHost, del("api.shop.example.test"))?.why).toBe(why);
+    expect(forbiddenOperation(anyHost, del())?.why).toBe(why);
+    expect(neverProblems(onApi, [del("api.shop.example.test"), del()])).toEqual([`DELETE /api/items/:id matches site.never DELETE /api/items/* on api.shop.example.test (${why})`]);
+  });
+
+  test("a host with a trailing dot is the same host for a rule's host, in requests, Operations and source (review)", () => {
+    const why = "Adding to the search index";
+    const s = makeSite({
+      never: [
+        { method: "POST", host: "search.example.test", path: "/1/indexes/:index", why },
+        { host: "shop.example.test", path: "/api/order/place", why: "Placing an order" },
+      ],
+    });
+    expect(post(s)("https://search.example.test./1/indexes/items")).toBe(why);
+    expect(post(s)("https://SEARCH.Example.Test.:8443/1/indexes/items")).toBe(why);
+    expect(forbiddenRequest(s, { method: "POST", url: "http://localhost.:4100/api/order/place" }, { SITE_CLI_TEST: "1", SITE_CLI_ORIGIN: "http://localhost:4100" })?.why).toBe("Placing an order");
+    expect(forbiddenRequest(s, { method: "POST", url: "http://localhost:4100/api/order/place" }, { SITE_CLI_TEST: "1", SITE_CLI_ORIGIN: "http://localhost.:4100" })?.why).toBe("Placing an order");
+    expect(scanWith(s)('fetch("https://search.example.test./1/indexes/items", { method: "POST" })')).toEqual([`f.ts names POST /1/indexes/:index on search.example.test (${why})`]);
+    const dotted = makeSite({ origin: "https://shop.example.test.", never: [{ method: "DELETE", host: "shop.example.test", path: "/api/cart", why: "Emptying the cart" }] });
+    const empty = defineOperation({ name: "DELETE /api/cart", effect: "write", rest: { method: "DELETE", path: "/api/cart" }, variables: z.object({}), response: z.unknown() });
+    expect(forbiddenOperation(dotted, empty)?.why).toBe("Emptying the cart");
+    expect(scanWith(dotted)('fetch("/api/cart", { method: "DELETE" })')).toEqual(["f.ts names DELETE /api/cart on shop.example.test (Emptying the cart)"]);
+  });
+
+  test("a rule is named with its host and except list in labels, help and the refusal", () => {
+    expect(neverRuleLabel({ method: "POST", host: "search.example.test", path: "/1/indexes/:index", why: "w" })).toBe("POST /1/indexes/:index on search.example.test");
+    expect(neverRuleLabel({ method: "POST", path: "/*", except: ["/api/search", "/api/saved/:id"], why: "w" })).toBe("POST /* except /api/search, /api/saved/:id");
+    expect(neverRuleLabel({ path: "/cart*", host: "shop.example.test", except: ["/cart/view"], why: "w" })).toBe("/cart* on shop.example.test except /cart/view");
+    const why = "Writing to the site in any way";
+    const s = makeSite({ never: [{ method: "POST", path: "/*", except: ["/api/search"], why }, { method: "POST", host: "search.example.test", path: "/1/indexes/:index", why }] });
+    expect(help(s, []).never).toEqual([{ why, requests: ["POST /* except /api/search", "POST /1/indexes/:index on search.example.test"] }]);
+    expect(new NeverSent({ method: "POST", path: "/*", except: ["/api/search"], why: "Writing" }, "POST /api/order").message).toBe(
+      "POST /api/order is a request site.never forbids (POST /* except /api/search: Writing), so nothing was sent.",
+    );
+  });
+
+  test("siteProblems checks host and except, and keeps them off a graphql entry", () => {
+    const p = (never: unknown) => siteProblems(makeSite({ never: never as NeverRule[] }));
+    const rule = (extra: Record<string, unknown>) => p([{ path: "/x", why: "w", ...extra }]);
+    expect(p([{ method: "POST", host: "search.example.test", path: "/*", except: ["/api/search", "/api/saved/:id/*"], why: "w" }])).toEqual([]);
+    expect(rule({ host: "localhost" })).toEqual([]);
+    expect(rule({ host: "127.0.0.1" })).toEqual([]);
+    expect(rule({ except: [] })).toEqual([]);
+    for (const host of ["https://search.example.test", "search.example.test:443", "", "*.example.test", "search.example.test/x", "search.example.test.", 42]) {
+      expect(rule({ host })).toEqual(["never[0].host must be a host name such as www.example.com: no scheme, port, path or *"]);
+    }
+    expect(rule({ except: "/y" })).toEqual(["never[0].except must be a list of paths, each starting with /"]);
+    expect(rule({ except: ["y"] })).toEqual(["never[0].except[0] must start with /"]);
+    expect(rule({ except: [3] })).toEqual(["never[0].except[0] must start with /"]);
+    expect(rule({ except: ["/y?z=1"] })).toEqual(["never[0].except[0] is a URL path only: no ? or # (the query string and fragment are never matched)"]);
+    expect(p([{ graphql: "PlaceOrder", host: "shop.example.test", why: "w" }])).toEqual(["never[0].host goes only with a path: a graphql entry matches every request that carries the name"]);
+    expect(p([{ graphql: "PlaceOrder", except: ["/x"], why: "w" }])).toEqual(["never[0].except goes only with a path: a graphql entry matches every request that carries the name"]);
   });
 });
 
@@ -312,10 +460,18 @@ describe("the runtime refuses before anything leaves", () => {
       expect(err.message).toContain("site.never forbids (POST /api/order/place*: Placing an order: the user always pays)");
       expect(err.fingerprint).toStartWith("acme:shop:bug:order-place:NeverSent:");
       expect(err.next).toBe(
-        "Stop: the shop CLI never sends this request (Placing an order: the user always pays). Tell the user to do it on the site themselves. Do not work around it with raw calls, curl or the browser. A command that tries it is a bug: offer to file it through the acme-feedback skill, passing this whole envelope, and file it only if the user says yes.",
+        "Stop: the shop CLI never sends this request (Placing an order: the user always pays). Tell the user the CLI does not do this and why, in the words of that reason. Do not work around it with raw calls, curl or the browser. A command that tries it is a bug: offer to file it through the acme-feedback skill, passing this whole envelope, and file it only if the user says yes.",
       );
+      expect(err.next).not.toContain("on the site");
     }
     expect(f.calls).toEqual([]);
+  });
+
+  test("the MCP refusal's next also ends with the rule's why only, never 'do it on the site' (#311)", () => {
+    expect(neverNext(NEVER[0]!, { plugin: "acme", skill: "shop" }, "mcp")).toBe(
+      "Stop: the shop MCP server never sends this request (Placing an order: the user always pays). Tell the user the MCP server does not do this and why, in the words of that reason. Do not work around it with other tools, raw calls or the browser. A tool that tries it is a bug: offer to file it through the acme-feedback skill, passing this whole envelope, and file it only if the user says yes.",
+    );
+    expect(neverNext(NEVER[1]!, { plugin: "acme", skill: "shop" }, "cli")).not.toContain("on the site");
   });
 
   test("help and the MCP instructions list the never list once per why, with no fixed ending (#261)", () => {

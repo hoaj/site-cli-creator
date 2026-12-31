@@ -150,6 +150,13 @@ export function browserTransport(site: Site, options: { env: Env; note(message: 
     const read = method === "GET" || method === "HEAD";
     const at = read && target.origin !== new URL(origin).origin && isRedirectHost(site, target) ? target.origin : origin;
     const page = await tab(at, sent.get("cookie") ?? undefined);
+    // A request to another host of the site's domain (an Operation's rest.host, #263) goes from the origin's tab. With
+    // rest.sends.cookie the Client sends "include", and the Session's cookies, set on the origin's host, are set on that
+    // host too; without it the Client sends "same-origin", and no cookie goes, as with the page's own fetch. A request
+    // that leaves credentials unset (a hook's ctx.fetch) sets none there either (#263 review).
+    const cookie = sent.get("cookie");
+    const credentials: RequestCredentials = init.credentials ?? "include";
+    if (cookie && init.credentials === "include" && at === origin && target.origin !== new URL(origin).origin && onSiteDomain(siteDomain(origin), target.hostname)) await setCookies(context!, target.origin, cookie);
     const headers: Record<string, string> = {};
     sent.forEach((v, k) => {
       if (!BROWSER_OWNED.test(k)) headers[k] = v;
@@ -164,9 +171,9 @@ export function browserTransport(site: Site, options: { env: Env; note(message: 
         let answer: PageAnswer;
         try {
           answer = await page.evaluate(
-            async ({ url, method, headers, body, redirect, timeout }) => {
+            async ({ url, method, headers, body, redirect, credentials, timeout }) => {
               try {
-                const r = await globalThis.fetch(url, { method, headers, body, redirect, credentials: "include", cache: "no-store", signal: AbortSignal.timeout(timeout) });
+                const r = await globalThis.fetch(url, { method, headers, body, redirect, credentials, cache: "no-store", signal: AbortSignal.timeout(timeout) });
                 if (r.type === "opaqueredirect") return { redirect: true as const };
                 const pairs: [string, string][] = [];
                 r.headers.forEach((v, k) => pairs.push([k, v]));
@@ -178,7 +185,7 @@ export function browserTransport(site: Site, options: { env: Env; note(message: 
                 return { error: e instanceof Error ? e.name : "error" };
               }
             },
-            { url: tagged(url, tag), method, headers, body, redirect, timeout: REQUEST_TIMEOUT_MS },
+            { url: tagged(url, tag), method, headers, body, redirect, credentials, timeout: REQUEST_TIMEOUT_MS },
           );
         } catch {
           if (page.isClosed()) {

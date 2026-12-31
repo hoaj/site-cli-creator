@@ -2,6 +2,7 @@
 import type { z } from "zod";
 import type { Page } from "playwright-core";
 import type { HtmlContract } from "./html";
+import { isLoginPath, isSignInWall, type Site } from "./site";
 
 export type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
@@ -35,6 +36,8 @@ export type Need =
   | { from: string; pick(result: any): unknown }
   | { value: unknown };
 
+export type NotFound = { status?: number[]; redirectTo?: string };
+
 export type Operation<V extends z.ZodType = z.ZodType, R extends z.ZodType = z.ZodType> = {
   /** GraphQL operationName, "METHOD /path/:param" for REST, or the tool's name for WebMCP. */
   name: string;
@@ -61,6 +64,19 @@ export type Operation<V extends z.ZodType = z.ZodType, R extends z.ZodType = z.Z
   rest?: {
     method: Method;
     path: string;
+    /**
+     * Another host of the site's domain the request goes to over https (`api.example.com` for `www.example.com`), instead of
+     * the origin's (#263). siteProblems refuses one off the site's domain (siteDomain), the origin's own host, and anything but
+     * a host name. Its request carries the Session's other headers, as a redirect within the domain keeps them;
+     * `authorization`, the cookie and site.headers only as `sends` says. Under SITE_CLI_ORIGIN (tests) it stays on the effective origin.
+     */
+    host?: string;
+    /**
+     * With `host`: what the Capture showed the site's own page sending to that host: the Session's `authorization` and cookie,
+     * and the site.headers named in `siteHeaders` (never origin, referer or sec-fetch-*). Without `cookie` the request goes
+     * with credentials "same-origin" (no cookie). draft-contract writes it from the shape.
+     */
+    sends?: { authorization?: true; cookie?: true; siteHeaders?: string[] };
     body?(vars: z.output<V>): unknown;
     /** How `body` is encoded: "json" (the default) or "form" (application/x-www-form-urlencoded). */
     bodyType?: "json" | "form";
@@ -83,11 +99,48 @@ export type Operation<V extends z.ZodType = z.ZodType, R extends z.ZodType = z.Z
   /** Only the fields the CLI reads; a parse failure is Drift. */
   response: R;
   needs?: Record<string, Need>;
+  /**
+   * How the site says the item asked for does not exist (#273). Reads only, REST or HTML. `status`: 4xx statuses other than
+   * 401, 403, 407 and 429. `redirectTo`: a path on the origin (or rest.host) that a redirect hop leads to, its query aside; that page is not
+   * loaded. `call` returns null for that answer; `check` reports it as Drift, since its ids come from `needs`.
+   * `redirectTo` is never `/`, a login.paths page or a signInWall page. On a login skill a redirect there is notFound only
+   * once the run has shown the Session current; before that the sign-in is renewed (else signed in again) and the request
+   * sent once more.
+   */
+  notFound?: NotFound;
   /** Writes only: drives the UI (relative URLs resolve against the site origin) up to the request, which `check --writes` intercepts and aborts. */
   trigger?(page: Page): Promise<void>;
 };
 
-export const defineOperation = <V extends z.ZodType, R extends z.ZodType>(op: Operation<V, R>): Operation<V, R> => op;
+// Overloads: the type says `notFound` is there only when the Contract declares it, so `call`'s result can say `| null`.
+export function defineOperation<V extends z.ZodType, R extends z.ZodType>(op: Operation<V, R> & { notFound: NotFound }): Operation<V, R> & { notFound: NotFound };
+export function defineOperation<V extends z.ZodType, R extends z.ZodType>(op: Operation<V, R>): Operation<V, R>;
+export function defineOperation(op: Operation): Operation {
+  return op;
+}
+
+/** Any origin: notFoundProblem compares paths, which are the same on every origin. */
+const PATH_BASE = "https://origin.invalid";
+
+/** Why `op.notFound` is wrong on `site`, if it is: `call`, `check` and regen refuse it before anything is sent (not at import, which would crash `help` too). */
+export function notFoundProblem(op: Operation, site: Site): string | undefined {
+  const notFound = op.notFound;
+  if (!notFound) return undefined;
+  if (op.effect !== "read") return `${op.name}: notFound is for read Operations only`;
+  if (!op.rest || op.graphql !== undefined || op.webmcp) return `${op.name}: notFound needs a REST or HTML Operation (rest), not GraphQL or WebMCP`;
+  const status = notFound.status ?? [];
+  if (status.length === 0 && notFound.redirectTo === undefined) return `${op.name}: notFound names neither a status nor redirectTo`;
+  if (status.some((s) => !Number.isInteger(s) || s < 400 || s > 499 || [401, 403, 407, 429].includes(s))) return `${op.name}: notFound.status takes 4xx statuses other than 401, 403, 407 and 429`;
+  if (notFound.redirectTo !== undefined && !/^\/(?!\/)[^?#\s]*$/.test(notFound.redirectTo)) return `${op.name}: notFound.redirectTo is a path on the site's origin: one leading /, no ? or #`;
+  const to = notFound.redirectTo;
+  if (to !== undefined) {
+    const url = new URL(to, PATH_BASE);
+    if (to === "/") return `${op.name}: notFound.redirectTo is the site's front page (/), where a site sends other answers too (such as an expired sign-in): name the page only an id that names nothing is sent to`;
+    if (site.auth === "login" && isLoginPath(site, url, PATH_BASE)) return `${op.name}: notFound.redirectTo is one of login.paths: a redirect there is the site's sign-in, not an item that does not exist`;
+    if (isSignInWall(site, url.href, PATH_BASE)) return `${op.name}: notFound.redirectTo is one of signInWall.paths: a redirect there is the site's sign-in wall, not an item that does not exist`;
+  }
+  return undefined;
+}
 
 /**
  * A `needs` entry picked from another Operation's parsed result, with `pick` typed by that Operation's `response`

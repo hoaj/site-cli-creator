@@ -26,8 +26,8 @@ import { ContractError } from "./envelope";
  * - `{ css, jsVar }`: the value the first matching script assigns to that variable (`var|let|const <name> =`,
  *   `window.<name> =`), parsed: a JSON literal (`[…]`/`{…}`), a `JSON.parse('…')` payload, or a single JSON value
  *   (number, string, true, false, null), for data a CMS plugin writes into a script among other code
- *   (`let events = [{…}]`); a literal or payload in any matching script wins over a single value; null when none
- *   (`jsAssignments`);
+ *   (`let events = [{…}]`); a literal or payload in any matching script wins over a single value; the value must end
+ *   the statement (`[…].concat(…)` is not read); null when none (`jsAssignments`);
  * - `{ each, in?, empty?, fields }`: a list, one object per element matching `each`, its `fields` picked inside
  *   that element. `in` names the list's container, which must be on the page even when the list is
  *   empty: without it a changed layout would read as an empty list instead of Drift. `empty` names what the
@@ -471,25 +471,45 @@ function assignmentOf(script: string, name: string): JsAssignment | undefined {
 
 export type JsAssignment = { name: string; json: true; value: unknown; scalar?: true } | { name: string; json: false };
 
-/** White space or a whole comment. */
-const BLANK = String.raw`(?:\s|//[^\n\r]*(?![^\n\r])|/\*(?:[^*]|\*(?!/))*\*/)`;
-/** What goes on with an expression when the next line starts with it: JavaScript puts no `;` before it. */
-const GOES_ON = String.raw`(?:[-+*%.?:\[(,=<>&|^\x60]|/(?![/*])|!=|(?:in|instanceof)(?![\w$]))`;
-/** What may follow a single value or a `JSON.parse(…)` call: the statement ends here, so it is the whole value. */
-const END = String.raw`(?=[ \t]*(?:[;,}]|[\n\r](?!${BLANK}*${GOES_ON})|$))`;
+/** A `//` comment, or an HTML-like `<!--` one, which a classic script also reads as a comment to the line's end (Annex B). */
+const LINE_COMMENT = String.raw`(?:(?://|<!--)[^\n\r\u2028\u2029]*)`;
+/** JavaScript's white space (any but a line break: NBSP, a form feed, a BOM too) or a block comment on the value's own line. */
+const SAME_LINE = String.raw`(?:[^\S\n\r\u2028\u2029]|/\*(?:[^*\n\r\u2028\u2029]|\*(?!/))*\*/)`;
+/** A block comment with a line break in it (U+2028 and U+2029 are line breaks too): JavaScript reads it as that line break. */
+const LINES_COMMENT = String.raw`/\*(?:[^*\n\r\u2028\u2029]|\*(?!/))*[\n\r\u2028\u2029](?:[^*]|\*(?!/))*\*/`;
+/**
+ * White space or a whole comment. A `-->` with only white space and comments before it on its line is one too, to the
+ * line's end (Annex B).
+ */
+const BLANK = String.raw`(?:\s|${LINE_COMMENT}(?![^\n\r\u2028\u2029])|/\*(?:[^*]|\*(?!/))*\*/|(?=-->)(?<=(?:^|[\n\r\u2028\u2029]|${LINES_COMMENT})${SAME_LINE}*)-->[^\n\r\u2028\u2029]*(?![^\n\r\u2028\u2029]))`;
+/**
+ * What goes on with an expression when the next line starts with it: JavaScript puts no `;` before it. Not `,`, which
+ * ends any assignment's value (the next name of a `var` list, or the comma operator), nor `++`/`--`: no line break may
+ * come before a postfix one, so that line starts a new statement. Nor `<!--`, a comment, nor a `-->` one at a line's start,
+ * which BLANK steps over.
+ */
+const GOES_ON = String.raw`(?:[*%.?:\[(=>&|^\x60]|<(?!!--)|\+(?!\+)|-(?!-)|/(?![/*])|!=|(?:in|instanceof)(?![\w$]))`;
+/**
+ * What may follow a value (a literal, a single value, a `JSON.parse(…)` call): the statement ends here, so it is the
+ * whole value. A closing bracket ends it too (`(window.a = 5)`). Comments on its line are skipped (a `// …` or
+ * `<!-- …` one runs to the line's end).
+ */
+const END = String.raw`(?=${SAME_LINE}*(?:[;,})\]]|(?:${LINE_COMMENT}?[\n\r\u2028\u2029]|${LINES_COMMENT})(?!${BLANK}*${GOES_ON})|${LINE_COMMENT}?$))`;
 const JSON_PARSE = /JSON\s*\.\s*parse\s*\(\s*/y;
 const PAYLOAD_END = new RegExp(String.raw`\s*\)` + END, "y");
+const LITERAL_END = new RegExp(END, "y");
 const SCALAR = new RegExp(String.raw`(?:-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null|"(?:[^"\\\n\r]|\\.)*")` + END, "y");
 
 /**
  * What a script assigns with `var|let|const <name> =` or `window.<name> =`, in order, and whether it is JSON (then its
  * value). Three forms are read: a `[…]` or `{…}` literal; a `JSON.parse(…)` of one `'` or `"` string, unescaped as
  * JavaScript and parsed by strict `JSON.parse`, as the page parses it; and a single JSON value (number, string, true,
- * false, null: `scalar`), recorded only when it is JSON. A payload or single value must end the statement (END).
+ * false, null: `scalar`), recorded only when it is JSON. A literal, payload or single value must end the statement (END), else nothing is recorded:
+ * `[1].concat(more)` is a computed value.
  * Comments and strings are skipped, between assignments and inside a literal, so a commented-out or quoted assignment
  * is never read. Not a JavaScript parser: an assignment of anything else (`= load()`), a bare or member one (`x =`,
- * `obj.x =`) and a regex literal are not recognised. After a literal that is not JSON the scan goes on right after its
- * `=`, so a literal cut wrong hides no later assignment.
+ * `obj.x =`) and a regex literal are not recognised. After a literal that is not JSON, or that the statement goes on after, the scan goes on
+ * right after its `=`, so a literal cut wrong hides no later assignment.
  */
 export function jsAssignments(script: string): JsAssignment[] {
   const out: JsAssignment[] = [];
@@ -539,6 +559,11 @@ export function jsAssignments(script: string): JsAssignment[] {
       continue;
     }
     const end = literalEnd(script, at);
+    LITERAL_END.lastIndex = end;
+    if (!LITERAL_END.test(script)) {
+      i = at + 1; // the expression goes on (`[…].concat(…)`): a computed value, not recorded; the rest is still scanned
+      continue;
+    }
     try {
       out.push({ name, json: true, value: JSON.parse(script.slice(at, end)) });
       i = end;

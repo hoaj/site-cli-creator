@@ -13,6 +13,11 @@ description: Use when the user wants to read public pages of __SITE__ through th
 - `bin/__SKILL__` (`bin/__SKILL__.exe` on Windows) in this skill's folder is a CLI for __SITE__; below, `__SKILL__` means that path. Every command prints exactly one JSON document on stdout; progress goes to stderr.
 - Write commands (marked in the table) print a dry run without `--confirm`. Show the user the dry run and get an explicit yes before rerunning with `--confirm`.
 - A Task that spans several logins or sites is never one command: chain commands from each CLI skill.
+#@login
+- A result with `partial: {"reason": "rate-limit"}` is incomplete: the site's rate limit stopped the command part way. Answer from what it holds, tell the user it is incomplete and why, and do not rerun it at once.
+#@none
+- A result with `partial: {"reason": …}` is incomplete: the site's sign-in wall (`sign-in-wall`) or rate limit (`rate-limit`) stopped the command part way. Answer from what it holds, tell the user it is incomplete and why, and do not rerun it at once.
+#@end
 - Session, network and input failures are handled here. Only Drift, bugs (a bot block that keeps happening is one), and missing Tasks go to the `__PLUGIN__-feedback` skill.
 
 ## Commands

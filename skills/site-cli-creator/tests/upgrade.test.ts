@@ -132,6 +132,34 @@ describe("upgrade, the __SITE__ token (#262)", () => {
       expect(md).toContain(`is a CLI for https://${skill}.example.com;`);
     }
   }, 60_000);
+
+  test("renders it as site.ts's site, else the site SKILL.md names, so a skill made with --site merges without conflicts (#308)", () => {
+    const pre = join(work, "pre-site-record");
+    const old = join(pre, OLD);
+    cpSync(base, old, { recursive: true });
+    // The old Starter's wording differs on the very line that names the site.
+    edit(join(old, "skill/SKILL.md"), "`__SKILL__` means that path.", "`__SKILL__` stands for that path.");
+    const dir = makePlugin({ dir: join(work, "site-record") }, old);
+    const skills = ["web", "legacy"];
+    for (const s of skills) {
+      const added = run(ADD_SKILL, ["--dir", dir, "--skill", s, "--origin", `https://api.${s}.example.com`, "--site", `https://www.${s}.example.com`, "--auth", "none", "--daily-check", "on"], old);
+      expect(added.code, JSON.stringify(added.out)).toBe(0);
+    }
+    // A skill made by 0.42 to 0.44 has no site line.
+    const legacy = join(dir, "skills/legacy/cli/src/site.ts");
+    writeFileSync(legacy, read(legacy).replace(/^ *site: .*\n/m, ""));
+    setGeneratedWith(dir, OLD);
+    initRepo(dir);
+    const result = run(UPGRADE, ["--dir", dir, "--starters", pre], REAL_STARTER);
+    expect(result.code, JSON.stringify(result.out)).toBe(0);
+    for (const s of skills) {
+      expect(result.out.conflicts ?? []).not.toContain(`skills/${s}/SKILL.md`);
+      const md = read(join(dir, "skills", s, "SKILL.md"));
+      expect(md).toContain(`is a CLI for https://www.${s}.example.com; below, \`${s}\` means that path.`);
+      expect(md).not.toContain(`api.${s}.example.com`);
+      expect(md).not.toContain("<<<<<<<");
+    }
+  }, 60_000);
 });
 
 describe("pickBase", () => {

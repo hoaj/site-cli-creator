@@ -1,9 +1,10 @@
 // The site config every CLI skill declares in src/site.ts.
 import type { Call } from "./command";
 import type { Account } from "./envelope";
+import { restHostProblems } from "./hosts";
 import { selectorProblem } from "./html";
 import { neverListProblems } from "./never";
-import type { Method } from "./operation";
+import type { Method, Operation } from "./operation";
 
 export { loginHostName, onSiteDomain, siteDomain } from "./hosts";
 
@@ -115,14 +116,16 @@ export type RefreshConfig = {
 
 /**
  * A request the CLI must never send (SPEC §6). `path` is a glob over the URL path (`*` is any run of
- * characters, `/` included; case-insensitive) with an optional `method` (else every method);
+ * characters, `/` included; a whole segment `:name` is exactly one segment; case-insensitive) with an optional
+ * `method` (else every method), an optional `host` (a bare host name, case-insensitive; else every host the CLI and
+ * its Chrome windows reach) and an optional `except` (paths, in the same glob, the rule lets through);
  * `graphql` is a GraphQL operation name, matched wherever a request carries it, and against every
  * mutation's root fields (case-insensitive: `PlaceOrder` also covers `mutation X { placeOrder }`). `why` says what the
  * request does and why the CLI never sends it ("Placing an order: the user always pays").
  */
 export type NeverRule =
-  | { method?: Method; path: string; graphql?: undefined; why: string }
-  | { graphql: string; method?: undefined; path?: undefined; why: string };
+  | { method?: Method; host?: string; path: string; except?: string[]; graphql?: undefined; why: string }
+  | { graphql: string; method?: undefined; host?: undefined; path?: undefined; except?: undefined; why: string };
 
 export type SiteConfig = {
   plugin: string;
@@ -131,6 +134,8 @@ export type SiteConfig = {
   version: string;
   generatedWith: string;
   origin: string;
+  /** The site the user knows, as add-skill's --site (else --origin) wrote it: what the MCP server's instructions, the Server sign-in and Setup pages and the sign-in messages name, when the origin is a service on another host. An http(s) URL; no request goes to it. Absent (a skill made before generator 0.45.0): the origin. */
+  site?: string;
   graphqlPath?: string;
   auth: Auth;
   needsChrome: boolean;
@@ -228,6 +233,9 @@ export function effectiveOrigin(site: Site, env: Env = process.env): string {
   return o.replace(/\/+$/, "");
 }
 
+/** The site texts name (site.site, else the origin). */
+export const siteUrl = (site: Site): string => site.site ?? site.origin;
+
 /** A URL under site.origin, moved to the effective origin. */
 export function rebase(url: string, site: Site, env: Env = process.env): string {
   const from = site.origin.replace(/\/+$/, "");
@@ -237,10 +245,11 @@ export function rebase(url: string, site: Site, env: Env = process.env): string 
 }
 
 /** Problems that make the config unusable; checked at startup, not in defineSite, so the starter file imports cleanly. */
-export function siteProblems(site: Site): string[] {
+export function siteProblems(site: Site, operations: readonly Operation[] = []): string[] {
   const out: string[] = [];
   if (site.auth !== "login" && site.auth !== "none") out.push(`auth must be "login" or "none"`);
   if (!/^https?:\/\//.test(site.origin)) out.push("origin must be an http(s) URL");
+  if (site.site !== undefined && !(typeof site.site === "string" && /^https?:\/\/[^\s/]/.test(site.site) && URL.canParse(site.site))) out.push("site must be an http(s) URL");
   if (site.auth === "login" && !site.login) out.push(`auth "login" needs a login block`);
   if (site.transport !== undefined && site.transport !== "fetch" && site.transport !== "browser") out.push(`transport must be "fetch" or "browser"`);
   else if (site.browserWindow && site.transport !== "browser") out.push(`browserWindow needs transport "browser"`);
@@ -306,6 +315,7 @@ export function siteProblems(site: Site): string[] {
   }
   if (site.redirectHosts !== undefined && !(site.redirectHosts instanceof RegExp)) out.push("redirectHosts must be a RegExp of host names");
   out.push(...neverListProblems(site.never));
+  out.push(...restHostProblems(site.origin, operations));
   return out;
 }
 

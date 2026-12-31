@@ -45,7 +45,7 @@ export function loginSite(overrides: Partial<SiteConfig> = {}) {
   });
 }
 
-export type Recorded = { method: string; url: string; headers: Record<string, string>; body: any };
+export type Recorded = { method: string; url: string; headers: Record<string, string>; body: any; credentials?: RequestCredentials };
 type Handler = (req: Recorded) => Response | Promise<Response>;
 
 /** A fake fetch that records every request and answers from `handler`. */
@@ -59,7 +59,7 @@ export function fakeFetch(handler: Handler) {
     try {
       body = raw ? JSON.parse(raw) : undefined;
     } catch {}
-    const rec = { method: init?.method ?? "GET", url: String(input), headers, body };
+    const rec = { method: init?.method ?? "GET", url: String(input), headers, body, ...(init?.credentials ? { credentials: init.credentials } : {}) };
     calls.push(rec);
     return handler(rec);
   };

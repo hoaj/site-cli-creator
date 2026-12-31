@@ -1,6 +1,7 @@
 import { stripNoise } from "../../starter/skill/cli/src/runtime/graphql";
+import { onSiteDomain, originOnlyHeader, siteDomain } from "../../starter/skill/cli/src/runtime/hosts";
 import { mergeBodies, type BodyShape } from "./body-shape";
-import { besideHtml, draftHtml, fromSource } from "./draft-html";
+import { besideHtml, draftedListItem, draftHtml, fromSource } from "./draft-html";
 import { sizeOf } from "./html-outline";
 import type { Effect, OperationShape } from "./operation-shape";
 import { mergeShapes, type Shape } from "./shape";
@@ -23,6 +24,9 @@ function singular(noun: string): string {
   return noun.endsWith("s") ? noun.slice(0, -1) : noun;
 }
 
+/** A call (XHR or fetch) named apart from a page load of the same method and path (#271). */
+export const CALL_SUFFIX = " (xhr)";
+
 /**
  * The file name (without .ts) for an Operation. GraphQL names pass through. A REST
  * `METHOD /path` becomes a camelCase verb + noun from its last resource segment:
@@ -32,18 +36,22 @@ function singular(noun: string): string {
  * With `effect` read (draftedEffect: a POST --allow-read let through), a read's verb: `POST /api/search` → `getSearch`.
  * A segment in capitals is skipped when another comes before it (`GET /api/search/SEARCH_KEY` → `getSearch`), and a
  * word in capitals is lower-cased (`GET /api/ITEMS` → `listItems`).
+ * A call named apart from a page load (CALL_SUFFIX): `GET /webshop (xhr)` → `getWebshopFragment`.
  */
 export function operationFileName(name: string, effect?: Effect): string {
   if (IDENT.test(name)) return name;
+  if (name.endsWith(CALL_SUFFIX)) return `${operationFileName(name.slice(0, -CALL_SUFFIX.length), effect)}Fragment`;
   const rest = REST_NAME.exec(name);
   if (rest) {
     const method = rest[1]!;
     const segments = rest[2]!.split("/").filter(Boolean);
     const byId = segments.at(-1)?.startsWith(":") ?? false;
-    const nouns = segments.filter((s) => !s.startsWith(":") && !NOISE_SEGMENT.test(s));
+    const nouns = segments.filter((s) => !s.startsWith(":") && !NOISE_SEGMENT.test(s) && /[A-Za-z0-9]/.test(s));
     // A segment in capitals may be one value of a set (#289): name the file after the resource before it.
     const named = nouns.filter((s) => !CAPITALS.test(s));
-    const noun = ((named.length ? named : nouns).at(-1) ?? "root")
+    // Only variable segments: the last :name+ names what the path holds (`GET /:path+/` → `getPath`).
+    const plus = [...segments].reverse().find((s) => /^:[A-Za-z_$][\w$]*\+$/.test(s))?.slice(1, -1);
+    const noun = ((named.length ? named : nouns).at(-1) ?? plus ?? "root")
       .split(/[^A-Za-z0-9]+/).filter(Boolean)
       .map((w) => (CAPITALS.test(w) ? w.toLowerCase() : w))
       .map((w, i) => (i === 0 ? w : capitalise(w))).join("");
@@ -77,6 +85,51 @@ function successBody(op: OperationShape): BodyShape | undefined {
     body = body ? mergeBodies(body, r.body) : r.body;
   }
   return body;
+}
+
+/**
+ * The sorted keys of an object, or of an array's object items; none for a scalar. Undefined when nothing tells them:
+ * `null`, or a list seen only empty (a tree's leaf).
+ */
+function keysOf(shape: Shape): string | undefined {
+  const members = (s: Shape): Shape[] => (s.type === "union" ? s.anyOf : [s]);
+  const told = members(shape)
+    .filter((s) => s.type !== "null")
+    .flatMap((s) => (s.type !== "array" ? [s] : s.items ? members(s.items) : []));
+  if (!told.length) return undefined;
+  return JSON.stringify([...new Set(told.flatMap((s) => (s.type === "object" ? Object.keys(s.fields) : [])))].sort());
+}
+
+export type AnswerSignature = { kind: string; below: Record<string, string | undefined> };
+
+/**
+ * What a 2xx answer looks like, for telling one call at several depths from another page (#312): a JSON object's keys
+ * and those one level down, a JSON array's item keys, or the drafted HTML list item. Undefined, so never folded,
+ * without a 2xx JSON or HTML body, for any top-level JSON other than an object with keys or an array of objects (a
+ * scalar, an empty object, a record keyed by ids, a union), for an array whose items tell no keys (seen only empty, or scalars), or for HTML
+ * without a repeated list outside the site's chrome and overlays.
+ */
+export function answerSignature(op: OperationShape): AnswerSignature | undefined {
+  const body = successBody(op);
+  if (body?.kind === "html") {
+    const item = draftedListItem(body.outline ?? []);
+    return item ? { kind: `html:${item}`, below: {} } : undefined;
+  }
+  if (body?.kind !== "json") return undefined;
+  const { shape } = body;
+  if (shape.type === "array") {
+    const items = keysOf(shape);
+    return items === undefined || items === "[]" ? undefined : { kind: "json:array", below: { items } };
+  }
+  if (shape.type !== "object") return undefined;
+  const keys = Object.keys(shape.fields).sort();
+  if (!keys.length) return undefined;
+  return { kind: `json:object:${JSON.stringify(keys)}`, below: Object.fromEntries(keys.map((k) => [k, keysOf(shape.fields[k]!)])) };
+}
+
+/** Whether two answers can be one call's: the same kind, and the same keys wherever both tell them. */
+export function answersAlike(a: AnswerSignature, b: AnswerSignature): boolean {
+  return a.kind === b.kind && Object.entries(a.below).every(([k, keys]) => keys === undefined || b.below[k] === undefined || keys === b.below[k]);
 }
 
 /** HTML strings inside the successful JSON answers, by path. */
@@ -134,14 +187,19 @@ function listedObjects(shape: Shape | undefined): ObjectShape[] {
   return [];
 }
 
-/** Field names that hold a list whose objects hold the same field again (`filterOptions[].filterOptions`): a tree of unknown depth (#288). */
+/** Whether a list's objects hold `key` again: a direct child of any type (`a[].a`, #288), or deeper, in a list below them, a field of that name that is itself a list of objects (`a[].b[].a`; #316). Only lists are followed, never a plain object. */
+function recursIn(key: string, objects: ObjectShape[], direct = true): boolean {
+  return objects.some((o) => (direct ? Object.keys(o.fields).includes(key) : listedObjects(o.fields[key]).length > 0) || Object.values(o.fields).some((v) => recursIn(key, listedObjects(v), false)));
+}
+
+/** Field names that hold a list whose objects hold the same field again, themselves or in a list below them (`filterOptions[].filterOptions`, `categories[].groups[].categories`): a tree of unknown depth (#288, #316). */
 function recursiveFields(shape: Shape | undefined, found: string[] = []): string[] {
   if (shape?.type === "array") return recursiveFields(shape.items, found);
   if (shape?.type === "record") return recursiveFields(shape.values, found);
   if (shape?.type === "union") { for (const s of shape.anyOf) recursiveFields(s, found); return found; }
   if (shape?.type !== "object") return found;
   for (const [key, value] of Object.entries(shape.fields)) {
-    if (!found.includes(key) && listedObjects(value).some((o) => Object.keys(o.fields).includes(key))) found.push(key);
+    if (!found.includes(key) && recursIn(key, listedObjects(value))) found.push(key);
     recursiveFields(value, found);
   }
   return found;
@@ -185,12 +243,12 @@ function rebuiltQuery(op: OperationShape, name: string): string | undefined {
 
 const BUILT_IN_SCALARS = new Set(["Int", "Float", "String", "Boolean", "ID"]);
 
-/** Each variable definition of a query document whose named type is no built-in scalar, as `$name: Type` (#278). */
+/** Each variable definition of a query document whose named type is no built-in scalar, as `$name: Type` with the type as the query writes it (`[Enum!]!`) (#278, #316). */
 function customTypedVariables(query: string): string[] {
   const found: string[] = [];
-  for (const m of stripNoise(query).matchAll(/\$([_A-Za-z][_0-9A-Za-z]*)\s*:\s*[[\s]*([_A-Za-z][_0-9A-Za-z]*)/g)) {
-    const entry = `$${m[1]}: ${m[2]}`;
-    if (!BUILT_IN_SCALARS.has(m[2]!) && !found.includes(entry)) found.push(entry);
+  for (const m of stripNoise(query).matchAll(/\$([_A-Za-z][_0-9A-Za-z]*)\s*:\s*((?:\[\s*)*)([_A-Za-z][_0-9A-Za-z]*)((?:\s*[!\]])*)/g)) {
+    const entry = `$${m[1]}: ${(m[2]! + m[3] + m[4]).replace(/\s+/g, "")}`;
+    if (!BUILT_IN_SCALARS.has(m[3]!) && !found.includes(entry)) found.push(entry);
   }
   return found;
 }
@@ -224,9 +282,36 @@ function graphqlLines(op: OperationShape, name: string): string[] {
   return lines;
 }
 
-function restLines(op: OperationShape): string[] {
+/** What a draft reads of the skill's site.ts: its origin, and the names and values of site.headers. */
+export type DraftSite = { origin: string; headers: Record<string, string> };
+
+/**
+ * rest.host and rest.sends for a shape on another host of the site's domain (#263): the host, and what the page sent there:
+ * the Session's authorization and cookie by name, and each of site.headers the shape's request has with the same value or
+ * with none kept (null), never an originOnlyHeader.
+ */
+function hostFields(op: OperationShape, site: DraftSite | undefined): string[] {
+  if (!site || !URL.canParse(site.origin)) return [];
+  const host = op.host;
+  if (host === new URL(site.origin).hostname || !onSiteDomain(siteDomain(site.origin), host)) return [];
+  const sent = new Map(Object.entries(op.request.headers ?? {}).map(([n, v]) => [n.toLowerCase(), v]));
+  const names = Object.entries(site.headers)
+    .map(([n, v]) => [n.toLowerCase(), v] as const)
+    .filter(([n, v]) => !originOnlyHeader(n) && sent.has(n) && (sent.get(n) === null || sent.get(n) === v))
+    .map(([n]) => n)
+    .sort();
+  const sends = [
+    ...(sent.has("authorization") ? ["authorization: true"] : []),
+    ...(sent.has("cookie") ? ["cookie: true"] : []),
+    ...(names.length ? [`siteHeaders: [${names.map((n) => JSON.stringify(n)).join(", ")}]`] : []),
+  ];
+  return [`host: ${JSON.stringify(host)}`, ...(sends.length ? [`sends: { ${sends.join(", ")} }`] : [])];
+}
+
+function restLines(op: OperationShape, site: DraftSite | undefined): string[] {
   const lines: string[] = [];
   const { path, params } = namePathParams(op.path);
+  const plus = new Set(path.split("/").filter((s) => /^:[A-Za-z_$][\w$]*\+$/.test(s)).map((s) => s.slice(1, -1)));
   const queryKeys = objectFields(op.request.query);
   const body = op.request.body;
   const bodyShape = body && (body.kind === "json" || body.kind === "form") ? body.shape : undefined;
@@ -238,7 +323,8 @@ function restLines(op: OperationShape): string[] {
   const urlKeys = [...params, ...queryKeys.filter((k) => !params.includes(k))];
   // A query key some calls did not send: check can call the Operation without it.
   const queryOptional = new Set(op.request.query?.type === "object" ? (op.request.query.optional ?? []) : []);
-  const rest: string[] = [`method: ${JSON.stringify(op.method)}`, `path: ${JSON.stringify(path)}`];
+  const elsewhere = hostFields(op, site);
+  const rest: string[] = [`method: ${JSON.stringify(op.method)}`, `path: ${JSON.stringify(path)}`, ...elsewhere];
   if (queryKeys.length) {
     const pairs = queryKeys.map((k) => `${propertyKey(k)}: v[${JSON.stringify(k)}]`).join(", ");
     rest.push(`query: (v) => ({ ${pairs} })`);
@@ -256,9 +342,16 @@ function restLines(op: OperationShape): string[] {
   if (clash.length) {
     lines.push(`  // ${clash.join(", ")}: in the URL and in the body. One variable carries both, and check compares the body's value.`);
   }
+  if (elsewhere.length) {
+    lines.push("  // On another host of the site's domain: sends lists what the Capture showed the page sending there (reference/contracts.md, Another host of the site's domain).");
+  }
   lines.push(`  rest: { ${rest.join(", ")} },`);
   const varLines = [
-    ...urlKeys.filter((k) => !fieldKeys.includes(k)).map((k) => `    ${propertyKey(k)}: z.string()${queryOptional.has(k) && !params.includes(k) ? ".optional()" : ""},`),
+    ...urlKeys.filter((k) => !fieldKeys.includes(k)).map((k) =>
+      plus.has(k)
+        ? `    ${propertyKey(k)}: z.string() /* one or more path segments joined by "/" (:${k}+ in rest.path) */,`
+        : `    ${propertyKey(k)}: z.string()${queryOptional.has(k) && !params.includes(k) ? ".optional()" : ""},`,
+    ),
     ...fieldKeys.map((k) => `    ${propertyKey(k)}: ${indent(zodSource(bodyFields!.fields[k], 0), 2)}${optional.has(k) ? ".optional()" : ""},`),
     ...(bodyShape && !bodyFields && bodyShape.type !== "record" ? [`    body: ${indent(zodSource(bodyShape, 0), 2)},`] : []),
   ];
@@ -353,7 +446,7 @@ export function draftedEffect(op: OperationShape): Effect {
  */
 export function draftOperation(
   op: OperationShape,
-  opts: { name?: string; from?: string } = {},
+  opts: { name?: string; from?: string; site?: DraftSite; notes?: string[] } = {},
 ): { name: string; source: string } {
   const name = opts.name ?? contractName(op);
   const what = op.kind === "graphql" ? `GraphQL ${op.graphql?.operationType ?? "query"}` : `${op.method} ${op.path}`;
@@ -375,7 +468,7 @@ export function draftOperation(
     lines.push("  // graphql below starts with `mutation`, not `query`.");
   }
   lines.push(`  effect: ${JSON.stringify(draftedEffect(op))},`);
-  lines.push(...(op.kind === "graphql" ? graphqlLines(op, name) : restLines(op)), ...responseLines(op), ...noteLines(op));
+  lines.push(...(op.kind === "graphql" ? graphqlLines(op, name) : restLines(op, opts.site)), ...responseLines(op), ...noteLines(op), ...(opts.notes ?? []));
   lines.push("});");
   return { name, source: `${lines.join("\n")}\n` };
 }
