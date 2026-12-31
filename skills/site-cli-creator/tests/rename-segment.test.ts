@@ -10,7 +10,7 @@ const work = mkdtempSync(join(tmpdir(), "rename-segment-test-"));
 
 afterAll(() => rmSync(work, { recursive: true, force: true }));
 
-type Entry = { operation: string; file: string; fields?: string[]; seen?: number; pages?: string[]; navigation?: true; host?: string };
+type Entry = { operation: string; file: string; fields?: string[]; seen?: number; pages?: string[]; navigation?: true; form?: true; host?: string };
 
 /** A Capture as capture.ts writes one: a shape file per entry, and index.json listing them. */
 function plant(skill: string, task: string, index: Record<string, unknown>, entries: Entry[]): string {
@@ -22,12 +22,14 @@ function plant(skill: string, task: string, index: Record<string, unknown>, entr
     const marks = e.navigation ? { navigation: true, html: true } : {};
     const fields = Object.fromEntries((e.fields ?? []).map((f) => [f, { type: "string" }]));
     const seen = e.seen ?? 1;
+    // A form submission is a `document` write: the recorder marks only a `document` read `navigation`.
+    const effect = e.form ? "write" : "read";
     const shape = {
-      operation: e.operation, kind: "rest", effect: "read", ...marks, resourceType: e.navigation ? "document" : "fetch", host, method, path, request: { headers: {} },
+      operation: e.operation, kind: "rest", effect, ...marks, resourceType: e.navigation || e.form ? "document" : "fetch", host, method, path, request: { headers: {} },
       responses: [{ status: 200, contentType: "application/json", body: { kind: "json", shape: { type: "object", fields } } }], seen, aborted: 0,
     };
     writeFileSync(join(dir, e.file), `${JSON.stringify(shape, null, 2)}\n`);
-    return { operation: e.operation, kind: "rest", effect: "read", ...marks, method, host, path, file: e.file, ...(e.pages ? { pages: e.pages } : {}), seen, aborted: 0 };
+    return { operation: e.operation, kind: "rest", effect, ...marks, method, host, path, file: e.file, ...(e.pages ? { pages: e.pages } : {}), seen, aborted: 0 };
   });
   writeFileSync(join(dir, "index.json"), `${JSON.stringify({ ...index, operations }, null, 2)}\n`);
   return dir;
@@ -154,6 +156,21 @@ describe("rename-segment.ts", () => {
     expect(back.code, JSON.stringify(back.out) + back.stderr).toBe(0);
     expect(back.out.merged).toBeUndefined();
     expect(summary(other)).toEqual([["GET /items/:id", false, "GET-items-id.shape.json"], ["GET /items/:id", true, "GET-items-id-2.shape.json"]]);
+  }, 30_000);
+
+  test("a form submission and a fetch POST that become one path stay two entries and two files (#271)", () => {
+    const skill = join(work, "apart-form");
+    const dir = plant(skill, "a", { task: "a", write: true }, [
+      { operation: "POST /items/:id", file: "POST-items-id.shape.json", form: true },
+      { operation: "POST /items/shelf", file: "POST-items-shelf.shape.json", fields: ["id"] },
+    ]);
+    const r = rename(skill, "a", "/items/shelf", "/items/:id");
+    expect(r.code, JSON.stringify(r.out) + r.stderr).toBe(0);
+    expect(r.out.merged).toBeUndefined();
+    expect(r.out.renamed).toEqual([{ operation: "POST /items/:id", file: "POST-items-id-2.shape.json" }]);
+    expect(readJson(join(dir, "index.json")).operations.map((e: any) => e.file)).toEqual(["POST-items-id.shape.json", "POST-items-id-2.shape.json"]);
+    expect(readJson(join(dir, "POST-items-id.shape.json")).resourceType).toBe("document");
+    expect(readJson(join(dir, "POST-items-id-2.shape.json")).resourceType).toBe("fetch");
   }, 30_000);
 
   test("refusals change nothing (#270)", () => {

@@ -164,16 +164,17 @@ await runTool(async () => {
   for (const e of matched) shapes.set(e, { ...readShape(e), operation: `${e.method} ${to}`, path: to });
   const removed = new Set<CaptureEntry>();
   const merged: { entry: CaptureEntry; removed: string[] }[] = [];
-  // A page load and an API call stay apart, as the Capture keys them (#271).
-  const groupKey = (e: CaptureEntry) => `${e.method} ${e.host} ${e.navigation ? "page" : "call"}`;
+  const shapeFor = (e: CaptureEntry) => shapes.get(e) ?? readShape(e);
+  // A page load (`document`, a form submission too) and an API call stay apart, as the Capture keys them (#271).
+  // Not by `navigation`, which marks only a `document` read.
+  const groupKey = (e: CaptureEntry) => `${e.method} ${e.host} ${shapeFor(e).resourceType === "document" ? "page" : "call"}`;
   const keys = new Set(matched.map(groupKey));
   for (const key of keys) {
     // Call order: index.json's.
     const [first, ...others] = index.operations.filter(
-      (e) => e.kind === "rest" && groupKey(e) === key && (matched.includes(e) || e.path === to),
+      (e) => e.kind === "rest" && (matched.includes(e) || e.path === to) && groupKey(e) === key,
     );
     if (!others.length) continue;
-    const shapeFor = (e: CaptureEntry) => shapes.get(e) ?? readShape(e);
     let shape = shapeFor(first!);
     for (const other of others) {
       shape = mergeOperation(shape, shapeFor(other));
