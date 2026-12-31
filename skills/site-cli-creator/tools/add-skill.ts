@@ -119,6 +119,7 @@ await runTool(async () => {
     plugin,
     skill,
     origin,
+    site,
     auth,
     dailyCheck: dailyCheck === "on",
     version,

@@ -13,7 +13,7 @@ import { copyPluginStarter, copySkillStarter, DRIFT_CHECK_FILE, sessionEnv, unwi
 import { repoFromManifest } from "./scaffold";
 import { isBinary, type Layout, type Tokens } from "./template";
 
-export type PluginSkill = { name: string; origin: string; auth: "login" | "none" };
+export type PluginSkill = { name: string; origin: string; auth: "login" | "none"; site?: string };
 
 export type PluginState = {
   /** The repo root: the plugin's root, or the shared repo's root for plugins/<plugin>. */
@@ -70,14 +70,20 @@ export function localStarters(dir: string): StarterSource {
   return { versions, get: async (v) => join(dir, v) };
 }
 
-/** A CLI skill's origin and auth, read back from its site.ts (add-skill wrote them from --origin and --auth). */
+/**
+ * A CLI skill's origin, auth and site, read back from its site.ts (add-skill wrote them from --origin, --auth and
+ * --site). A skill made before site.ts had a `site` line: the http(s) URL its SKILL.md's "is a CLI for …;" names.
+ */
 export function readSkill(pluginDir: string, name: string): PluginSkill {
   const path = join(pluginDir, "skills", name, "cli", "src", "site.ts");
   const text = readFileSync(path, "utf8");
   const origin = /^\s*origin:\s*["']([^"']+)["']/m.exec(text)?.[1];
   const auth = /^\s*auth:\s*["'](login|none)["']/m.exec(text)?.[1] as "login" | "none" | undefined;
   if (!origin || !auth) fail(`${path} has no origin or auth line to read the skill's Starter tokens from`);
-  return { name, origin, auth };
+  const skillMd = join(pluginDir, "skills", name, "SKILL.md");
+  const named = existsSync(skillMd) ? /is a CLI for (.+?); below,/.exec(readFileSync(skillMd, "utf8"))?.[1] : undefined;
+  const site = /^\s*site:\s*["']([^"']+)["']/m.exec(text)?.[1] ?? (named !== undefined && /^https?:\/\/\S+$/.test(named) ? named : undefined);
+  return { name, origin, auth, ...(site !== undefined ? { site } : {}) };
 }
 
 /** Reads what the Starter code was filled with in this plugin: its manifest, generated.json and each CLI skill's site.ts. */
@@ -134,8 +140,8 @@ export function renderStarter(starter: string, out: string, state: PluginState, 
   copyPluginStarter(starter, out, dir, tokens, state.layout, state.version);
   wireSessions(out, state.sessionLines); // add-skill's lines are no edit of the file
   for (const skill of state.skills) {
-    // add-skill's --site is not recorded: a SKILL.md line naming another site is the plugin's own edit, kept by the merge.
-    const skillTokens: Tokens = { ...tokens, SKILL: skill.name, ORIGIN: skill.origin, SITE: skill.origin, AUTH: skill.auth };
+    // SITE: site.ts's `site` (add-skill's --site), else the site SKILL.md names, else the origin.
+    const skillTokens: Tokens = { ...tokens, SKILL: skill.name, ORIGIN: skill.origin, SITE: skill.site ?? skill.origin, AUTH: skill.auth };
     copySkillStarter(join(starter, "skill"), join(dir, "skills", skill.name), skillTokens, state.layout, state.version);
   }
 }

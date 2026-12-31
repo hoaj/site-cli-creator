@@ -9,6 +9,8 @@ export default defineSite({
   version: "0.1.0",
   generatedWith: "__GENERATOR_VERSION__",
   origin: "__ORIGIN__",
+  // The site the user knows (add-skill's --site, else the origin): SKILL.md, the MCP server and the sign-in messages name it.
+  site: "__SITE__",
   graphqlPath: "/graphql",
   auth: "__AUTH__" as Auth,
   needsChrome: false,

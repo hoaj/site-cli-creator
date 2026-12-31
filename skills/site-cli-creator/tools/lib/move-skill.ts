@@ -81,14 +81,13 @@ export function readMovedSkill(from: string, targetPluginDir: string, skill: str
   if (skill !== oldSkill) fail(`--skill must be the moved skill's name, "${oldSkill}", with --from: rename it by hand afterwards if needed`);
   const manifest = readManifest(pluginDir);
   const repo = repoFromManifest(manifest.repository);
-  const { origin, auth } = readSkill(pluginDir, oldSkill);
+  const { origin, auth, site: named } = readSkill(pluginDir, oldSkill);
   const siteSource = readText(sitePath);
   for (const field of PLUGIN_FIELDS) if (!fieldLine(field).test(siteSource)) fail(`${sitePath} has no ${field} line`);
   if (!/^\s*dailyCheck: (?:true|false),$/m.test(siteSource)) {
     fail(`${sitePath} has no dailyCheck line (a generator before 0.18.0): add \`dailyCheck: true,\` below its auth line and run again`);
   }
-  const skillMd = join(from, "SKILL.md");
-  const site = (existsSync(skillMd) ? /is a CLI for (.+?); below,/.exec(readText(skillMd))?.[1] : undefined) ?? origin;
+  const site = named ?? origin;
   const generated = readGenerated(pluginDir);
   const starterVersion = generated?.skills[oldSkill] ?? generated?.generatedWith;
   return { dir: from, pluginDir, plugin: manifest.plugin, repo, skill: oldSkill, origin, auth, site, starterVersion, siteSource };
@@ -107,6 +106,10 @@ export function carrySkill(moved: MovedSkill, skillDir: string, target: { plugin
   const values = { ...target, skill: moved.skill };
   let siteSource = moved.siteSource;
   for (const field of PLUGIN_FIELDS) siteSource = siteSource.replace(fieldLine(field), (_line, before: string) => `${before}"${values[field]}"`);
+  // A skill made before 0.45.0 has no site line.
+  if (!fieldLine("site").test(siteSource) && /^https?:\/\//.test(moved.site)) {
+    siteSource = siteSource.replace(/^([ \t]*)origin:.*$/m, (line, indent: string) => `${line}\n${indent}site: "${moved.site}",`);
+  }
   writeFileSync(join(skillDir, "cli/src/site.ts"), siteSource);
   const warnings = carrySkillMd(join(moved.dir, "SKILL.md"), join(skillDir, "SKILL.md"));
 
