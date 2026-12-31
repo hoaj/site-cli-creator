@@ -410,6 +410,13 @@ describe("SPEC behaviours in the skills", () => {
     expect(spec.split("## 3. The Task loop")[1]!.split("## 4.")[0]).toContain("issues/290");
   });
 
+  test("add-task step 5 says how to look at a field's value: from source with a loose schema, on stdout only (#292)", () => {
+    const generate = read(join(GEN, "reference/add-task.md")).split("## 5. Generate")[1]!.split("## 6.")[0]!;
+    for (const s of ["**A choice that depends on what a field holds**", "`z.unknown()`", "SITE_CLI_NONINTERACTIVE=1 bun src/main.ts <noun> <verb>", "on stdout only", "outside the Capture's guards"]) expect(generate).toContain(s);
+    const cutting = read(join(GEN, "reference/contracts.md")).split("### Cutting `response` down")[1]!.split("### Persisted queries")[0]!;
+    expect(cutting).toContain("[add-task.md](add-task.md#5-generate)");
+  });
+
   test("contracts.md and call.ts say when a write that got a sign-in page is told to run again (#152)", () => {
     const hosts = read(join(GEN, "reference/contracts.md")).split("\n").find((l) => l.startsWith("- `startUrl`:")) ?? "";
     for (const s of ["(in remote mode, the Owner's new Session)", "no `refresh`, or the renewal does not succeed", "the headless refresh from the profile, never a Chrome window", "already signed in, or neither succeeds", "`next` names `login`"]) expect(hosts).toContain(s);
