@@ -1010,7 +1010,19 @@ describe("draft-contract.ts", () => {
     expectNotFolded("apart-html", "text/html", `<main><h1 class="name">N</h1></main>`, `<main><p class="price">P</p></main>`);
   }, 30_000);
 
-  test("a depth whose list is empty or null folds with the others, but does not fold two that differ (#312)", () => {
+  test("two HTML pages that share only a menu, a footer or a modal's list are not folded (#312)", () => {
+    const shared = `<ul class="links">${[1, 2].map((i) => `<li class="link"><a href="/s/${i}">S${i}</a></li>`).join("")}</ul>`;
+    for (const [name, open, close] of [["apart-nav", "<nav>", "</nav>"], ["apart-footer", "<footer>", "</footer>"], ["apart-modal", "<dialog>", "</dialog>"]] as const)
+      expectNotFolded(name, "text/html", `${open}${shared}${close}<main><h1 class="name">N</h1></main>`, `${open}${shared}${close}<main><p class="price">P</p></main>`);
+  }, 30_000);
+
+  test("answers that tell no keys are not folded: a body neither JSON nor HTML, an array seen only empty or of scalars (#312)", () => {
+    expectNotFolded("apart-text", "text/plain", "a", "b");
+    expectNotFolded("apart-empty-arrays", "application/json", [], []);
+    expectNotFolded("apart-scalar-arrays", "application/json", [1], [2]);
+  }, 30_000);
+
+  test("a depth whose object holds an empty or null list folds with the others; a top-level empty array and two answers that differ do not (#312)", () => {
     const plantAll = (name: string, bodies: unknown[]) => {
       const dir = join(work, name, "captures", "leaves");
       mkdirSync(dir, { recursive: true });
@@ -1024,11 +1036,13 @@ describe("draft-contract.ts", () => {
     for (const [name, full, leaf] of [
       ["leaf-list", { items: [{ name: "x" }] }, { items: [] }],
       ["leaf-null", { folder: { name: "x" } }, { folder: null }],
-      ["leaf-top", [{ name: "x" }], []],
     ] as const) {
       const files = plantAll(name, [full, full, leaf]);
       for (const file of [files[0]!, files[2]!]) expect({ name, depths: run(file).out.depths?.length }).toEqual({ name, depths: 3 });
     }
+    const top = plantAll("leaf-top", [[{ name: "x" }], [{ name: "x" }], []]);
+    expect(run(top[0]!).out.depths).toEqual(["GET /api/tree/:id", "GET /api/tree/:id/:id"]);
+    expect(run(top[2]!).out.depths).toBeUndefined();
     const r = run(plantAll("leaf-first", [{ items: [] }, { items: [{ name: "x" }] }, { items: [{ price: 1 }] }])[0]!);
     expect(r.out.depths).toEqual(["GET /api/tree/:id", "GET /api/tree/:id/:id"]);
     expect(r.out.source).toContain("so not folded in: GET /api/tree/:id/:id/:id (");

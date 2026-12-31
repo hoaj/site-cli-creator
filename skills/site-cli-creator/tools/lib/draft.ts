@@ -97,9 +97,10 @@ function keysOf(shape: Shape): string | undefined {
 export type AnswerSignature = { kind: string; below: Record<string, string | undefined> };
 
 /**
- * What a 2xx answer looks like, for telling one call at several depths from another page (#312): the body kind, plus
- * a JSON object's keys and those one level down, a JSON array's item keys, or the drafted HTML list item. Undefined,
- * so never folded, without a 2xx body or for HTML without a repeated list.
+ * What a 2xx answer looks like, for telling one call at several depths from another page (#312): a JSON object's keys
+ * and those one level down, a JSON array's item keys, or the drafted HTML list item. Undefined, so never folded,
+ * without a 2xx JSON or HTML body, for a top-level array whose items tell no keys (seen only empty, or scalars), or
+ * for HTML without a repeated list outside the site's chrome and overlays.
  */
 export function answerSignature(op: OperationShape): AnswerSignature | undefined {
   const body = successBody(op);
@@ -107,9 +108,12 @@ export function answerSignature(op: OperationShape): AnswerSignature | undefined
     const item = draftedListItem(body.outline ?? []);
     return item ? { kind: `html:${item}`, below: {} } : undefined;
   }
-  if (body?.kind !== "json") return body && { kind: body.kind, below: {} };
+  if (body?.kind !== "json") return undefined;
   const { shape } = body;
-  if (shape.type === "array") return { kind: "json:array", below: { items: keysOf(shape) } };
+  if (shape.type === "array") {
+    const items = keysOf(shape);
+    return items === undefined || items === "[]" ? undefined : { kind: "json:array", below: { items } };
+  }
   if (shape.type !== "object") return { kind: `json:${shape.type}`, below: {} };
   const keys = Object.keys(shape.fields).sort();
   return { kind: `json:object:${JSON.stringify(keys)}`, below: Object.fromEntries(keys.map((k) => [k, keysOf(shape.fields[k]!)])) };

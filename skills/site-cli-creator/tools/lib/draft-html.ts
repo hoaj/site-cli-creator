@@ -92,24 +92,31 @@ function holdsLink(item: HtmlNode): boolean {
   return isLink(item) || (item.children ?? []).some((c) => !isNestedList(c) && holdsLink(c));
 }
 
+/** A candidate in the site's chrome (a menu, header, footer, pager) or in a hidden element, modal or widget. */
+function isSetAside(c: Candidate): boolean {
+  return [c.item, ...c.above].some((n) => isChromeElement(n.tag, n.classes) || isOverlayElement(n.tag, n.classes, n.attrs));
+}
+
 /**
  * The repeated elements, the likeliest list first, without item counts (#258): one outside the site's chrome (a menu,
  * a pager) and outside hidden elements, modals and widgets, then one that holds a link, then the most kinds of
  * values. The sort is stable, so ties keep page order and an outer item beats one inside it.
  */
 function rankedLists(outline: HtmlNode[]): Candidate[] {
-  const setAside = (c: Candidate) => [c.item, ...c.above].some((n) => isChromeElement(n.tag, n.classes) || isOverlayElement(n.tag, n.classes, n.attrs));
-  const rank = (c: Candidate) => (setAside(c) ? 0 : 2_000_000) + (holdsLink(c.item) ? 1_000_000 : 0) + kinds(c.item);
+  const rank = (c: Candidate) => (isSetAside(c) ? 0 : 2_000_000) + (holdsLink(c.item) ? 1_000_000 : 0) + kinds(c.item);
   return candidates(outline)
     .map((c) => ({ c, score: rank(c) }))
     .sort((a, b) => b.score - a.score)
     .map(({ c }) => c);
 }
 
-/** The item of the list a draft of this outline picks, as a selector. */
+/**
+ * The item of the list a draft of this outline picks, as a selector; undefined when every repeated element sits in the
+ * site's chrome or an overlay, so pages that share only a menu, a footer or a modal never look alike (#312).
+ */
 export function draftedListItem(outline: HtmlNode[]): string | undefined {
   const first = rankedLists(outline)[0];
-  return first && selectorOf(first.item);
+  return first && !isSetAside(first) ? selectorOf(first.item) : undefined;
 }
 
 /** The repeated elements with values inside `item`, whose values the list's fields leave out. */
