@@ -2295,3 +2295,72 @@ describe("notFound (#273)", () => {
     expect(typeof _types).toBe("function");
   });
 });
+
+describe("a hook's request answered 429 (#314)", () => {
+  type Renew = NonNullable<NonNullable<ReturnType<typeof loginSite>["login"]>["refresh"]>["renew"];
+  const refreshSite = (renew: Renew) => loginSite({ login: { ...loginSite().login!, refresh: { renew } } });
+  const savedWithRefresh = () => saveSession(home.dir, { headers: { authorization: "Bearer old", cookie: "sid=1" }, ids: { customerId: "C-1" }, refresh: { token: "r1" } });
+  /** The token endpoint and /api/ answer 429; otherwise only "Bearer chrome" is signed in. */
+  const limitedSite = () =>
+    fakeFetch((r) =>
+      r.url.includes("/oauth/token") || r.url.includes("/api/")
+        ? json({}, 429, { "retry-after": "30" })
+        : r.headers.authorization === "Bearer chrome"
+          ? json({ data: { getCustomer: { id: "C-1", name: "n" } } })
+          : json({}, 401),
+    );
+  const renewKeeps = async (renew: Renew) => {
+    savedWithRefresh();
+    const { fetch } = limitedSite();
+    const { deps, loginCalls, notes } = makeDeps(fetch, home.dir, [{ authorization: "Bearer chrome" }]);
+    const out: any = await client(refreshSite(renew), deps).call(getCustomer, { customerId: "C-1" });
+    expect(out.data.getCustomer.id).toBe("C-1");
+    expect(loadSession(home.dir)!.refresh).toEqual({ token: "r1" });
+    expect(notes.join("\n")).toContain("rate limited");
+    expect(loginCalls).toEqual([true]);
+  };
+
+  test("renew's ctx.fetch answered 429 keeps the refresh token and says rate limited", async () => {
+    await renewKeeps(async (ctx) => {
+      const res = await ctx.fetch(`${ctx.origin}/oauth/token`, { method: "POST" });
+      if (!res.ok) throw new Error(`token endpoint answered ${res.status}`);
+      return { headers: { ...ctx.headers, authorization: "Bearer new" } };
+    });
+  });
+
+  test("a renew that catches the 429 from ctx.fetch and returns null keeps the token too", async () => {
+    await renewKeeps(async (ctx) => {
+      try {
+        const res = await ctx.fetch(`${ctx.origin}/oauth/token`, { method: "POST" });
+        return res.ok ? { headers: ctx.headers } : null;
+      } catch {
+        return null;
+      }
+    });
+  });
+
+  test("a renew that catches the 429 from ctx.call and returns null keeps the token too", async () => {
+    await renewKeeps(async (ctx) => {
+      try {
+        await ctx.call(getOrder, { orderId: "1" });
+      } catch {
+        return null;
+      }
+      return null;
+    });
+  });
+
+  test("bootstrap's ctx.fetch answered 429 is network with blocked rate-limit, never a bug in the hook", async () => {
+    const site = makeSite({
+      bootstrap: async (ctx) => {
+        const r = await ctx.fetch(`${ctx.origin}/`);
+        if (!r.ok) throw new Error(`front page answered ${r.status}`);
+        return { headers: {} };
+      },
+    });
+    const { fetch } = fakeFetch(() => json({}, 429));
+    const e = await failure(client(site, makeDeps(fetch, home.dir).deps).call(getOrder, { orderId: "1" }));
+    expect([e.kind, e.details.blocked]).toEqual(["network", RATE_LIMIT]);
+    expect(e.message).toContain("is limiting requests (HTTP 429)");
+  });
+});

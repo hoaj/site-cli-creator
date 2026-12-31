@@ -4,7 +4,7 @@
 // | variables fail Zod                                     | input, nothing sent                  |
 // | site.never forbids the request (any hop, any hook)     | bug (NeverSent), nothing sent        |
 // | transport error, 5xx (after retries)                   | network                              |
-// | 429: one wait for a Retry-After of 60 s or less, else the retries (a longer one: none); still 429; ctx.callEach: one shared wait for all its calls (#296) | network, blocked "rate-limit" |
+// | 429: one wait for a Retry-After of 60 s or less, else the retries (a longer one: none); still 429; ctx.callEach: one shared wait for all its calls (#296); a hook's ctx.fetch: at once, no wait | network, blocked "rate-limit" |
 // | GraphQL data null + server error code (after retries)  | network (INTERNAL*, SERVICE_UNAVAILABLE) |
 // | a write: a transport error, 5xx or server error code (not a connection that never opened) | network, writeNotResent, not sent again |
 // | login: 401/403, or a read's redirect to a login host   | renew (login.refresh), else sign in again; retry; still → drift auth |
@@ -315,6 +315,8 @@ export class Client {
   /** True once this run signed in or bootstrapped, and from the start with reauth false: a further 401/403 is Drift. */
   fresh = false;
   private reauthing?: Promise<boolean>;
+  /** The blocks this Client's hooks met (a bot wall, a 429): a renew that caught one and returned null keeps its token (#314). */
+  private readonly hookBlocks: { count: number; last?: Failure } = { count: 0 };
   /** check sets it: its ids come from `needs` and name items that exist, so a notFound answer is Drift (#273). */
   notFoundIsDrift = false;
   /** True once this run asked login.sessionProbe whether the saved session is still signed in. */
@@ -451,16 +453,24 @@ export class Client {
     const send = base ?? this.deps.fetch;
     const chrome = base ? undefined : this.deps.cookies;
     const domain = siteDomain(this.origin);
+    const block = (f: Failure) => {
+      this.hookBlocks.count++;
+      this.hookBlocks.last = f;
+      return f;
+    };
     const fetch: Fetch = async (input, init) => {
       const res = await send(input, init);
       // A hook's request (bootstrap's first one, renew's) meets a bot wall as often as an Operation:
-      // the same block, never a bug in the hook. Read as the Operations read an answer.
+      // the same block, never a bug in the hook. Read as the Operations read an answer. So is a 429: a
+      // hook's own request is never waited for or sent again (#314).
       const location = res.status >= 300 && res.status < 400 ? res.headers.get("location") : null;
       const text = location ? undefined : await res.clone().text().catch(() => undefined);
       const blocked = location
         ? blockHost(new URL(location, requestUrl(input, this.origin)))
         : blockSignal(res.status, res.headers, text === undefined ? undefined : parsedBody(text));
-      if (blocked) throw this.blockedFailure("site.ts", blocked);
+      if (blocked) throw block(this.blockedFailure("site.ts", blocked));
+      // After the wall's check, so a captcha wall's 429 stays the wall's.
+      if (res.status === 429) throw block(rateLimitFailure(this.origin, retryAfterMs(res.headers.get("retry-after"), Date.now())));
       // Only the site's own cookies: a hook may call another host (an identity provider).
       if (onSiteDomain(domain, new URL(requestUrl(input, this.origin)).hostname)) for (const [name, value] of setCookiePairs(res.headers)) set.set(name, value);
       return res;
@@ -474,7 +484,14 @@ export class Client {
       ids: { ...session.ids },
       refresh: { ...session.refresh },
       decodeJwt,
-      call: caller.call,
+      call: (async (op: Operation, vars: unknown) => {
+        try {
+          return await caller.call(op, vars as never);
+        } catch (e) {
+          if (e instanceof Failure && e.details.blocked) block(e);
+          throw e;
+        }
+      }) as Call,
     };
   }
 
@@ -560,6 +577,9 @@ export class Client {
     // A refusal is remembered even when renew catches it: nothing left, so the record stays.
     const before = this.refusals.count;
     const refused = () => (this.refusals.count > before ? this.refusals.last : undefined);
+    // So is a block (a bot wall, a 429): the site never took the token.
+    const blocksBefore = this.hookBlocks.count;
+    const blockedBy = () => (this.hookBlocks.count > blocksBefore ? this.hookBlocks.last : undefined);
     const plain = this.deps.plainFetch;
     for (let attempt = 0; ; attempt++) {
       // Plain fetch, never transport "browser"'s Chrome; bounded, and cancelled when time runs out,
@@ -578,14 +598,7 @@ export class Client {
           if (!neverSent(e) && !(e instanceof Failure && e.details.blocked)) this.dropRefresh(current);
           throw caught;
         }
-        // A bot wall refused the token request: the site never took the token, which stays, and
-        // Chrome signs in instead (a real browser may pass where a plain request was refused).
-        if (e instanceof Failure && e.details.blocked) {
-          this.renewBlocked = e.details.blocked;
-          const why = e.details.blocked === RATE_LIMIT ? "was rate limited by the site (HTTP 429)" : `was refused as automated traffic (bot protection: ${e.details.blocked})`;
-          this.deps.note(`renewing the sign-in ${why}; signing in with Chrome instead`);
-          return false;
-        }
+        if (e instanceof Failure && e.details.blocked) return this.renewWasBlocked(e.details.blocked);
         // The error's name only: its message may carry what the site sent.
         const name = errorName(e);
         if (neverSent(e) && attempt < this.deps.retryDelays.length) {
@@ -611,6 +624,9 @@ export class Client {
       throw refusal;
     }
     if (!renewed?.headers) {
+      // renew caught a block and answered null: no refusal of the token.
+      const wall = blockedBy();
+      if (wall) return this.renewWasBlocked(wall.details.blocked!);
       // Refused: perhaps because another run spent the token meanwhile. Its session wins, and a
       // session.json another run already changed is left as it is.
       const disk = this.onDisk(current);
@@ -619,6 +635,17 @@ export class Client {
       return false;
     }
     return adopt(renewed);
+  }
+
+  /**
+   * A bot wall or a 429 answered the token request: the site never took the token, which stays, and
+   * Chrome signs in instead (a real browser may pass where a plain request was refused).
+   */
+  private renewWasBlocked(blocked: string): false {
+    this.renewBlocked = blocked;
+    const why = blocked === RATE_LIMIT ? "was rate limited by the site (HTTP 429)" : `was refused as automated traffic (bot protection: ${blocked})`;
+    this.deps.note(`renewing the sign-in ${why}; signing in with Chrome instead`);
+    return false;
   }
 
   /** Forgets a refresh record that is spent or may be: it is never sent again. */
