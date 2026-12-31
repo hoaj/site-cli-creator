@@ -995,6 +995,40 @@ describe("draft-contract.ts", () => {
     expect(run(writeFile).code).toBe(1);
   }, 30_000);
 
+  test("#317 review: in a failed Capture, a write that went through without its answer is never offered for drafting: drafting it, or any other shape, says it cannot be drafted and to tell the user", () => {
+    const [write] = capture([{ req: { url: `${ORIGIN}/api/notes`, method: "POST", headers: { "content-type": "application/json" }, postData: json({ text: "x" }) }, body: { id: "n-1" } }]);
+    const [read] = capture([{ req: { url: `${ORIGIN}/api/me` }, body: { id: "x" } }]);
+    const dir = join(work, "sent-unanswered", "captures", "note-add");
+    mkdirSync(dir, { recursive: true });
+    const writeFile = join(dir, "POST-api-notes.shape.json");
+    const readFile = join(dir, "GET-api-me.shape.json");
+    writeFileSync(writeFile, JSON.stringify({ ...write, responses: [] }));
+    writeFileSync(readFile, JSON.stringify(read));
+    writeFileSync(
+      join(dir, "index.json"),
+      JSON.stringify({
+        task: "note-add",
+        scriptFailed: true,
+        write: true,
+        wrote: "POST /api/notes",
+        operations: [
+          { operation: "POST /api/notes", effect: "write", file: "POST-api-notes.shape.json" },
+          { operation: "GET /api/me", effect: "read", file: "GET-api-me.shape.json" },
+        ],
+      }),
+    );
+    const sent = run(writeFile);
+    expect(sent.code).toBe(1);
+    expect(sent.out.error.message).toContain("was recorded without its answer, so draft-contract cannot draft it");
+    expect(sent.out.error.message).toContain("tell the user before");
+    expect(sent.out.error.message).not.toContain("draft that write from this Capture first");
+    const other = run(readFile);
+    expect(other.code).toBe(1);
+    expect(other.out.error.message).toContain("capture the Task again first");
+    expect(other.out.error.message).toContain("POST /api/notes went through before the script failed but was recorded without its answer");
+    expect(other.out.error.message).not.toContain("(POST-api-notes.shape.json)");
+  }, 30_000);
+
   test("--help prints the usage and every flag's meaning, exit 0", () => {
     const r = run("--help");
     expect(r.code).toBe(0);

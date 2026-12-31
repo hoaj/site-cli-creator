@@ -1,9 +1,11 @@
 // What a Capture keeps of one Operation (a shape file, and its entry in index.json), and how two
 // observations of it become one. Shapes only: recorder.ts makes them.
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { mergeBodies, type BodyShape } from "./body-shape";
 import type { GraphqlCall } from "./graphql";
 import { mergeHtmlInJson, type HtmlInJson } from "./html-outline";
-import { mergeOptional, mergeShapes, type Shape } from "./shape";
+import { mergeOptional, mergeShapes, parseJson, type Shape } from "./shape";
 
 export type Effect = "read" | "write";
 
@@ -169,6 +171,33 @@ export function mergeOperation(a: OperationShape, b: OperationShape): OperationS
 function allOptional(shape: Shape | undefined): Shape | undefined {
   if (shape?.type !== "object") return shape;
   return { ...shape, optional: Object.keys(shape.fields).sort() };
+}
+
+/**
+ * What a failed Capture's index.json says (#281, #317): undefined when its --script did not fail; else the write that
+ * went through before it failed (`wrote`, by name), the shape files of those that can be drafted (`files`: listed as a
+ * write, with a recorded answer) and the names of those that cannot (`unanswered`: no such file).
+ */
+export function failedCapture(dir: string): { wrote: string[]; files: string[]; unanswered: string[] } | undefined {
+  const read = (file: string): any => {
+    if (!existsSync(file)) return undefined;
+    try {
+      const parsed = parseJson(readFileSync(file, "utf8"));
+      return parsed.ok ? parsed.value : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  const index = read(join(dir, "index.json"));
+  if (index?.scriptFailed !== true) return undefined;
+  const wrote: string[] = typeof index.wrote === "string" ? index.wrote.split(", ") : [];
+  const entries: any[] = Array.isArray(index.operations) ? index.operations : [];
+  const answered = entries.filter((e) => {
+    if (!wrote.includes(e?.operation) || e.effect !== "write") return false;
+    const responses = read(join(dir, String(e.file)))?.responses;
+    return Array.isArray(responses) && responses.length > 0;
+  });
+  return { wrote, files: answered.map((e) => String(e.file)), unanswered: wrote.filter((w) => !answered.some((e) => e.operation === w)) };
 }
 
 /** A REST shape file's name before the clash suffix: the Operation name made path-safe, `call` adding -xhr. */

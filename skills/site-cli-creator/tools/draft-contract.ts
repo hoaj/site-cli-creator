@@ -11,7 +11,7 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { parseFlags } from "./lib/args";
 import { CALL_SUFFIX, contractName, draftedEffect, draftOperation, operationFileName } from "./lib/draft";
-import { EXPLORE, isCallFile, mergeOperation, pageLoad, type OperationShape } from "./lib/operation-shape";
+import { EXPLORE, failedCapture, isCallFile, mergeOperation, pageLoad, type OperationShape } from "./lib/operation-shape";
 import { fail, runTool } from "./lib/output";
 import { parseJson } from "./lib/shape";
 
@@ -36,18 +36,6 @@ function readShape(path: string): OperationShape {
   const shape = parseShape(path);
   if (!shape) fail(`not a Capture shape file: ${path}`);
   return shape;
-}
-
-/** What a failed Capture's index.json says (#281, #317): undefined when its --script did not fail; else the write that went through before it failed (`wrote`, by name) and the shape files index.json lists for it. */
-function failedCapture(dir: string): { wrote: string[]; files: string[] } | undefined {
-  const file = join(dir, "index.json");
-  if (!existsSync(file)) return undefined;
-  const parsed = parseJson(readFileSync(file, "utf8"));
-  const index = parsed.ok ? (parsed.value as any) : undefined;
-  if (index?.scriptFailed !== true) return undefined;
-  const wrote: string[] = typeof index.wrote === "string" ? index.wrote.split(", ") : [];
-  const entries: any[] = Array.isArray(index.operations) ? index.operations : [];
-  return { wrote, files: entries.filter((e) => wrote.includes(e?.operation) && e.effect === "write").map((e) => String(e.file)) };
 }
 
 /**
@@ -119,11 +107,18 @@ await runTool(async () => {
   const path = resolve(positionals[0] as string);
   let shape = readShape(path);
   const failed = failedCapture(dirname(path));
+  if (failed && shape.effect === "write" && failed.wrote.includes(shape.operation) && shape.responses.length === 0)
+    fail(`this Capture's --script failed (its index.json says scriptFailed) after its write ${shape.operation} went through, and that write was recorded without its answer, so draft-contract cannot draft it: tell the user before you run a new --write Capture, which would send it again`);
   // The write that went through before the script failed drafts all the same: a fresh --write Capture would send it again (#317).
   if (failed && !(shape.effect === "write" && failed.wrote.includes(shape.operation) && shape.responses.length > 0)) {
-    const sent = failed.wrote.length
-      ? `. Its write ${failed.wrote.join(", ")} went through before the script failed, so a fresh --write Capture would send it again: draft that write from this Capture first${failed.files.length ? ` (${failed.files.join(", ")})` : ""}, then capture again`
+    const drafted = failed.wrote.filter((w) => !failed.unanswered.includes(w));
+    const draft = failed.files.length
+      ? `. Its write ${drafted.join(", ")} went through before the script failed, so a fresh --write Capture would send it again: draft that write from this Capture first (${failed.files.join(", ")}), then capture again`
       : "";
+    const lost = failed.unanswered.length
+      ? `. Its write ${failed.unanswered.join(", ")} went through before the script failed but was recorded without its answer, so draft-contract cannot draft it: tell the user before you run a new --write Capture, which would send it again`
+      : "";
+    const sent = `${draft}${lost}`;
     fail(`this Capture's --script failed (its index.json says scriptFailed): capture the Task again first${sent}`);
   }
   const warnings = failed
